@@ -95,3 +95,17 @@ def test_check_filesystem_decodes_escapes_and_fuse(tmp_path: Path) -> None:
 
 def test_check_filesystem_prefix_is_whole_components(tmp_path: Path) -> None:
     check_filesystem(Path("/data/holdings2/x"), mounts_file=fake(tmp_path))
+
+
+def test_a_failed_commit_leaves_no_transaction_open(tmp_path: Path) -> None:
+    conn = open_db(tmp_path / "x.db")
+    conn.execute("CREATE TABLE p (id INTEGER PRIMARY KEY)")
+    conn.execute("CREATE TABLE c (p_id INTEGER REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED)")
+    with pytest.raises(sqlite3.IntegrityError):
+        with write_tx(conn):
+            conn.execute("INSERT INTO c VALUES (99)")
+    assert not conn.in_transaction
+    with write_tx(conn):
+        conn.execute("INSERT INTO p VALUES (1)")
+    assert conn.execute("SELECT count(*) FROM p").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM c").fetchone()[0] == 0

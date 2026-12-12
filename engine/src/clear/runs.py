@@ -26,7 +26,7 @@ def _stamp(moment: datetime) -> str:
 
 
 def _json(detail: dict[str, Any]) -> str:
-    return json.dumps(detail, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return json.dumps(detail, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
 
 
 class RunHandle:
@@ -61,7 +61,7 @@ def record_run(conn: sqlite3.Connection, service: str, kind: str) -> Iterator[Ru
         handle._detail = {"error": "no result recorded"}
     try:
         _finish(conn, handle)
-    except sqlite3.Error as recording_error:
+    except Exception as recording_error:
         if body_error is None:
             raise
         body_error.add_note(f"the run could not be recorded: {recording_error}")
@@ -83,7 +83,7 @@ def _finish(conn: sqlite3.Connection, handle: RunHandle) -> None:
                     ),
                 )
             return
-        except sqlite3.Error:
+        except Exception:
             if attempt == 2:
                 raise
 

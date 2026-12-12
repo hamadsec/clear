@@ -139,3 +139,22 @@ def test_a_lone_surrogate_in_an_error_message_is_recorded(conn) -> None:  # type
     r = last_run(conn, "worker", "extract")
     assert r is not None and r["result"] == "failed" and r["finished_at"]
     assert "\udcff" in json.loads(r["detail"])["error"]
+
+
+def test_a_non_serialisable_detail_is_recorded(conn) -> None:  # type: ignore[no-untyped-def]
+    with record_run(conn, "worker", "extract") as h:
+        h.result("ok", when=date(2027, 1, 1), thing=object())
+    r = last_run(conn, "worker", "extract")
+    assert r is not None and r["result"] == "ok" and r["finished_at"]
+
+
+def test_a_closing_type_error_never_masks_the_body_error(conn, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import clear.runs as runs
+
+    def broken(*_a: object, **_k: object) -> None:
+        raise TypeError("cannot serialise")
+
+    with pytest.raises(OSError, match="No space left"):
+        with record_run(conn, "backup", "backup"):
+            monkeypatch.setattr(runs, "_json", broken)
+            raise OSError("No space left on device")
