@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Run the engine tests inside the dev image: scripts/t <pytest args>
+set -euo pipefail
+cd "$(dirname "$0")/.."
+MSYS_NO_PATHCONV=1 exec docker compose -f compose.dev.yaml run --rm test pytest -p no:cacheprovider "$@"

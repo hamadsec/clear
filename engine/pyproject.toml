@@ -1,0 +1,49 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "clear"
+version = "0.1.0"
+description = "Clear: a single-user, self-hosted second brain."
+requires-python = ">=3.14,<3.15"
+license = "AGPL-3.0-only"
+dependencies = [
+    "fastapi==0.166.0",
+    "uvicorn==0.56.0",
+    "pydantic==2.14.4",
+    "python-multipart==0.0.34",
+    "argon2-cffi==25.1.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "pytest-cov==7.1.0",
+    "httpx==0.29.0",
+    "ruff==0.17.6",
+    "mypy==2.4.1",
+    "pip-licenses==6.0.1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/clear"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.mypy]
+strict = true
+python_version = "3.14"
+files = ["src", "tests"]
+mypy_path = "src"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

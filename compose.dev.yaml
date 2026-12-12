@@ -1,0 +1,17 @@
+services:
+  test:
+    build:
+      context: .
+      dockerfile: engine/Dockerfile
+      target: dev
+    image: clear-dev:local
+    working_dir: /src
+    environment:
+      PYTHONPATH: /src/engine/src
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - type: bind
+        source: .
+        target: /src
+        read_only: true
+    entrypoint: []

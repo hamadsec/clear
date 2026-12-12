@@ -1,0 +1,49 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RUN_DEV: docker compose -f compose.dev.yaml run --rm -w /src/engine test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Build the dev image
+        run: docker compose -f compose.dev.yaml build test
+
+      - name: ruff check
+        run: $RUN_DEV ruff check --no-cache .
+
+      - name: ruff format
+        run: $RUN_DEV ruff format --check --no-cache .
+
+      - name: mypy
+        run: $RUN_DEV mypy --cache-dir=/tmp/mypy
+
+      - name: pytest
+        run: $RUN_DEV pytest -p no:cacheprovider tests
+
+      # "Mozilla Public License 2.0" is how two dev-time packages (certifi, pathspec)
+      # spell MPL-2.0, which is already on the list.
+      - name: Dependency licences
+        run: >
+          $RUN_DEV pip-licenses --partial-match
+          --allow-only="MIT;BSD;Apache-2.0;ISC;PSF-2.0;MPL-2.0;Mozilla Public License 2.0;LGPL;GPL-3.0;AGPL-3.0;Unlicense;0BSD"
+
+      - name: gitleaks (full history)
+        run: |
+          curl -sSfL -o gitleaks.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tgz" | sha256sum -c -
+          tar -xzf gitleaks.tgz gitleaks
+          ./gitleaks git --redact --verbose .
