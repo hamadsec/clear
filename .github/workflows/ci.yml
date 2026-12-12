@@ -31,8 +31,14 @@ jobs:
       - name: mypy
         run: $RUN_DEV mypy --cache-dir=/tmp/mypy
 
+      # From the repository root, as scripts/t runs it: test_ir_8 reads engine/openapi.json.
       - name: pytest
-        run: $RUN_DEV pytest -p no:cacheprovider tests
+        run: docker compose -f compose.dev.yaml run --rm test pytest -p no:cacheprovider engine/tests
+
+      - name: Published contract matches the code (IR-8)
+        run: |
+          set -o pipefail
+          docker compose -f compose.dev.yaml run --rm -T test python -m clear openapi | diff - engine/openapi.json
 
       # Exact licence strings, as pip-licenses prints them for the current dependency set.
       # No partial matching: a new or different string fails here and is added by hand.

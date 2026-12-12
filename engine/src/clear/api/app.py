@@ -1,0 +1,119 @@
+"""The FastAPI app: contract v1."""
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import AsyncIterator
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from clear import __version__
+from clear.api import errors
+from clear.api.errors import error_response
+from clear.api.routes import router
+from clear.artifacts import ArtifactStore
+from clear.config import Config
+from clear.db import check_filesystem, open_db
+from clear.items import ItemStore
+from clear.migrate import migrate
+from clear.runs import beat
+from clear.stores import Store, artifact_root, db_path
+
+log = logging.getLogger("clear.api")
+
+STORES = (Store.HOLDINGS, Store.LOCKED, Store.AUDIT, Store.OPS)
+_STATE_CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def start_stores(cfg: Config) -> None:
+    """Refuse unsafe folders, migrate every store, and settle any interrupted retract."""
+    for store in STORES:
+        check_filesystem(db_path(cfg, store).parent)
+    for store in STORES:
+        conn = open_db(db_path(cfg, store))
+        try:
+            migrate(conn, store)
+            if store in (Store.HOLDINGS, Store.LOCKED):
+                ItemStore(conn, ArtifactStore(artifact_root(cfg, store)))  # runs recover()
+        finally:
+            conn.close()
+
+
+def beat_once(cfg: Config) -> None:
+    conn = open_db(db_path(cfg, Store.OPS))
+    try:
+        beat(conn, "api", cfg.cycle_seconds, __version__)
+    finally:
+        conn.close()
+
+
+async def _keep_beating(cfg: Config) -> None:
+    while True:
+        await asyncio.sleep(cfg.cycle_seconds)
+        try:
+            await asyncio.to_thread(beat_once, cfg)
+        except Exception:
+            log.exception("the api heartbeat could not be recorded")
+
+
+class SameOrigin:
+    """Refuse a state-changing request whose Origin names another host (no Origin: allowed)."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["method"] in _STATE_CHANGING:
+            headers = Headers(scope=scope)
+            origin = headers.get("origin")
+            if origin is not None:
+                host = headers.get("host", "").lower()
+                if urlsplit(origin).netloc.lower() != host:
+                    response = error_response(
+                        403,
+                        "cross_site_request",
+                        "This request came from another site, so it was refused.",
+                    )
+                    await response(scope, receive, send)
+                    return
+        await self.app(scope, receive, send)
+
+
+async def _internal_error(request: Request, exc: Exception) -> JSONResponse:
+    return error_response(500, "internal_error", "Something went wrong inside Clear.")
+
+
+def create_app(cfg: Config) -> FastAPI:
+    """Build the app. Stores are opened and migrated only when it starts (its lifespan)."""
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        await asyncio.to_thread(start_stores, cfg)
+        await asyncio.to_thread(beat_once, cfg)
+        beating = asyncio.create_task(_keep_beating(cfg))
+        try:
+            yield
+        finally:
+            beating.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await beating
+
+    app = FastAPI(
+        title="Clear",
+        version="1.0",
+        summary="Contract v1 of Clear, a single-user, self-hosted second brain.",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.state.cfg = cfg
+    app.include_router(router)
+    errors.install(app)
+    app.add_exception_handler(Exception, _internal_error)
+    app.add_middleware(SameOrigin)
+    return app

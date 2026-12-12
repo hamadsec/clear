@@ -1,0 +1,269 @@
+"""Capture and retract: the only writers of items, and the audited reads beside them.
+
+The HTTP routes call these, and so will MCP (Architecture 6.7): one set of rules for every door.
+"""
+
+import hashlib
+import sqlite3
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import BinaryIO
+
+from clear.artifacts import CHUNK, TooLarge
+from clear.audit import AuditLog
+from clear.config import Config
+from clear.items import Item, ItemStore
+from clear.layers import Actor, Form, assign_layer
+from clear.stores import Store
+
+TEXT_MEDIA_TYPE = "text/plain; charset=utf-8"
+MAX_CLIENT_CAPTURE_ID = 64
+MIB = 1024 * 1024
+
+
+class InvalidCapture(Exception):
+    """The capture is not well formed; the message says what to change."""
+
+
+class UnsupportedType(Exception):
+    """A file whose declared media type is not image/* or audio/*."""
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def max_upload_bytes(cfg: Config) -> int:
+    return cfg.max_upload_mb * MIB
+
+
+def form_of(media_type: str | None) -> Form:
+    main = (media_type or "").split(";", 1)[0].strip().lower()
+    if main.startswith("image/") and len(main) > len("image/"):
+        return "image"
+    if main.startswith("audio/") and len(main) > len("audio/"):
+        return "audio"
+    shown = media_type or "no media type"
+    raise UnsupportedType(f"Clear keeps photos (image/*) and voice notes (audio/*), not {shown}.")
+
+
+def _check(
+    *,
+    text: str | None,
+    has_file: bool,
+    media_type: str | None,
+    captured_at: datetime | None,
+    client_capture_id: str | None,
+) -> Form:
+    if text is not None and has_file:
+        raise InvalidCapture("Send either text or a file, not both.")
+    if text is None and not has_file:
+        raise InvalidCapture("Send some text or a file.")
+    if client_capture_id is not None and not 1 <= len(client_capture_id) <= MAX_CLIENT_CAPTURE_ID:
+        raise InvalidCapture(
+            f"client_capture_id must be 1 to {MAX_CLIENT_CAPTURE_ID} characters long."
+        )
+    if captured_at is not None and captured_at.tzinfo is None:
+        raise InvalidCapture("captured_at must include a time zone, for example 2027-01-01T09:00Z.")
+    if text is not None:
+        if not text.strip():
+            raise InvalidCapture("The text is empty.")
+        return "text"
+    return form_of(media_type)
+
+
+def _drain(file: BinaryIO) -> None:
+    while file.read(CHUNK):
+        pass
+
+
+def find_resent(stores: dict[Store, ItemStore], client_capture_id: str) -> Item | None:
+    for store in (Store.HOLDINGS, Store.LOCKED):
+        found = stores[store].by_client_capture_id(client_capture_id)
+        if found is not None:
+            return found
+    return None
+
+
+def record_capture(
+    stores: dict[Store, ItemStore],
+    audit: AuditLog,
+    cfg: Config,
+    *,
+    actor: Actor,
+    text: str | None,
+    file: BinaryIO | None,
+    media_type: str | None,
+    locked: bool,
+    captured_at: datetime | None,
+    client_capture_id: str | None,
+) -> tuple[Item, bool]:
+    """Store one capture durably and return (item, created).
+
+    Order: check; file bytes on disk; audit line; item committed. A crash between the audit
+    line and the item leaves an audit line with no item, never an item with no audit line.
+    A `client_capture_id` already stored in either store returns that item, created=False,
+    and writes nothing (a file is read to its end and discarded).
+    """
+    form = _check(
+        text=text,
+        has_file=file is not None,
+        media_type=media_type,
+        captured_at=captured_at,
+        client_capture_id=client_capture_id,
+    )
+    if text is not None and len(text.encode("utf-8")) > max_upload_bytes(cfg):
+        raise TooLarge(f"the text is over {cfg.max_upload_mb} MB")
+    if client_capture_id is not None:
+        resent = find_resent(stores, client_capture_id)
+        if resent is not None:
+            if file is not None:
+                _drain(file)
+            return resent, False
+
+    layer, basis = assign_layer(locked=locked, actor=actor)
+    target = stores[Store.LOCKED if layer == "locked" else Store.HOLDINGS]
+    digest: str | None = None
+    if file is not None:
+        digest, size = target.artifacts.put(file, max_bytes=max_upload_bytes(cfg))
+        stored_type = (media_type or "").strip()
+    else:
+        assert text is not None  # noqa: S101 - _check guarantees one of the two
+        size = len(text.encode("utf-8"))
+        stored_type = TEXT_MEDIA_TYPE
+
+    recorded = _stamp(datetime.now(UTC))
+    item = Item(
+        id=str(uuid.uuid7()),
+        form=form,
+        layer=layer,
+        layer_basis=basis,
+        layer_confirmed=False,
+        origin="capture",
+        actor=actor.name,
+        captured_at=_stamp(captured_at) if captured_at is not None else recorded,
+        recorded_at=recorded,
+        text=text if file is None else None,
+        artifact_digest=digest,
+        media_type=stored_type,
+        byte_size=size,
+        client_capture_id=client_capture_id,
+    )
+    audit.append(
+        actor=actor.name, purpose="capture", op="capture.create", item_id=item.id, digest=digest
+    )
+    try:
+        target.insert(item)
+    except sqlite3.IntegrityError:
+        # The same client_capture_id was stored by a parallel resend in the meantime.
+        if client_capture_id is not None:
+            resent = find_resent(stores, client_capture_id)
+            if resent is not None:
+                return resent, False
+        raise
+    return item, True
+
+
+def _locate(stores: dict[Store, ItemStore], item_id: str) -> tuple[ItemStore, Item] | None:
+    for store in (Store.HOLDINGS, Store.LOCKED):
+        found = stores[store].get(item_id)
+        if found is not None:
+            return stores[store], found
+    return None
+
+
+def retract(stores: dict[Store, ItemStore], audit: AuditLog, *, actor: Actor, item_id: str) -> bool:
+    """Remove an item and, if nothing else uses it, its file. False if there is no such item."""
+    located = _locate(stores, item_id)
+    if located is None:
+        return False
+    store, item = located
+    audit.append(
+        actor=actor.name,
+        purpose="retract",
+        op="item.retract",
+        item_id=item_id,
+        digest=item.artifact_digest,
+    )
+    return store.retract(item_id, actor)
+
+
+def read_item(
+    stores: dict[Store, ItemStore], audit: AuditLog, *, actor: Actor, item_id: str
+) -> Item | None:
+    located = _locate(stores, item_id)
+    if located is None:
+        return None
+    item = located[1]
+    audit.append(actor=actor.name, purpose="view", op="item.read", item_id=item.id)
+    return item
+
+
+def list_items(
+    stores: dict[Store, ItemStore],
+    audit: AuditLog,
+    *,
+    actor: Actor,
+    before: str | None,
+    limit: int,
+) -> tuple[list[Item], str | None]:
+    """Newest first across both stores; returns (items, next_before)."""
+    merged = sorted(
+        (
+            i
+            for store in (Store.HOLDINGS, Store.LOCKED)
+            for i in stores[store].list(before=before, limit=limit + 1)
+        ),
+        key=lambda i: i.id,
+        reverse=True,
+    )
+    page = merged[:limit]
+    audit.append(actor=actor.name, purpose="view", op="item.list")
+    next_before = page[-1].id if len(merged) > limit else None
+    return page, next_before
+
+
+@dataclass(frozen=True)
+class Original:
+    """Where an original's bytes are: a verified file, or the item's text."""
+
+    media_type: str
+    etag: str
+    path: Path | None
+    data: bytes | None
+
+
+def read_original(
+    stores: dict[Store, ItemStore], audit: AuditLog, *, actor: Actor, item_id: str
+) -> Original | None:
+    """Verify the file first (ArtifactMissing / ArtifactDamaged), then audit the read."""
+    located = _locate(stores, item_id)
+    if located is None:
+        return None
+    store, item = located
+    if item.artifact_digest is not None:
+        store.artifacts.verify(item.artifact_digest)
+        original = Original(
+            media_type=item.media_type,
+            etag=item.artifact_digest,
+            path=store.artifacts.path(item.artifact_digest),
+            data=None,
+        )
+    else:
+        data = (item.text or "").encode("utf-8")
+        original = Original(
+            media_type=item.media_type,
+            etag=hashlib.sha256(data).hexdigest(),
+            path=None,
+            data=data,
+        )
+    audit.append(
+        actor=actor.name,
+        purpose="view",
+        op="original.read",
+        item_id=item.id,
+        digest=item.artifact_digest,
+    )
+    return original
