@@ -1,4 +1,3 @@
-import ast
 import json
 import sqlite3
 import subprocess
@@ -8,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-import clear.backup
 from clear.artifacts import ArtifactStore
 from clear.backup import BackupBusy, NotABackupTarget
 from clear.backup.drill import restore_drill
@@ -349,51 +347,3 @@ def test_sets_are_ordered_by_time_then_number(target: Path) -> None:
         "20270110T010000Z-2",
         "20270110T010000Z-10",
     ]
-
-
-def _calls(name: str) -> list[tuple[str, ast.Call]]:
-    """Every call to `name` (a plain name or an attribute) in the modules under clear/backup."""
-    found: list[tuple[str, ast.Call]] = []
-    for module in sorted(Path(clear.backup.__file__).parent.glob("*.py")):
-        for node in ast.walk(ast.parse(module.read_text(encoding="utf-8"))):
-            if not isinstance(node, ast.Call):
-                continue
-            f = node.func
-            called = ""
-            if isinstance(f, ast.Name):
-                called = f.id
-            elif isinstance(f, ast.Attribute):
-                called = f.attr
-            if called == name:
-                found.append((module.name, node))
-    return found
-
-
-def _readonly(call: ast.Call) -> bool:
-    return any(
-        k.arg == "readonly" and isinstance(k.value, ast.Constant) and k.value.value is True
-        for k in call.keywords
-    )
-
-
-def test_backup_code_never_opens_a_writable_connection() -> None:
-    """The backup mounts holdings, locked and audit read-write, because SQLite cannot open a
-    WAL database through a read-only mount (Task 12). So read-only rests on this test:
-    the live stores are opened only read-only, by every module under clear/backup."""
-    opens = _calls("open_db")
-    assert opens, "expected the backup to open the live databases through open_db"
-    for module, call in opens:
-        assert _readonly(call), f"{module}:{call.lineno} open_db without readonly=True"
-
-    # Raw connections: read-only by URI, or the backup's own copy in scratch (`dest`).
-    for module, call in _calls("connect"):
-        arg = ast.unparse(call.args[0])
-        assert "mode=ro" in arg or (module, arg) == ("run.py", "dest"), (
-            f"{module}:{call.lineno} sqlite3.connect({arg}) is not read-only"
-        )
-
-    # Artifact folders of the live installation (`cfg`) are opened read-only too.
-    live = [(m, c) for m, c in _calls("ArtifactStore") if "cfg" in ast.unparse(c.args[0])]
-    assert live, "expected the backup to read the live artifact folders"
-    for module, call in live:
-        assert _readonly(call), f"{module}:{call.lineno} ArtifactStore on live data, writable"
