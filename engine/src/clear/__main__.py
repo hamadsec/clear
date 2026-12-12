@@ -16,13 +16,27 @@ from clear.migrate import SchemaMismatch, migrate
 from clear.stores import Store, db_path
 
 
+def _line(text: str) -> str:
+    return text.removesuffix("\n").removesuffix("\r")
+
+
+def _passphrase_twice() -> tuple[str, str]:
+    """From the terminal; or, with CLEAR_PASSPHRASE_STDIN=1, two lines of stdin (automation).
+
+    Never from the command line, where it would show in the process list and shell history.
+    """
+    if os.environ.get("CLEAR_PASSPHRASE_STDIN") == "1":
+        return _line(sys.stdin.readline()), _line(sys.stdin.readline())
+    return getpass.getpass("New passphrase: "), getpass.getpass("Again: ")
+
+
 def _set_passphrase() -> int:
     cfg = load_config()
     conn = open_db(db_path(cfg, Store.OPS))
     try:
         migrate(conn, Store.OPS)
-        first = getpass.getpass("New passphrase: ")
-        if first != getpass.getpass("Again: "):
+        first, again = _passphrase_twice()
+        if first != again:
             print("The two entries do not match. Nothing was changed.", file=sys.stderr)
             return 1
         try:

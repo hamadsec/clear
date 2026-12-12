@@ -188,3 +188,44 @@ def test_parallel_guesses_are_counted_before_checking(tmp_path: Path) -> None:
     assert sorted(results) == ["locked"] * 5 + ["wrong"] * 5
     with pytest.raises(TooManyAttempts):
         sign_in(c, GOOD, NOW)
+
+
+def _run_cli_stdin(monkeypatch, tmp_path: Path, stdin_text: str) -> int:  # type: ignore[no-untyped-def]
+    import io
+    import sys
+
+    monkeypatch.setattr(cli, "load_config", lambda: Config(data_root=tmp_path))
+    monkeypatch.setenv("CLEAR_PASSPHRASE_STDIN", "1")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin_text))
+
+    def no_tty(prompt: str = "") -> str:
+        raise AssertionError("getpass must not be used when CLEAR_PASSPHRASE_STDIN=1")
+
+    monkeypatch.setattr(getpass, "getpass", no_tty)
+    return cli.main(["set-passphrase"])
+
+
+def test_subcommand_reads_two_lines_from_stdin_when_asked(monkeypatch, tmp_path, capsys) -> None:  # type: ignore[no-untyped-def]
+    assert _run_cli_stdin(monkeypatch, tmp_path, f"{GOOD}\r\n{GOOD}\n") == 0
+    out = capsys.readouterr()
+    assert GOOD not in out.out + out.err
+    c = open_db(db_path(Config(data_root=tmp_path), Store.OPS))
+    assert sign_in(c, GOOD, NOW)
+
+
+def test_subcommand_stdin_mismatch_changes_nothing(monkeypatch, tmp_path, capsys) -> None:  # type: ignore[no-untyped-def]
+    assert _run_cli_stdin(monkeypatch, tmp_path, f"{GOOD}\nsomething else entirely\n") == 1
+    assert capsys.readouterr().err
+    c = open_db(db_path(Config(data_root=tmp_path), Store.OPS))
+    assert not is_set_up(c)
+
+
+def test_subcommand_stdin_with_one_line_changes_nothing(monkeypatch, tmp_path, capsys) -> None:  # type: ignore[no-untyped-def]
+    assert _run_cli_stdin(monkeypatch, tmp_path, f"{GOOD}\n") == 1
+    c = open_db(db_path(Config(data_root=tmp_path), Store.OPS))
+    assert not is_set_up(c)
+
+
+def test_subcommand_takes_no_passphrase_argument() -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["set-passphrase", GOOD])

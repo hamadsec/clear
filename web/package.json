@@ -1,0 +1,7 @@
+{
+  "name": "clear-web",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "description": "Clear's web page. Phase 1: one static page; Task 14 adds the build."
+}

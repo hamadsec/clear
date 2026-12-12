@@ -27,6 +27,10 @@ class TooLarge(Exception):
     pass
 
 
+class ReadOnlyStore(Exception):
+    """A change was asked of a store opened with readonly=True."""
+
+
 def _fsync_dir(path: Path) -> None:
     fd = os.open(path, os.O_RDONLY)
     try:
@@ -50,10 +54,17 @@ def _check(digest: str) -> str:
 
 
 class ArtifactStore:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, readonly: bool = False) -> None:
+        """`readonly=True` creates no folder and refuses every change (ReadOnlyStore)."""
         self.root = root
+        self.readonly = readonly
         self._tmp = root / "tmp"
-        self._tmp.mkdir(parents=True, exist_ok=True)
+        if not readonly:
+            self._tmp.mkdir(parents=True, exist_ok=True)
+
+    def _writable(self) -> None:
+        if self.readonly:
+            raise ReadOnlyStore(f"the artifact store at {self.root} was opened read-only")
 
     def path(self, digest: str) -> Path:
         _check(digest)
@@ -61,6 +72,7 @@ class ArtifactStore:
 
     def writer(self, *, max_bytes: int) -> ArtifactWriter:
         """A context manager taking bytes chunk by chunk; see ArtifactWriter."""
+        self._writable()
         return ArtifactWriter(self, max_bytes=max_bytes)
 
     def put(self, stream: BinaryIO, *, max_bytes: int) -> tuple[str, int]:
@@ -83,10 +95,12 @@ class ArtifactStore:
             raise ArtifactDamaged(f"artifact {digest} does not match its digest")
 
     def remove(self, digest: str) -> None:
+        self._writable()
         self.path(digest).unlink(missing_ok=True)
 
     def set_aside(self, digest: str) -> Path | None:
         """Move the file out of the store (into tmp/) and return where it went; None if absent."""
+        self._writable()
         aside = self._tmp / f"{digest}.{uuid.uuid7()}.retracting"
         try:
             os.replace(self.path(digest), aside)
@@ -95,6 +109,7 @@ class ArtifactStore:
         return aside
 
     def restore(self, digest: str, aside: Path) -> None:
+        self._writable()
         os.replace(aside, self.path(digest))
 
     def digests(self) -> Iterator[str]:

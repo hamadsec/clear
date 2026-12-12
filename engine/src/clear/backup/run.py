@@ -333,7 +333,7 @@ def _backup(cfg: Config, target: Path, identity_file: Path, scratch: Path) -> Ba
     new = 0
     total = 0
     for store in ARTIFACT_DIRS:
-        live = ArtifactStore(artifact_root(cfg, store))
+        live = ArtifactStore(artifact_root(cfg, store), readonly=True)
         for digest in snaps[store].digests:
             total += 1
             dest = artifact_target(target, store, digest)

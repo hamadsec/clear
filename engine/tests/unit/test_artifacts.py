@@ -11,6 +11,7 @@ from clear.artifacts import (
     ArtifactDamaged,
     ArtifactMissing,
     ArtifactStore,
+    ReadOnlyStore,
     TooLarge,
 )
 
@@ -191,3 +192,26 @@ def test_put_and_writer_share_one_write_path(
     monkeypatch.setattr(ArtifactStore, "writer", spy)
     store.put(io.BytesIO(b"abc"), max_bytes=10)
     assert used == [10]
+
+
+def test_a_read_only_store_creates_no_folder(tmp_path: Path) -> None:
+    root = tmp_path / "artifacts"
+    ArtifactStore(root, readonly=True)
+    assert not root.exists()
+
+
+def test_a_read_only_store_reads_and_refuses_every_change(tmp_path: Path) -> None:
+    root = tmp_path / "artifacts"
+    digest, _ = ArtifactStore(root).put(io.BytesIO(b"made-up bytes"), max_bytes=100)
+    ro = ArtifactStore(root, readonly=True)
+    ro.verify(digest)
+    assert list(ro.digests()) == [digest]
+    with pytest.raises(ReadOnlyStore):
+        ro.writer(max_bytes=10)
+    with pytest.raises(ReadOnlyStore):
+        ro.remove(digest)
+    with pytest.raises(ReadOnlyStore):
+        ro.set_aside(digest)
+    with pytest.raises(ReadOnlyStore):
+        ro.restore(digest, root / "tmp" / "x")
+    assert ro.path(digest).is_file()

@@ -1,0 +1,30 @@
+# Clear's front door: the web page and, under /v<digits>/, the api.
+{
+	auto_https off
+	admin off
+}
+
+:8080 {
+	request_body {
+		max_size 64MB
+	}
+
+	header {
+		# `?` sets it only when the api has not set its own, stricter one (originals).
+		?Content-Security-Policy "default-src 'self'"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+
+	@api path_regexp ^/v[0-9]+/
+	handle @api {
+		# The Host header passes through unchanged: the api's same-origin check needs it.
+		reverse_proxy api:8000
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

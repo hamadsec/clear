@@ -58,3 +58,28 @@ jobs:
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tgz" | sha256sum -c -
           tar -xzf gitleaks.tgz gitleaks
           ./gitleaks git --redact --verbose .
+
+  # The install package (compose.yaml) running for real: mounts, Caddy, the four services.
+  # The `pc` tests need a Docker Desktop PC and run there only.
+  stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build both images
+        env:
+          CLEAR_BACKUP_DIR: ${{ runner.temp }}
+        run: docker compose build
+
+      - name: Install the stack-test requirements
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r tests/stack/requirements.txt
+
+      - name: Stack tests
+        run: .venv/bin/python -m pytest -p no:cacheprovider tests/stack -m "not pc" -v -s

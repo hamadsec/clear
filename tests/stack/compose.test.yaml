@@ -1,0 +1,8 @@
+# Test only: the api's holdings come from a host folder instead of a named volume, to prove
+# the api refuses to start that way (Architecture 9.3). Used by test_arch_9_3_*.
+services:
+  api:
+    volumes:
+      - type: bind
+        source: ${CLEAR_TEST_HOLDINGS_DIR:?set by the test}
+        target: /data/holdings

@@ -1,0 +1,163 @@
+# Clear: the install package. Start it with `docker compose up -d`.
+# Install-time values come from .env (copy .env.example). Settings live in clear.toml.
+#
+# Who may open which data (Architecture 6.2) is proven by tests/stack/test_mounts.py.
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  user: "10001:10001"
+
+x-engine: &engine
+  <<: *hardened
+  image: ghcr.io/hamadsec/clear-engine:${CLEAR_VERSION:-0.1.0}
+  build:
+    context: .
+    dockerfile: engine/Dockerfile
+    target: runtime
+  environment:
+    PYTHONDONTWRITEBYTECODE: "1"
+    PYTHONUNBUFFERED: "1"
+
+x-config: &config
+  type: bind
+  source: ${CLEAR_CONFIG:-./clear.toml}
+  target: /etc/clear/clear.toml
+  read_only: true
+
+x-after-api: &after-api
+  depends_on:
+    api:
+      condition: service_healthy
+
+services:
+  web:
+    <<: *hardened
+    image: ghcr.io/hamadsec/clear-web:${CLEAR_VERSION:-0.1.0}
+    build:
+      context: ./web
+      args:
+        CLEAR_VERSION: ${CLEAR_VERSION:-0.1.0}
+    tmpfs:
+      - /tmp
+      - /data
+      - /config
+    networks: [edge, inner]
+    ports:
+      - "127.0.0.1:${CLEAR_PORT:-8780}:8080"
+    depends_on:
+      - api
+    mem_limit: 64m
+
+  api:
+    <<: *engine
+    command: ["api"]
+    volumes:
+      - holdings:/data/holdings
+      - locked:/data/locked
+      - audit:/data/audit
+      - ops:/data/ops
+      - index:/data/index:ro
+      - *config
+    networks: [inner]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/v1/health', timeout=3).status==200 else 1)"
+      interval: 10s
+      retries: 6
+      start_period: 10s
+    stop_grace_period: 20s
+    mem_limit: 256m
+
+  worker:
+    <<: [*engine, *after-api]
+    command: ["worker"]
+    volumes:
+      - holdings:/data/holdings
+      - index:/data/index
+      - inbox:/data/inbox
+      - audit:/data/audit
+      - ops:/data/ops
+      - *config
+    network_mode: none
+    mem_limit: 192m
+
+  connector-gmail:
+    <<: [*engine, *after-api]
+    command: ["connector-gmail"]
+    volumes:
+      - inbox:/data/inbox
+      - ops:/data/ops
+      - connector-secrets:/data/connector-secrets
+      - *config
+    network_mode: none
+    mem_limit: 96m
+
+  backup:
+    <<: [*engine, *after-api]
+    command: ["backup"]
+    # Read-write on purpose: SQLite cannot open a WAL database through a read-only mount once
+    # its writer has closed it (Task 12, tests/stack/test_stack.py). The backup still only
+    # reads them: engine test test_backup_code_never_opens_a_writable_connection.
+    volumes:
+      - holdings:/data/holdings
+      - locked:/data/locked
+      - audit:/data/audit
+      - ops:/data/ops
+      - backup-scratch:/data/backup-scratch
+      - *config
+      - type: bind
+        source: ${CLEAR_BACKUP_DIR:?set CLEAR_BACKUP_DIR in .env}
+        target: /backup
+    secrets: [backup_identity]
+    network_mode: none
+    stop_grace_period: 20s
+    mem_limit: 256m
+
+  # Run by hand, with the stack stopped:
+  #   docker compose stop && docker compose run --rm restore [--set NAME]
+  restore:
+    <<: *engine
+    restart: "no"
+    profiles: [restore]
+    entrypoint: ["python", "-m", "clear", "restore"]
+    command: []
+    volumes:
+      - holdings:/data/holdings
+      - locked:/data/locked
+      - audit:/data/audit
+      - ops:/data/ops
+      - *config
+      - type: bind
+        source: ${CLEAR_BACKUP_DIR:?set CLEAR_BACKUP_DIR in .env}
+        target: /backup
+        read_only: true
+    secrets: [backup_identity]
+    network_mode: none
+    mem_limit: 256m
+
+networks:
+  edge: {}
+  inner:
+    internal: true
+
+volumes:
+  holdings: {}
+  locked: {}
+  index: {}
+  inbox: {}
+  audit: {}
+  ops: {}
+  connector-secrets: {}
+  backup-scratch: {}
+
+secrets:
+  backup_identity:
+    file: ${CLEAR_BACKUP_IDENTITY_FILE:-./secrets/backup_identity.txt}
