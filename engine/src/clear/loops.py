@@ -36,7 +36,8 @@ def _open_migrated(cfg: Config, store: Store) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
-def _open_ops(cfg: Config) -> sqlite3.Connection:
+def open_ops(cfg: Config) -> sqlite3.Connection:
+    """The ops store, read-write, once the api has set it up (SchemaMismatch otherwise)."""
     with _open_migrated(cfg, Store.OPS):
         pass
     return open_db(db_path(cfg, Store.OPS))
@@ -68,7 +69,7 @@ def run_worker(cfg: Config, *, stop: threading.Event) -> None:
     for store in (Store.HOLDINGS, Store.AUDIT):
         with _open_migrated(cfg, store):
             pass
-    ops = _open_ops(cfg)
+    ops = open_ops(cfg)
     try:
         index = open_db(db_path(cfg, Store.INDEX))
         try:
@@ -81,7 +82,7 @@ def run_worker(cfg: Config, *, stop: threading.Event) -> None:
 
 
 def run_connector(cfg: Config, *, stop: threading.Event) -> None:
-    ops = _open_ops(cfg)
+    ops = open_ops(cfg)
     try:
         with record_run(ops, "connector-gmail", "fetch") as run:
             run.result("skipped", reason="not configured")

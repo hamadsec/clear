@@ -1,10 +1,12 @@
 import argparse
 import getpass
 import json
+import os
 import signal
 import sys
 import threading
 from collections.abc import Callable
+from pathlib import Path
 
 from clear import __version__
 from clear.auth import WeakPassphrase, set_passphrase
@@ -86,6 +88,84 @@ def _connector_gmail() -> int:
     return _loop(run_connector)
 
 
+BACKUP_TARGET = Path("/backup")
+BACKUP_SCRATCH = Path("/data/backup-scratch")
+
+
+def _identity() -> Path:
+    return Path(os.environ.get("CLEAR_BACKUP_IDENTITY", "/run/secrets/backup_identity"))
+
+
+def _plain(e: BaseException) -> str:
+    return " ".join(f"{type(e).__name__}: {e}".split())
+
+
+def _backup_service() -> int:
+    from clear.backup.schedule import run_backup_service
+
+    def run(cfg: Config, *, stop: threading.Event) -> None:
+        run_backup_service(cfg, BACKUP_TARGET, _identity(), BACKUP_SCRATCH, stop=stop)
+
+    return _loop(run)
+
+
+def _backup_now() -> int:
+    from clear.backup.run import backup_once
+
+    try:
+        r = backup_once(load_config(), BACKUP_TARGET, _identity(), BACKUP_SCRATCH)
+    except Exception as e:
+        print(f"The backup failed: {_plain(e)}", file=sys.stderr)
+        return 1
+    if r.damaged:
+        print(
+            f"Backup {r.set_name} is complete except {len(r.damaged)} damaged file(s), which "
+            f"were not backed up: {', '.join(r.damaged)}",
+            file=sys.stderr,
+        )
+        return 1
+    print(
+        f"Backup {r.set_name} is complete: {r.artifacts_new} new file(s), "
+        f"{r.artifacts_total} in all."
+    )
+    return 0
+
+
+def _restore_drill() -> int:
+    from clear.backup.drill import restore_drill
+
+    try:
+        r = restore_drill(load_config(), BACKUP_TARGET, _identity(), BACKUP_SCRATCH)
+    except Exception as e:
+        print(f"The restore drill failed: {_plain(e)}", file=sys.stderr)
+        return 1
+    if r.problems:
+        print(
+            f"The restore drill of {r.set_name} found {len(r.problems)} problem(s): "
+            + "; ".join(r.problems),
+            file=sys.stderr,
+        )
+        return 1
+    print(
+        f"The restore drill of {r.set_name} passed: {r.items} items and "
+        f"{r.artifacts_checked} files read back."
+    )
+    return 0
+
+
+def _restore(set_name: str | None) -> int:
+    from clear.backup.restore import restore
+
+    cfg = load_config()
+    try:
+        restore(BACKUP_TARGET, set_name, _identity(), cfg)
+    except Exception as e:
+        print(f"The restore failed: {_plain(e)}", file=sys.stderr)
+        return 1
+    print(f"Restored {set_name or 'the newest backup'} into {cfg.data_root}.")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="clear")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -95,6 +175,11 @@ def main(argv: list[str]) -> int:
     sub.add_parser("openapi", help="print the published contract (engine/openapi.json)")
     sub.add_parser("worker", help="run the worker loop")
     sub.add_parser("connector-gmail", help="run the Gmail connector loop")
+    sub.add_parser("backup", help="run the nightly backup service")
+    sub.add_parser("backup-now", help="make one backup now")
+    sub.add_parser("restore-drill", help="check that the newest backup reads back whole")
+    restore_cmd = sub.add_parser("restore", help="restore a backup into an empty data folder")
+    restore_cmd.add_argument("--set", dest="set_name", help="the set to restore (default: newest)")
     args = parser.parse_args(argv)
     if args.command == "version":
         print(__version__)
@@ -106,6 +191,14 @@ def main(argv: list[str]) -> int:
         return _worker()
     elif args.command == "connector-gmail":
         return _connector_gmail()
+    elif args.command == "backup":
+        return _backup_service()
+    elif args.command == "backup-now":
+        return _backup_now()
+    elif args.command == "restore-drill":
+        return _restore_drill()
+    elif args.command == "restore":
+        return _restore(args.set_name)
     elif args.command == "openapi":
         return _openapi()
     return 0
