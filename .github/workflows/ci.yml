@@ -34,12 +34,17 @@ jobs:
       - name: pytest
         run: $RUN_DEV pytest -p no:cacheprovider tests
 
-      # "Mozilla Public License 2.0" is how two dev-time packages (certifi, pathspec)
-      # spell MPL-2.0, which is already on the list.
+      # Exact licence strings, as pip-licenses prints them for the current dependency set.
+      # No partial matching: a new or different string fails here and is added by hand.
+      #   MIT family:       MIT, MIT License, MIT-0
+      #   BSD family:       BSD-2-Clause, BSD-3-Clause, Apache-2.0 OR BSD-2-Clause (dual, either is allowed)
+      #   Apache family:    Apache-2.0
+      #   PSF family:       PSF-2.0
+      #   MPL family:       MPL-2.0, Mozilla Public License 2.0 (MPL 2.0) (certifi, pathspec; dev/transitive)
       - name: Dependency licences
         run: >
-          $RUN_DEV pip-licenses --partial-match
-          --allow-only="MIT;BSD;Apache-2.0;ISC;PSF-2.0;MPL-2.0;Mozilla Public License 2.0;LGPL;GPL-3.0;AGPL-3.0;Unlicense;0BSD"
+          $RUN_DEV pip-licenses
+          --allow-only="MIT;MIT License;MIT-0;BSD-2-Clause;BSD-3-Clause;Apache-2.0;Apache-2.0 OR BSD-2-Clause;PSF-2.0;MPL-2.0;Mozilla Public License 2.0 (MPL 2.0)"
 
       - name: gitleaks (full history)
         run: |
