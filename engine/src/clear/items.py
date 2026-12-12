@@ -71,10 +71,15 @@ def _change(
 
 
 class ItemStore:
-    def __init__(self, conn: sqlite3.Connection, artifacts: ArtifactStore) -> None:
+    def __init__(
+        self, conn: sqlite3.Connection, artifacts: ArtifactStore, *, recover: bool = True
+    ) -> None:
+        """`recover=False` is for a store opened per request: recovery ran once at start, and
+        running it again could put back a file another request's retract has just set aside."""
         self.conn = conn
         self.artifacts = artifacts
-        self.recover()
+        if recover:
+            self.recover()
 
     def recover(self) -> int:
         """Settle files a crashed retract left in tmp/; return how many were restored.

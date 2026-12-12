@@ -142,3 +142,52 @@ def test_set_aside_and_restore(store: ArtifactStore) -> None:
 
 def test_set_aside_of_absent_file_is_none(store: ArtifactStore) -> None:
     assert store.set_aside("c" * 64) is None
+
+
+def test_writer_stores_chunks_as_they_come(store: ArtifactStore) -> None:
+    data = os.urandom(3 * 1024 * 1024)
+    with store.writer(max_bytes=len(data)) as w:
+        for i in range(0, len(data), 65536):
+            w.write(data[i : i + 65536])
+    assert (w.digest, w.size) == (hashlib.sha256(data).hexdigest(), len(data))
+    assert store.path(w.digest).read_bytes() == data
+    assert not any((store.root / "tmp").iterdir())
+
+
+def test_writer_over_the_limit_keeps_nothing(store: ArtifactStore) -> None:
+    with pytest.raises(TooLarge), store.writer(max_bytes=100) as w:
+        w.write(b"x" * 60)
+        w.write(b"x" * 60)
+    assert list(store.digests()) == []
+    assert not any((store.root / "tmp").iterdir())
+
+
+def test_writer_failure_in_the_caller_keeps_nothing(store: ArtifactStore) -> None:
+    with pytest.raises(RuntimeError), store.writer(max_bytes=100) as w:
+        w.write(b"half")
+        raise RuntimeError("the upload was cut off")
+    assert list(store.digests()) == []
+    assert not any((store.root / "tmp").iterdir())
+
+
+def test_writer_digest_is_unknown_until_finished(store: ArtifactStore) -> None:
+    with store.writer(max_bytes=100) as w:
+        w.write(b"abc")
+        with pytest.raises(RuntimeError):
+            _ = w.digest
+    assert w.digest == hashlib.sha256(b"abc").hexdigest()
+
+
+def test_put_and_writer_share_one_write_path(
+    store: ArtifactStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    used: list[int] = []
+    real = ArtifactStore.writer
+
+    def spy(self: ArtifactStore, *, max_bytes: int) -> artifacts_mod.ArtifactWriter:
+        used.append(max_bytes)
+        return real(self, max_bytes=max_bytes)
+
+    monkeypatch.setattr(ArtifactStore, "writer", spy)
+    store.put(io.BytesIO(b"abc"), max_bytes=10)
+    assert used == [10]

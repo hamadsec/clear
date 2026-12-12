@@ -236,3 +236,14 @@ def test_retract_failure_is_not_masked_by_a_failed_restore(
     assert "disk gone" in "".join(info.value.__notes__)
     assert not real.in_transaction
     assert real.execute("select count(*) from item").fetchone()[0] == 1
+
+
+def test_recover_false_leaves_set_aside_files_alone(store: ItemStore) -> None:
+    # A per-request store must not touch a file another request's retract has set aside.
+    digest = _put(store, b"mid-retract")
+    store.insert(_image(digest, 11))
+    aside = store.artifacts.set_aside(digest)
+    assert aside is not None
+    ItemStore(store.conn, store.artifacts, recover=False)
+    assert aside.exists()
+    assert not store.artifacts.path(digest).exists()

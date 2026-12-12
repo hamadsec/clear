@@ -1,5 +1,6 @@
 """Files named by their SHA-256 digest: captured photos and voice notes."""
 
+import contextlib
 import hashlib
 import os
 import re
@@ -7,6 +8,7 @@ import tempfile
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
+from types import TracebackType
 from typing import BinaryIO
 
 CHUNK = 1024 * 1024
@@ -57,39 +59,16 @@ class ArtifactStore:
         _check(digest)
         return self.root / digest[0:2] / digest[2:4] / digest
 
+    def writer(self, *, max_bytes: int) -> ArtifactWriter:
+        """A context manager taking bytes chunk by chunk; see ArtifactWriter."""
+        return ArtifactWriter(self, max_bytes=max_bytes)
+
     def put(self, stream: BinaryIO, *, max_bytes: int) -> tuple[str, int]:
         """Store the stream; return (sha256 hex, size). Bytes are on disk when this returns."""
-        h = hashlib.sha256()
-        size = 0
-        fd, tmp_name = tempfile.mkstemp(dir=self._tmp)
-        tmp = Path(tmp_name)
-        try:
-            with os.fdopen(fd, "wb") as f:
-                while chunk := stream.read(CHUNK):
-                    size += len(chunk)
-                    if size > max_bytes:
-                        raise TooLarge(f"more than {max_bytes} bytes")
-                    h.update(chunk)
-                    f.write(chunk)
-                f.flush()
-                os.fsync(f.fileno())
-            digest = h.hexdigest()
-            final = self.path(digest)
-            if final.exists():
-                tmp.unlink()
-                # An earlier put may have crashed before its directory fsync.
-                _fsync_file(final)
-                _fsync_dir(final.parent)
-                return digest, size
-            for d in (final.parent.parent, final.parent):
-                d.mkdir(exist_ok=True)  # another process may create it first
-                _fsync_dir(d.parent)
-            os.replace(tmp, final)
-            _fsync_dir(final.parent)
-            return digest, size
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
+        with self.writer(max_bytes=max_bytes) as w:
+            while chunk := stream.read(CHUNK):
+                w.write(chunk)
+        return w.digest, w.size
 
     def verify(self, digest: str) -> None:
         p = self.path(digest)
@@ -128,3 +107,91 @@ class ArtifactStore:
                 for f in sorted(b.iterdir()):
                     if f.is_file() and _DIGEST.fullmatch(f.name):
                         yield f.name
+
+
+class ArtifactWriter:
+    """Bytes written chunk by chunk, hashed as they come, kept only on a clean exit.
+
+    On a clean exit the file is fsynced and renamed into place, and `digest` and `size` are
+    set: the bytes are on disk. On any exception, or past `max_bytes` (TooLarge), the temporary
+    file is removed and nothing is kept.
+    """
+
+    def __init__(self, store: ArtifactStore, *, max_bytes: int) -> None:
+        self._store = store
+        self._max_bytes = max_bytes
+        self._hash = hashlib.sha256()
+        self._size = 0
+        self._digest: str | None = None
+        self._file: BinaryIO | None = None
+        self._tmp: Path | None = None
+
+    def __enter__(self) -> ArtifactWriter:
+        fd, tmp_name = tempfile.mkstemp(dir=self._store._tmp)
+        self._tmp = Path(tmp_name)
+        self._file = os.fdopen(fd, "wb")
+        return self
+
+    def write(self, chunk: bytes) -> None:
+        if self._file is None:
+            raise RuntimeError("the writer is not open")
+        if self._size + len(chunk) > self._max_bytes:
+            self._size += len(chunk)
+            raise TooLarge(f"more than {self._max_bytes} bytes")
+        self._size += len(chunk)
+        self._hash.update(chunk)
+        self._file.write(chunk)
+
+    @property
+    def digest(self) -> str:
+        if self._digest is None:
+            raise RuntimeError("the digest is known only after the writer has finished")
+        return self._digest
+
+    @property
+    def size(self) -> int:
+        if self._digest is None:
+            raise RuntimeError("the size is known only after the writer has finished")
+        return self._size
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        if exc_type is not None:
+            self._abort()
+            return
+        try:
+            self._commit()
+        except BaseException:
+            self._abort()
+            raise
+
+    def _abort(self) -> None:
+        if self._file is not None:
+            with contextlib.suppress(OSError):
+                self._file.close()
+        if self._tmp is not None:
+            self._tmp.unlink(missing_ok=True)
+
+    def _commit(self) -> None:
+        assert self._file is not None and self._tmp is not None  # noqa: S101 - set in __enter__
+        self._file.flush()
+        os.fsync(self._file.fileno())
+        self._file.close()
+        digest = self._hash.hexdigest()
+        final = self._store.path(digest)
+        if final.exists():
+            self._tmp.unlink()
+            # An earlier write may have crashed before its directory fsync.
+            _fsync_file(final)
+            _fsync_dir(final.parent)
+        else:
+            for d in (final.parent.parent, final.parent):
+                d.mkdir(exist_ok=True)  # another process may create it first
+                _fsync_dir(d.parent)
+            os.replace(self._tmp, final)
+            _fsync_dir(final.parent)
+        self._digest = digest
