@@ -1,0 +1,150 @@
+"""Items, their immutable originals and the change log, in one database."""
+
+import builtins
+import sqlite3
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from clear.artifacts import ArtifactStore
+from clear.db import write_tx
+from clear.layers import Actor, Form, Layer
+
+
+@dataclass(frozen=True)
+class Item:
+    id: str
+    form: Form
+    layer: Layer
+    layer_basis: str
+    layer_confirmed: bool
+    origin: str
+    actor: str
+    captured_at: str
+    recorded_at: str
+    text: str | None
+    artifact_digest: str | None
+    media_type: str
+    byte_size: int
+    client_capture_id: str | None
+
+
+_SELECT = (
+    "SELECT i.id, i.form, i.layer, i.layer_basis, i.layer_confirmed, i.origin, i.actor, "
+    "i.captured_at, i.recorded_at, o.text, o.artifact_digest, o.media_type, o.byte_size, "
+    "i.client_capture_id FROM item i JOIN original o ON o.item_id = i.id"
+)
+
+
+def _now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _item(r: sqlite3.Row) -> Item:
+    return Item(
+        id=r["id"],
+        form=r["form"],
+        layer=r["layer"],
+        layer_basis=r["layer_basis"],
+        layer_confirmed=bool(r["layer_confirmed"]),
+        origin=r["origin"],
+        actor=r["actor"],
+        captured_at=r["captured_at"],
+        recorded_at=r["recorded_at"],
+        text=r["text"],
+        artifact_digest=r["artifact_digest"],
+        media_type=r["media_type"],
+        byte_size=r["byte_size"],
+        client_capture_id=r["client_capture_id"],
+    )
+
+
+def _change(
+    conn: sqlite3.Connection, *, actor: str, op: str, item_id: str, digest: str | None
+) -> None:
+    conn.execute(
+        "INSERT INTO change (id, at, actor, op, item_id, mechanism, proposal_id, digest) "
+        "VALUES (?, ?, ?, ?, ?, 'code', NULL, ?)",
+        (str(uuid.uuid7()), _now(), actor, op, item_id, digest),
+    )
+
+
+class ItemStore:
+    def __init__(self, conn: sqlite3.Connection, artifacts: ArtifactStore) -> None:
+        self.conn = conn
+        self.artifacts = artifacts
+
+    def insert(self, item: Item) -> None:
+        """Write the item, its original and a change row in one transaction.
+
+        The caller has already put any artifact bytes in the artifact store.
+        """
+        with write_tx(self.conn):
+            self.conn.execute(
+                "INSERT INTO item (id, form, layer, layer_basis, layer_confirmed, origin, actor, "
+                "captured_at, recorded_at, client_capture_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    item.id,
+                    item.form,
+                    item.layer,
+                    item.layer_basis,
+                    int(item.layer_confirmed),
+                    item.origin,
+                    item.actor,
+                    item.captured_at,
+                    item.recorded_at,
+                    item.client_capture_id,
+                ),
+            )
+            self.conn.execute(
+                "INSERT INTO original (item_id, text, artifact_digest, media_type, byte_size) "
+                "VALUES (?,?,?,?,?)",
+                (item.id, item.text, item.artifact_digest, item.media_type, item.byte_size),
+            )
+            _change(
+                self.conn,
+                actor=item.actor,
+                op="capture.create",
+                item_id=item.id,
+                digest=item.artifact_digest,
+            )
+
+    def get(self, item_id: str) -> Item | None:
+        r = self.conn.execute(_SELECT + " WHERE i.id = ?", (item_id,)).fetchone()
+        return _item(r) if r else None
+
+    def by_client_capture_id(self, cid: str) -> Item | None:
+        r = self.conn.execute(_SELECT + " WHERE i.client_capture_id = ?", (cid,)).fetchone()
+        return _item(r) if r else None
+
+    def list(self, *, before: str | None, limit: int) -> list[Item]:
+        if before is None:
+            rows = self.conn.execute(_SELECT + " ORDER BY i.id DESC LIMIT ?", (limit,))
+        else:
+            rows = self.conn.execute(
+                _SELECT + " WHERE i.id < ? ORDER BY i.id DESC LIMIT ?", (before, limit)
+            )
+        return [_item(r) for r in rows.fetchall()]
+
+    def retract(self, item_id: str, actor: Actor) -> bool:
+        with write_tx(self.conn):
+            row = self.conn.execute(
+                "SELECT artifact_digest FROM original WHERE item_id = ?", (item_id,)
+            ).fetchone()
+            if row is None:
+                return False
+            digest: str | None = row["artifact_digest"]
+            self.conn.execute("DELETE FROM item WHERE id = ?", (item_id,))
+            _change(self.conn, actor=actor.name, op="item.retract", item_id=item_id, digest=digest)
+        if digest is not None:
+            still = self.conn.execute(
+                "SELECT 1 FROM original WHERE artifact_digest = ? LIMIT 1", (digest,)
+            ).fetchone()
+            if still is None:
+                self.artifacts.remove(digest)
+        return True
+
+    def changes(self, item_id: str) -> builtins.list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM change WHERE item_id = ? ORDER BY at, id", (item_id,)
+        ).fetchall()

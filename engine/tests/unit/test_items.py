@@ -1,0 +1,142 @@
+import io
+import sqlite3
+import uuid
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from clear.artifacts import ArtifactStore
+from clear.db import open_db
+from clear.items import Item, ItemStore
+from clear.layers import Actor
+from clear.migrate import migrate
+from clear.stores import Store
+
+ID = str(uuid.uuid7())
+OWNER = Actor("owner", "owner")
+
+
+def make_item(**overrides: Any) -> Item:
+    base = Item(
+        id=ID,
+        form="text",
+        layer="own",
+        layer_basis="captured by the owner",
+        layer_confirmed=False,
+        origin="owner",
+        actor="owner",
+        captured_at="2026-12-01T10:00:00Z",
+        recorded_at="2026-12-01T10:00:05Z",
+        text="hello",
+        artifact_digest=None,
+        media_type="text/plain",
+        byte_size=5,
+        client_capture_id=None,
+    )
+    return replace(base, **overrides)
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> ItemStore:
+    conn = open_db(tmp_path / "holdings.db")
+    migrate(conn, Store.HOLDINGS)
+    return ItemStore(conn, ArtifactStore(tmp_path / "artifacts"))
+
+
+def _put(store: ItemStore, data: bytes) -> str:
+    digest, _ = store.artifacts.put(io.BytesIO(data), max_bytes=10**6)
+    return digest
+
+
+def _image(digest: str, size: int, **kw: Any) -> Item:
+    return make_item(
+        form="image",
+        text=None,
+        artifact_digest=digest,
+        media_type="image/png",
+        byte_size=size,
+        **kw,
+    )
+
+
+def test_fr_8_1_text_comes_back_exactly(store: ItemStore) -> None:
+    s = "Lasku 12,50 € erääntyy 3.1.2027\nیہ اردو ہے\n\tend  \u200f\U0001f600" + "x" * 200_000
+    store.insert(make_item(text=s))
+    got = store.get(ID)
+    assert got is not None
+    assert got.text == s
+
+
+def test_dr_1_original_cannot_be_updated(store: ItemStore) -> None:
+    store.insert(make_item(text="a"))
+    with pytest.raises(sqlite3.IntegrityError, match="never edited"):
+        store.conn.execute("update original set text = 'b'")
+
+
+def test_dr_3_both_times_kept(store: ItemStore) -> None:
+    store.insert(make_item(captured_at="2026-11-30T08:00:00Z", recorded_at="2026-12-01T09:00:00Z"))
+    got = store.get(ID)
+    assert got is not None
+    assert got.captured_at == "2026-11-30T08:00:00Z"
+    assert got.recorded_at == "2026-12-01T09:00:00Z"
+    assert got.layer_confirmed is False
+
+
+def test_original_is_text_or_artifact_never_both(store: ItemStore) -> None:
+    with pytest.raises(sqlite3.IntegrityError):
+        store.insert(make_item(text="a", artifact_digest="a" * 64))
+    with pytest.raises(sqlite3.IntegrityError):
+        store.insert(make_item(text=None, artifact_digest=None))
+    assert store.get(ID) is None
+    assert not store.conn.in_transaction
+
+
+def test_nfr_7_1_insert_and_retract_are_recorded(store: ItemStore) -> None:
+    store.insert(make_item(text="a"))
+    assert store.retract(ID, OWNER) is True
+    rows = store.changes(ID)
+    assert [r["op"] for r in rows] == ["capture.create", "item.retract"]
+    assert all(r["mechanism"] == "code" and r["actor"] == "owner" for r in rows)
+    assert store.get(ID) is None
+    assert store.conn.execute("select count(*) from original").fetchone()[0] == 0
+
+
+def test_retract_absent_returns_false_and_writes_nothing(store: ItemStore) -> None:
+    assert store.retract(ID, OWNER) is False
+    assert store.changes(ID) == []
+
+
+def test_con_6_5_last_reference_removes_artifact(store: ItemStore) -> None:
+    digest = _put(store, b"same bytes")
+    id2 = str(uuid.uuid7())
+    store.insert(_image(digest, 10))
+    store.insert(_image(digest, 10, id=id2))
+    assert store.retract(ID, OWNER) is True
+    assert store.artifacts.path(digest).exists()
+    assert store.retract(id2, OWNER) is True
+    assert not store.artifacts.path(digest).exists()
+    assert [r["digest"] for r in store.changes(id2)] == [digest, digest]
+
+
+def test_list_is_newest_first_and_pages(store: ItemStore) -> None:
+    ids = [str(uuid.uuid7()) for _ in range(5)]
+    for i in ids:
+        store.insert(make_item(id=i))
+    seen: list[str] = []
+    before: str | None = None
+    while page := store.list(before=before, limit=2):
+        seen += [i.id for i in page]
+        before = page[-1].id
+    assert seen == sorted(ids, reverse=True)
+
+
+def test_same_client_capture_id_is_rejected_by_the_database(store: ItemStore) -> None:
+    store.insert(make_item(client_capture_id="c1"))
+    with pytest.raises(sqlite3.IntegrityError):
+        store.insert(make_item(id=str(uuid.uuid7()), client_capture_id="c1"))
+    found = store.by_client_capture_id("c1")
+    assert found is not None
+    assert found.id == ID
+    assert store.by_client_capture_id("nope") is None
