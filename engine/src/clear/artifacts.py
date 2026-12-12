@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import tempfile
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import BinaryIO
@@ -104,6 +105,18 @@ class ArtifactStore:
 
     def remove(self, digest: str) -> None:
         self.path(digest).unlink(missing_ok=True)
+
+    def set_aside(self, digest: str) -> Path | None:
+        """Move the file out of the store (into tmp/) and return where it went; None if absent."""
+        aside = self._tmp / f"{digest}.{uuid.uuid7()}.retracting"
+        try:
+            os.replace(self.path(digest), aside)
+        except FileNotFoundError:
+            return None
+        return aside
+
+    def restore(self, digest: str, aside: Path) -> None:
+        os.replace(aside, self.path(digest))
 
     def digests(self) -> Iterator[str]:
         for a in sorted(self.root.iterdir()):

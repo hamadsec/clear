@@ -127,3 +127,18 @@ def test_fr_1_4_existing_file_is_fsynced_again(
     d, _ = store.put(io.BytesIO(b"same"), max_bytes=10)
     assert files == [store.path(d)]
     assert dirs == [store.path(d).parent]
+
+
+def test_set_aside_and_restore(store: ArtifactStore) -> None:
+    digest, _ = store.put(io.BytesIO(b"abc"), max_bytes=100)
+    aside = store.set_aside(digest)
+    assert aside is not None and aside.exists()
+    assert not store.path(digest).exists()
+    assert list(store.digests()) == []
+    store.restore(digest, aside)
+    store.verify(digest)
+    assert list(store.digests()) == [digest]
+
+
+def test_set_aside_of_absent_file_is_none(store: ArtifactStore) -> None:
+    assert store.set_aside("c" * 64) is None

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from clear.artifacts import ArtifactStore
+from clear.artifacts import ArtifactMissing, ArtifactStore
 from clear.db import open_db
 from clear.items import Item, ItemStore
 from clear.layers import Actor
@@ -140,3 +140,51 @@ def test_same_client_capture_id_is_rejected_by_the_database(store: ItemStore) ->
     assert found is not None
     assert found.id == ID
     assert store.by_client_capture_id("nope") is None
+
+
+def test_insert_of_missing_artifact_is_refused_and_writes_nothing(store: ItemStore) -> None:
+    with pytest.raises(ArtifactMissing):
+        store.insert(_image("b" * 64, 3))
+    assert store.get(ID) is None
+    assert store.changes(ID) == []
+    assert not store.conn.in_transaction
+
+
+class _FailingCommit:
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:
+        if sql == "COMMIT":
+            raise sqlite3.OperationalError("injected commit failure")
+        return self._conn.execute(sql, *args)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+
+def test_retract_with_failed_commit_keeps_item_and_file(store: ItemStore) -> None:
+    digest = _put(store, b"keep me")
+    store.insert(_image(digest, 7))
+    real = store.conn
+    store.conn = _FailingCommit(real)  # type: ignore[assignment]
+    with pytest.raises(sqlite3.OperationalError, match="injected"):
+        store.retract(ID, OWNER)
+    store.conn = real
+    assert not real.in_transaction
+    assert store.get(ID) is not None
+    assert store.artifacts.path(digest).exists()
+    store.artifacts.verify(digest)
+    assert list((store.artifacts.root / "tmp").iterdir()) == []
+
+
+def test_retract_then_insert_of_same_digest_needs_a_new_put(store: ItemStore) -> None:
+    digest = _put(store, b"gone soon")
+    store.insert(_image(digest, 9))
+    assert store.retract(ID, OWNER) is True
+    assert list((store.artifacts.root / "tmp").iterdir()) == []
+    with pytest.raises(ArtifactMissing):
+        store.insert(_image(digest, 9, id=str(uuid.uuid7())))
+    assert store.conn.execute("select count(*) from original").fetchone()[0] == 0
+    _put(store, b"gone soon")
+    store.insert(_image(digest, 9, id=str(uuid.uuid7())))

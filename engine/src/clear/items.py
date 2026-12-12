@@ -5,8 +5,9 @@ import sqlite3
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
-from clear.artifacts import ArtifactStore
+from clear.artifacts import ArtifactMissing, ArtifactStore
 from clear.db import write_tx
 from clear.layers import Actor, Form, Layer
 
@@ -101,6 +102,11 @@ class ItemStore:
                 "VALUES (?,?,?,?,?)",
                 (item.id, item.text, item.artifact_digest, item.media_type, item.byte_size),
             )
+            if (
+                item.artifact_digest is not None
+                and not self.artifacts.path(item.artifact_digest).exists()
+            ):
+                raise ArtifactMissing(f"artifact {item.artifact_digest} is missing")
             _change(
                 self.conn,
                 actor=item.actor,
@@ -127,21 +133,36 @@ class ItemStore:
         return [_item(r) for r in rows.fetchall()]
 
     def retract(self, item_id: str, actor: Actor) -> bool:
-        with write_tx(self.conn):
-            row = self.conn.execute(
-                "SELECT artifact_digest FROM original WHERE item_id = ?", (item_id,)
-            ).fetchone()
-            if row is None:
-                return False
-            digest: str | None = row["artifact_digest"]
-            self.conn.execute("DELETE FROM item WHERE id = ?", (item_id,))
-            _change(self.conn, actor=actor.name, op="item.retract", item_id=item_id, digest=digest)
-        if digest is not None:
-            still = self.conn.execute(
-                "SELECT 1 FROM original WHERE artifact_digest = ? LIMIT 1", (digest,)
-            ).fetchone()
-            if still is None:
-                self.artifacts.remove(digest)
+        # The file is moved aside under the write lock, so a concurrent insert (which checks
+        # for the file under the same lock) either sees it, or sees it gone and refuses.
+        aside: Path | None = None
+        digest: str | None = None
+        try:
+            with write_tx(self.conn):
+                row = self.conn.execute(
+                    "SELECT artifact_digest FROM original WHERE item_id = ?", (item_id,)
+                ).fetchone()
+                if row is None:
+                    return False
+                digest = row["artifact_digest"]
+                self.conn.execute("DELETE FROM item WHERE id = ?", (item_id,))
+                _change(
+                    self.conn, actor=actor.name, op="item.retract", item_id=item_id, digest=digest
+                )
+                if digest is not None:
+                    still = self.conn.execute(
+                        "SELECT 1 FROM original WHERE artifact_digest = ? LIMIT 1", (digest,)
+                    ).fetchone()
+                    if still is None:
+                        aside = self.artifacts.set_aside(digest)
+        except BaseException:
+            if aside is not None and digest is not None:
+                self.artifacts.restore(digest, aside)
+            if self.conn.in_transaction:
+                self.conn.execute("ROLLBACK")
+            raise
+        if aside is not None:
+            aside.unlink(missing_ok=True)
         return True
 
     def changes(self, item_id: str) -> builtins.list[sqlite3.Row]:
