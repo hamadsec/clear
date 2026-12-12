@@ -47,4 +47,44 @@ git reset -q --hard main
 echo more > c.txt; git add c.txt; git commit -q -m "mentions $word here"
 git push -q --dry-run origin scratch >/dev/null 2>&1; expect "forbidden word in message refuses" 1 $((($?!=0)))
 
+# helper: reset to main, run one case. refused(name, desc) uses branch "$1"
+refuses() { # name; expects dry-run push of current branch to be refused
+  git push -q --dry-run origin HEAD:refs/heads/case >/dev/null 2>&1; expect "$1" 1 $((($?!=0)))
+}
+fresh() { git checkout -q -f main; git clean -qfd; git checkout -q -B case main; echo "$word" > .git/info/forbidden-words; }
+
+# 6. binary file containing the word
+fresh; printf 'x\0%s\n' "$word" > bin.dat; git add bin.dat; git commit -q -m bin
+refuses "word in binary content refuses"
+
+# 7. word in a text file hidden by a committed -diff attribute
+fresh; echo '* -diff' > .gitattributes; echo "$word" > hidden.txt
+git add .gitattributes hidden.txt; git commit -q -m attr
+refuses "word hidden by -diff attribute refuses"
+
+# 8. word only in a file name (content clean)
+fresh; echo clean > "name-$word.txt"; git add .; git commit -q -m name
+refuses "word in file name refuses"
+
+# 9. UTF-16 patterns file refused (even though non-empty)
+fresh; echo clean > ok.txt; git add ok.txt; git commit -q -m ok
+printf '%s\n' "$word" | iconv -f UTF-8 -t UTF-16 > .git/info/forbidden-words
+out=$(git push --dry-run origin HEAD:refs/heads/case 2>&1); rc=$?
+expect "UTF-16 patterns file refuses" 1 $((rc!=0))
+case "$out" in *UTF-8*) echo "PASS: message says save as UTF-8";; *) echo "FAIL: message says save as UTF-8"; failures=$((failures+1));; esac
+
+# 10. UTF-8 BOM patterns file still matches the first pattern
+fresh; echo "$word" > bom.txt; git add bom.txt; git commit -q -m bom
+printf '\xef\xbb\xbf%s\r\n' "$word" > .git/info/forbidden-words
+refuses "BOM + CRLF patterns file still matches first pattern"
+
+# 11. remote sha unknown locally: still checked
+fresh; echo "$word" > f.txt; git add f.txt; git commit -q -m f
+unknown=1234567890123456789012345678901234567890
+out=$(echo "refs/heads/case $(git rev-parse HEAD) refs/heads/case $unknown" | .git/hooks/pre-push origin x 2>&1); rc=$?
+expect "unknown remote sha is still checked and refused" 1 $((rc!=0))
+fresh; echo clean2 > g.txt; git add g.txt; git commit -q -m g
+echo "refs/heads/case $(git rev-parse HEAD) refs/heads/case $unknown" | .git/hooks/pre-push origin x >/dev/null 2>&1
+expect "unknown remote sha with clean commits allowed" 0 $((($?!=0)))
+
 [ "$failures" -eq 0 ] && echo "ALL PASSED" || { echo "$failures FAILED"; exit 1; }

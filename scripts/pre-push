@@ -1,42 +1,67 @@
 #!/bin/sh
 # Refuses a push if any commit being pushed contains a forbidden word.
-# Patterns: one fixed string per line in .git/info/forbidden-words
+# Patterns: one fixed string per line in <git-common-dir>/info/forbidden-words
 # (untracked, never committed). Blank lines and lines starting with # are ignored.
-# Matching is case-insensitive. Checks added content, commit messages,
-# and author/committer names and emails.
-# Fails closed: a missing or empty pattern file refuses the push.
+# Matching is case-insensitive. Checks added content (binary files and
+# -diff attributes included), file paths, commit messages, and
+# author/committer names and emails.
+# Fails closed: a missing, empty, or unreadable (UTF-16) pattern file, or any
+# git error inside this hook, refuses the push.
 
 zero=0000000000000000000000000000000000000000
-gitdir=$(git rev-parse --git-dir) || exit 1
+
+die() { echo "pre-push: push refused. $*" >&2; exit 1; }
+
+gitdir=$(git rev-parse --git-common-dir) || die "cannot locate the git directory."
 words="$gitdir/info/forbidden-words"
 
-pats=$(mktemp) || exit 1
-trap 'rm -f "$pats"' EXIT
+tmp=$(mktemp -d) || die "cannot create a temporary directory."
+trap 'rm -rf "$tmp"' EXIT
+pats="$tmp/pats"; out="$tmp/out"
 
 if [ -f "$words" ]; then
-  tr -d '\r' < "$words" | grep -v '^[[:space:]]*$' | grep -v '^[[:space:]]*#' > "$pats"
+  # UTF-16 text contains NUL bytes: nothing would ever match, so refuse.
+  if [ "$(tr -d '\0' < "$words" | wc -c)" != "$(wc -c < "$words")" ]; then
+    die "$words looks like UTF-16 (contains NUL bytes). Save it as UTF-8."
+  fi
+  # Strip a UTF-8 BOM and CR characters, then blank and comment lines.
+  sed '1s/^\xef\xbb\xbf//' "$words" | tr -d '\r' \
+    | grep -v '^[[:space:]]*$' | grep -v '^[[:space:]]*#' > "$pats"
 fi
 
 if [ ! -s "$pats" ]; then
-  echo "pre-push: push refused. $words is missing or has no patterns." >&2
-  echo "The owner must fill that file first: one word or domain per line." >&2
-  exit 1
+  die "$words is missing or has no patterns. The owner must fill that file first: one word or domain per line."
 fi
 
 fail=0
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ "$local_sha" = "$zero" ] && continue   # deleting a ref: nothing to check
-  if [ "$remote_sha" = "$zero" ]; then
-    range="$local_sha --not --remotes"
-  else
+  if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
     range="$remote_sha..$local_sha"
+  else
+    # new branch, or remote sha unknown locally: check everything not on a remote ref
+    range="$local_sha --not --remotes"
   fi
-  for c in $(git rev-list $range); do
+  git rev-list $range > "$out" 2>/dev/null || die "git rev-list failed for $local_ref."
+  commits=$(cat "$out")
+  for c in $commits; do
     hit=""
-    if git show -s --format='%an <%ae>%n%cn <%ce>%n%B' "$c" | grep -q -F -i -f "$pats"; then
+    git show -s --format='%an <%ae>%n%cn <%ce>%n%B' "$c" > "$out" 2>/dev/null \
+      || die "git show failed for commit $c."
+    if grep -a -q -F -i -f "$pats" "$out"; then
       hit="message or author"
-    elif git show --format= --no-color "$c" | grep '^+' | grep -q -F -i -f "$pats"; then
-      hit="added content"
+    else
+      git diff-tree -r -m --root --no-commit-id --no-renames --name-only "$c" > "$out" 2>/dev/null \
+        || die "git diff-tree failed for commit $c."
+      if grep -a -q -F -i -f "$pats" "$out"; then
+        hit="file name"
+      else
+        git diff-tree -p -m --root --no-commit-id --no-renames --text --no-textconv --no-ext-diff "$c" > "$out" 2>/dev/null \
+          || die "git diff-tree failed for commit $c."
+        if grep -a '^+' "$out" | grep -a -q -F -i -f "$pats"; then
+          hit="added content"
+        fi
+      fi
     fi
     if [ -n "$hit" ]; then
       echo "pre-push: push refused. Commit $c contains a forbidden word ($hit)." >&2
