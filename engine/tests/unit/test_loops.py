@@ -1,3 +1,4 @@
+import sqlite3
 import threading
 import time
 from collections.abc import Callable
@@ -11,7 +12,7 @@ from clear.config import Config
 from clear.db import open_db
 from clear.loops import run_connector, run_worker
 from clear.migrate import SchemaMismatch, migrate
-from clear.runs import last_run, status
+from clear.runs import beat, last_run, status
 from clear.stores import Store, db_path
 
 
@@ -103,3 +104,30 @@ def test_worker_creates_the_index_store(cfg: Config) -> None:
         stop.set()
         t.join(5)
     assert not t.is_alive()
+
+
+@pytest.mark.parametrize(
+    "runner,service", [(run_worker, "worker"), (run_connector, "connector-gmail")]
+)
+def test_a_failed_heartbeat_does_not_stop_the_loop(
+    cfg: Config, monkeypatch: pytest.MonkeyPatch, runner: Callable[..., None], service: str
+) -> None:
+    real = beat
+    calls: list[int] = []
+
+    def flaky(*args: object, **kwargs: object) -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("clear.loops.beat", flaky)
+    stop = threading.Event()
+    t = threading.Thread(target=runner, args=(cfg,), kwargs={"stop": stop})
+    t.start()
+    try:
+        wait_for(lambda: _state(cfg, service) == "running")
+    finally:
+        stop.set()
+        t.join(5)
+    assert not t.is_alive() and len(calls) >= 2

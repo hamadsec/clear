@@ -5,6 +5,7 @@ the stores it uses one by one; it never iterates over all stores.
 """
 
 import sqlite3
+import sys
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -41,12 +42,24 @@ def _open_ops(cfg: Config) -> sqlite3.Connection:
     return open_db(db_path(cfg, Store.OPS))
 
 
+def _beat_safely(ops: sqlite3.Connection, cfg: Config, service: str) -> None:
+    """A failed heartbeat is reported in one line and retried next cycle; it never ends the loop."""
+    try:
+        beat(ops, service, cfg.cycle_seconds, __version__)
+    except Exception as e:
+        print(
+            f"The {service} heartbeat could not be recorded ({type(e).__name__}); "
+            "trying again next cycle.",
+            file=sys.stderr,
+        )
+
+
 def _beat_until_stopped(
     ops: sqlite3.Connection, cfg: Config, service: str, stop: threading.Event
 ) -> None:
-    beat(ops, service, cfg.cycle_seconds, __version__)
+    _beat_safely(ops, cfg, service)
     while not stop.wait(cfg.cycle_seconds):
-        beat(ops, service, cfg.cycle_seconds, __version__)
+        _beat_safely(ops, cfg, service)
 
 
 def run_worker(cfg: Config, *, stop: threading.Event) -> None:

@@ -47,6 +47,12 @@ def test_index_store_records_version_one_and_creates_no_tables(tmp_path: Path) -
     assert tables == ["schema_migrations"]
 
 
+def test_store_without_a_set_folder_has_zero_migrations(root: Path, tmp_path: Path) -> None:
+    c = open_db(tmp_path / "index.db")
+    assert migrate(c, Store.INDEX) == []
+    require_schema(c, Store.INDEX)
+
+
 def test_fr_21_11_older_engine_refuses_newer_data(tmp_path: Path) -> None:
     c = open_db(tmp_path / "ops.db")
     migrate(c, Store.OPS)
