@@ -39,10 +39,12 @@ def test_applied_at_is_utc_z(tmp_path: Path) -> None:
     assert c.execute("select applied_at from schema_migrations").fetchone()[0].endswith("Z")
 
 
-def test_store_without_a_set_folder_has_zero_migrations(tmp_path: Path) -> None:
+def test_index_store_records_version_one_and_creates_no_tables(tmp_path: Path) -> None:
     c = open_db(tmp_path / "index.db")
-    assert migrate(c, Store.INDEX) == []
+    assert migrate(c, Store.INDEX) == ["0001_init"]
     require_schema(c, Store.INDEX)
+    tables = [r[0] for r in c.execute("select name from sqlite_master where type = 'table'")]
+    assert tables == ["schema_migrations"]
 
 
 def test_fr_21_11_older_engine_refuses_newer_data(tmp_path: Path) -> None:

@@ -1,13 +1,16 @@
 import argparse
 import getpass
 import json
+import signal
 import sys
+import threading
+from collections.abc import Callable
 
 from clear import __version__
 from clear.auth import WeakPassphrase, set_passphrase
-from clear.config import load_config
-from clear.db import open_db
-from clear.migrate import migrate
+from clear.config import Config, load_config
+from clear.db import UnsafeFilesystem, open_db
+from clear.migrate import SchemaMismatch, migrate
 from clear.stores import Store, db_path
 
 
@@ -58,6 +61,31 @@ def _openapi() -> int:
     return 0
 
 
+def _loop(run: Callable[..., None]) -> int:
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    cfg: Config = load_config()
+    try:
+        run(cfg, stop=stop)
+    except (SchemaMismatch, UnsafeFilesystem) as e:
+        print(" ".join(str(e).split()), file=sys.stderr)
+        return 1
+    return 0
+
+
+def _worker() -> int:
+    from clear.loops import run_worker
+
+    return _loop(run_worker)
+
+
+def _connector_gmail() -> int:
+    from clear.loops import run_connector
+
+    return _loop(run_connector)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="clear")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -65,6 +93,8 @@ def main(argv: list[str]) -> int:
     sub.add_parser("set-passphrase", help="set the sign-in passphrase (prompts twice)")
     sub.add_parser("api", help="serve contract v1 on port 8000")
     sub.add_parser("openapi", help="print the published contract (engine/openapi.json)")
+    sub.add_parser("worker", help="run the worker loop")
+    sub.add_parser("connector-gmail", help="run the Gmail connector loop")
     args = parser.parse_args(argv)
     if args.command == "version":
         print(__version__)
@@ -72,6 +102,10 @@ def main(argv: list[str]) -> int:
         return _set_passphrase()
     elif args.command == "api":
         return _api()
+    elif args.command == "worker":
+        return _worker()
+    elif args.command == "connector-gmail":
+        return _connector_gmail()
     elif args.command == "openapi":
         return _openapi()
     return 0

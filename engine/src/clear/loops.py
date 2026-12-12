@@ -1,0 +1,77 @@
+"""Idle loops for the worker and the Gmail connector (Phase 1).
+
+They prove they are alive with a heartbeat each cycle and do no other work. The worker names
+the stores it uses one by one; it never iterates over all stores.
+"""
+
+import sqlite3
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+from clear import __version__
+from clear.config import Config
+from clear.db import check_filesystem, open_db
+from clear.migrate import SchemaMismatch, migrate, require_schema
+from clear.runs import beat, record_run
+from clear.stores import Store, db_path
+
+
+@contextmanager
+def _open_migrated(cfg: Config, store: Store) -> Iterator[sqlite3.Connection]:
+    """Open a store the api has already set up, read-only, and check its schema."""
+    path: Path = db_path(cfg, store)
+    if not path.exists():
+        raise SchemaMismatch(
+            f"The {store.value} store does not exist yet: the api has not set it up. "
+            "Start the api first."
+        )
+    conn = open_db(path, readonly=True)
+    try:
+        require_schema(conn, store)
+        yield conn
+    finally:
+        conn.close()
+
+
+def _open_ops(cfg: Config) -> sqlite3.Connection:
+    with _open_migrated(cfg, Store.OPS):
+        pass
+    return open_db(db_path(cfg, Store.OPS))
+
+
+def _beat_until_stopped(
+    ops: sqlite3.Connection, cfg: Config, service: str, stop: threading.Event
+) -> None:
+    beat(ops, service, cfg.cycle_seconds, __version__)
+    while not stop.wait(cfg.cycle_seconds):
+        beat(ops, service, cfg.cycle_seconds, __version__)
+
+
+def run_worker(cfg: Config, *, stop: threading.Event) -> None:
+    for store in (Store.HOLDINGS, Store.INDEX, Store.AUDIT, Store.OPS):
+        check_filesystem(db_path(cfg, store).parent)
+    for store in (Store.HOLDINGS, Store.AUDIT):
+        with _open_migrated(cfg, store):
+            pass
+    ops = _open_ops(cfg)
+    try:
+        index = open_db(db_path(cfg, Store.INDEX))
+        try:
+            migrate(index, Store.INDEX)
+        finally:
+            index.close()
+        _beat_until_stopped(ops, cfg, "worker", stop)
+    finally:
+        ops.close()
+
+
+def run_connector(cfg: Config, *, stop: threading.Event) -> None:
+    ops = _open_ops(cfg)
+    try:
+        with record_run(ops, "connector-gmail", "fetch") as run:
+            run.result("skipped", reason="not configured")
+        _beat_until_stopped(ops, cfg, "connector-gmail", stop)
+    finally:
+        ops.close()

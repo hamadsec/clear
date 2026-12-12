@@ -1,0 +1,1 @@
+-- Phase 1: the search index has no tables yet. This records version 1 so later phases can add them.
