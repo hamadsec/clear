@@ -188,3 +188,51 @@ def test_retract_then_insert_of_same_digest_needs_a_new_put(store: ItemStore) ->
     assert store.conn.execute("select count(*) from original").fetchone()[0] == 0
     _put(store, b"gone soon")
     store.insert(_image(digest, 9, id=str(uuid.uuid7())))
+
+
+def test_recover_restores_a_file_set_aside_by_a_crashed_retract(store: ItemStore) -> None:
+    digest = _put(store, b"survivor")
+    store.insert(_image(digest, 8))
+    aside = store.artifacts.set_aside(digest)  # the process dies here; the db rolled back
+    assert aside is not None
+    reopened = ItemStore(store.conn, store.artifacts)
+    assert store.artifacts.path(digest).exists()
+    store.artifacts.verify(digest)
+    assert not aside.exists()
+    assert reopened.get(ID) is not None
+
+
+def test_recover_counts_restored_files(store: ItemStore) -> None:
+    digest = _put(store, b"count me")
+    store.insert(_image(digest, 8))
+    store.artifacts.set_aside(digest)
+    assert store.recover() == 1
+    assert store.recover() == 0
+
+
+def test_recover_deletes_a_set_aside_file_nothing_references(store: ItemStore) -> None:
+    digest = _put(store, b"orphan")
+    aside = store.artifacts.set_aside(digest)
+    assert aside is not None
+    ItemStore(store.conn, store.artifacts)
+    assert not aside.exists()
+    assert not store.artifacts.path(digest).exists()
+
+
+def test_retract_failure_is_not_masked_by_a_failed_restore(
+    store: ItemStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    digest = _put(store, b"stubborn")
+    store.insert(_image(digest, 8))
+
+    def broken(digest: str, aside: Path) -> None:
+        raise OSError("disk gone")
+
+    real = store.conn
+    store.conn = _FailingCommit(real)  # type: ignore[assignment]
+    monkeypatch.setattr(store.artifacts, "restore", broken)
+    with pytest.raises(sqlite3.OperationalError, match="injected") as info:
+        store.retract(ID, OWNER)
+    assert "disk gone" in "".join(info.value.__notes__)
+    assert not real.in_transaction
+    assert real.execute("select count(*) from item").fetchone()[0] == 1

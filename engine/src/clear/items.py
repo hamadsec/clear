@@ -74,6 +74,32 @@ class ItemStore:
     def __init__(self, conn: sqlite3.Connection, artifacts: ArtifactStore) -> None:
         self.conn = conn
         self.artifacts = artifacts
+        self.recover()
+
+    def recover(self) -> int:
+        """Settle files a crashed retract left in tmp/; return how many were restored.
+
+        Under the write lock, so a retract in another process has either committed or not begun.
+        A set-aside file whose digest an original still references goes back; any other is
+        deleted.
+        """
+        restored = 0
+        with write_tx(self.conn):
+            for aside in sorted((self.artifacts.root / "tmp").glob("*.retracting")):
+                digest = aside.name.split(".")[0]
+                try:
+                    final = self.artifacts.path(digest)
+                except ValueError:
+                    continue
+                referenced = self.conn.execute(
+                    "SELECT 1 FROM original WHERE artifact_digest = ? LIMIT 1", (digest,)
+                ).fetchone()
+                if referenced and not final.exists():
+                    self.artifacts.restore(digest, aside)
+                    restored += 1
+                else:
+                    aside.unlink(missing_ok=True)
+        return restored
 
     def insert(self, item: Item) -> None:
         """Write the item, its original and a change row in one transaction.
@@ -155,11 +181,16 @@ class ItemStore:
                     ).fetchone()
                     if still is None:
                         aside = self.artifacts.set_aside(digest)
-        except BaseException:
-            if aside is not None and digest is not None:
-                self.artifacts.restore(digest, aside)
-            if self.conn.in_transaction:
-                self.conn.execute("ROLLBACK")
+        except BaseException as exc:
+            try:
+                if aside is not None and digest is not None:
+                    self.artifacts.restore(digest, aside)
+            except Exception as restore_error:
+                # The original error stays the one raised; recover() settles the file later.
+                exc.add_note(f"restoring the set-aside artifact also failed: {restore_error!r}")
+            finally:
+                if self.conn.in_transaction:
+                    self.conn.execute("ROLLBACK")
             raise
         if aside is not None:
             aside.unlink(missing_ok=True)
