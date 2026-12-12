@@ -1,0 +1,50 @@
+#!/bin/bash
+# Re-runnable test for scripts/pre-push, using a throwaway repo and bare remote.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+word=zzforbiddenzz
+failures=0
+
+git init -q --bare "$tmp/remote.git"
+git init -q -b main "$tmp/work"
+cd "$tmp/work" || exit 1
+git config user.name tester
+git config user.email tester@example.invalid
+git remote add origin "$tmp/remote.git"
+cp "$here/pre-push" .git/hooks/pre-push
+chmod +x .git/hooks/pre-push
+
+expect() { # name wanted(0=allowed,1=refused) actual
+  if [ "$2" = "$3" ]; then echo "PASS: $1"; else echo "FAIL: $1"; failures=$((failures+1)); fi
+}
+
+echo clean > a.txt; git add a.txt; git commit -q -m "clean commit"
+
+# 1. no pattern file: refused
+rm -f .git/info/forbidden-words
+git push -q --dry-run origin main >/dev/null 2>&1; expect "missing pattern file refuses" 1 $((($?!=0)))
+
+# 2. empty / comment-only file: refused
+printf '# only a comment\n\n' > .git/info/forbidden-words
+git push -q --dry-run origin main >/dev/null 2>&1; expect "empty pattern file refuses" 1 $((($?!=0)))
+
+# 3. pattern present, not matched: allowed
+echo "$word" > .git/info/forbidden-words
+git push -q --dry-run origin main >/dev/null 2>&1; expect "unmatched pattern allows clean push" 0 $((($?!=0)))
+
+# 4. matched in file content (new branch): refused, names the commit
+git checkout -q -b scratch
+echo "has ZZFORBIDDENZZ inside" > b.txt; git add b.txt; git commit -q -m "add file"
+sha=$(git rev-parse HEAD)
+out=$(git push --dry-run origin scratch 2>&1); rc=$?
+expect "forbidden word in content refuses" 1 $((rc!=0))
+case "$out" in *"$sha"*) echo "PASS: output names the commit";; *) echo "FAIL: output names the commit"; failures=$((failures+1));; esac
+
+# 5. matched in commit message only: refused
+git reset -q --hard main
+echo more > c.txt; git add c.txt; git commit -q -m "mentions $word here"
+git push -q --dry-run origin scratch >/dev/null 2>&1; expect "forbidden word in message refuses" 1 $((($?!=0)))
+
+[ "$failures" -eq 0 ] && echo "ALL PASSED" || { echo "$failures FAILED"; exit 1; }

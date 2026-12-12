@@ -1,0 +1,11 @@
+.env
+clear.toml
+secrets/
+*.db
+*.db-wal
+*.db-shm
+node_modules/
+dist/
+.venv/
+__pycache__/
+.superpowers/
