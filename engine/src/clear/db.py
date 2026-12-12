@@ -41,6 +41,12 @@ class StoreBusy(sqlite3.OperationalError):
     """The write lock could not be taken before the deadline; nothing was written."""
 
 
+def is_busy(e: sqlite3.OperationalError) -> bool:
+    """True for SQLITE_BUSY / SQLITE_LOCKED, including extended codes (261, 517, ...)."""
+    code = e.sqlite_errorcode
+    return code is not None and (code & 0xFF) in (_SQLITE_BUSY, _SQLITE_LOCKED)
+
+
 def _begin_immediate(conn: sqlite3.Connection) -> None:
     """Take the write lock by polling briefly, so writers take turns.
 
@@ -55,7 +61,7 @@ def _begin_immediate(conn: sqlite3.Connection) -> None:
                 conn.execute("BEGIN IMMEDIATE")
                 return
             except sqlite3.OperationalError as e:
-                if e.sqlite_errorcode not in (_SQLITE_BUSY, _SQLITE_LOCKED):
+                if not is_busy(e):
                     raise
                 if time.monotonic() >= deadline:
                     raise StoreBusy("the store is busy; nothing was saved, try again") from e

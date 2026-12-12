@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 import clear.db
-from clear.db import StoreBusy, UnsafeFilesystem, check_filesystem, open_db, write_tx
+from clear.db import StoreBusy, UnsafeFilesystem, check_filesystem, is_busy, open_db, write_tx
 
 
 def test_open_db_sets_every_pragma(tmp_path: Path) -> None:
@@ -140,7 +140,11 @@ def test_write_lock_is_not_starved(tmp_path: Path) -> None:
             conn.execute("INSERT INTO x VALUES (2)")
         elapsed = time.monotonic() - t0
     finally:
-        proc.join()
+        proc.join(30)
+        if proc.is_alive():
+            proc.terminate()
+            proc.join()
+            pytest.fail("the background writer did not finish")
     assert proc.exitcode == 0
     assert elapsed < 2.0
 
@@ -157,3 +161,13 @@ def test_store_busy_after_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert isinstance(e.value, sqlite3.OperationalError)
     assert first.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
     second.execute("ROLLBACK")
+
+
+@pytest.mark.parametrize(
+    ("code", "retry"),
+    [(5, True), (6, True), (261, True), (517, True), (1, False), (11, False), (None, False)],
+)
+def test_is_busy_includes_extended_codes(code: int | None, retry: bool) -> None:
+    e = sqlite3.OperationalError("x")
+    e.sqlite_errorcode = code  # type: ignore[assignment]
+    assert is_busy(e) is retry
