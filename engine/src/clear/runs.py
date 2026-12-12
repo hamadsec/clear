@@ -26,7 +26,7 @@ def _stamp(moment: datetime) -> str:
 
 
 def _json(detail: dict[str, Any]) -> str:
-    return json.dumps(detail, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return json.dumps(detail, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
 class RunHandle:
@@ -49,26 +49,43 @@ def record_run(conn: sqlite3.Connection, service: str, kind: str) -> Iterator[Ru
             "INSERT INTO run (id, service, kind, started_at) VALUES (?, ?, ?, ?)",
             (handle.id, service, kind, _stamp(datetime.now(UTC))),
         )
+    body_error: BaseException | None = None
     try:
         yield handle
     except BaseException as exc:
+        body_error = exc
         handle._result = "failed"
         handle._detail = {**handle._detail, "error": f"{type(exc).__name__}: {exc}"}
-        raise
-    finally:
-        if handle._result is None:
-            handle._result = "failed"
-            handle._detail = {"error": "no result recorded"}
-        with write_tx(conn):
-            conn.execute(
-                "UPDATE run SET finished_at = ?, result = ?, detail = ? WHERE id = ?",
-                (
-                    _stamp(datetime.now(UTC)),
-                    handle._result,
-                    _json(handle._detail) if handle._detail else None,
-                    handle.id,
-                ),
-            )
+    if handle._result is None:
+        handle._result = "failed"
+        handle._detail = {"error": "no result recorded"}
+    try:
+        _finish(conn, handle)
+    except sqlite3.Error as recording_error:
+        if body_error is None:
+            raise
+        body_error.add_note(f"the run could not be recorded: {recording_error}")
+    if body_error is not None:
+        raise body_error
+
+
+def _finish(conn: sqlite3.Connection, handle: RunHandle) -> None:
+    for attempt in (1, 2):
+        try:
+            with write_tx(conn):
+                conn.execute(
+                    "UPDATE run SET finished_at = ?, result = ?, detail = ? WHERE id = ?",
+                    (
+                        _stamp(datetime.now(UTC)),
+                        handle._result,
+                        _json(handle._detail) if handle._detail else None,
+                        handle.id,
+                    ),
+                )
+            return
+        except sqlite3.Error:
+            if attempt == 2:
+                raise
 
 
 def beat(
