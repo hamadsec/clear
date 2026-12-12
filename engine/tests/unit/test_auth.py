@@ -156,3 +156,35 @@ def test_subcommand_mismatch(monkeypatch, tmp_path, capsys) -> None:  # type: ig
 def test_subcommand_weak(monkeypatch, tmp_path, capsys) -> None:  # type: ignore[no-untyped-def]
     assert _run_cli(monkeypatch, tmp_path, ["short", "short"]) == 1
     assert "12" in capsys.readouterr().err
+
+
+def test_parallel_guesses_are_counted_before_checking(tmp_path: Path) -> None:
+    import threading
+
+    path = tmp_path / "ops.db"
+    c = open_db(path)
+    migrate(c, Store.OPS)
+    set_passphrase(c, GOOD)
+    barrier = threading.Barrier(10)
+    results: list[str] = []
+
+    def guess() -> None:
+        own = open_db(path)
+        barrier.wait()
+        try:
+            sign_in(own, "nope nope nope", NOW)
+        except WrongPassphrase:
+            results.append("wrong")
+        except TooManyAttempts:
+            results.append("locked")
+        finally:
+            own.close()
+
+    threads = [threading.Thread(target=guess) for _ in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(results) == ["locked"] * 5 + ["wrong"] * 5
+    with pytest.raises(TooManyAttempts):
+        sign_in(c, GOOD, NOW)

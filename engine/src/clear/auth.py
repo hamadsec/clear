@@ -90,32 +90,35 @@ def sign_in(
     if stored is None:
         raise NotSetUp("no passphrase has been set")
     window_start = _stamp(now - LOCKOUT)
-    recent = conn.execute(
-        "SELECT at FROM sign_in_attempt WHERE ok = 0 AND at > ? ORDER BY at DESC LIMIT ?",
-        (window_start, MAX_FAILURES),
-    ).fetchall()
-    if len(recent) >= MAX_FAILURES:
-        free_at = _parse(recent[-1]["at"]) + LOCKOUT
-        raise TooManyAttempts(max(1, math.ceil((free_at - now).total_seconds())))
+    with write_tx(conn):
+        conn.execute("DELETE FROM sign_in_attempt WHERE at <= ?", (_stamp(now - ATTEMPT_KEEP),))
+        conn.execute("DELETE FROM session WHERE expires_at <= ?", (_stamp(now),))
+        recent = conn.execute(
+            "SELECT at FROM sign_in_attempt WHERE ok = 0 AND at > ? ORDER BY at DESC LIMIT ?",
+            (window_start, MAX_FAILURES),
+        ).fetchall()
+        if len(recent) >= MAX_FAILURES:
+            # Leaving by exception rolls back the two cleanup deletes; they are only housekeeping.
+            free_at = _parse(recent[-1]["at"]) + LOCKOUT
+            raise TooManyAttempts(max(1, math.ceil((free_at - now).total_seconds())))
+        # Reserve the attempt as a failure before checking, so parallel guesses are counted.
+        attempt_id = conn.execute(
+            "INSERT INTO sign_in_attempt (at, ok) VALUES (?, 0)", (_stamp(now),)
+        ).lastrowid
     ok: bool
     try:
         ok = _hasher.verify(stored, passphrase)
     except VerificationError, InvalidHashError:
         ok = False
-    token = secrets.token_urlsafe(32) if ok else None
-    with write_tx(conn):
-        conn.execute("DELETE FROM sign_in_attempt WHERE at <= ?", (_stamp(now - ATTEMPT_KEEP),))
-        conn.execute("DELETE FROM session WHERE expires_at <= ?", (_stamp(now),))
-        conn.execute(
-            "INSERT INTO sign_in_attempt (at, ok) VALUES (?, ?)", (_stamp(now), 1 if ok else 0)
-        )
-        if token is not None:
-            conn.execute(
-                "INSERT INTO session (token_hash, created_at, expires_at) VALUES (?, ?, ?)",
-                (_digest(token), _stamp(now), _stamp(now + timedelta(days=session_days))),
-            )
-    if token is None:
+    if not ok:
         raise WrongPassphrase("wrong passphrase")
+    token = secrets.token_urlsafe(32)
+    with write_tx(conn):
+        conn.execute("UPDATE sign_in_attempt SET ok = 1 WHERE rowid = ?", (attempt_id,))
+        conn.execute(
+            "INSERT INTO session (token_hash, created_at, expires_at) VALUES (?, ?, ?)",
+            (_digest(token), _stamp(now), _stamp(now + timedelta(days=session_days))),
+        )
     return token
 
 
