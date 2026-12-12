@@ -224,3 +224,109 @@ def test_too_large_text_keeps_nothing(client: TestClient) -> None:
     r = client.post("/v1/captures", data={"text": "x" * (2 * 1024 * 1024)})
     assert (r.status_code, r.json()["error"]["code"]) == (413, "too_large")
     assert client.get("/v1/items").json()["items"] == []
+
+
+def test_out_of_range_captured_at_is_refused_before_anything_is_written(
+    client: TestClient, data_root: Path
+) -> None:
+    r = client.post(
+        "/v1/captures",
+        data={"captured_at": "0001-01-01T00:00:00+01:00"},
+        files={"file": ("p.jpg", b"jpeg bytes", "image/jpeg")},
+    )
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "invalid_capture")
+    assert _files_under(data_root / "holdings" / "artifacts") == []
+    assert client.get("/v1/items").json()["items"] == []
+
+
+def test_oversized_part_headers_are_refused(client: TestClient) -> None:
+    boundary = "b0undary"
+    body = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="text"\r\n'
+        # Each header is under python-multipart's own 4224-byte limit; together over 8 KiB.
+        + "".join(f"X-Pad-{n}: {'p' * 3000}\r\n" for n in range(3))
+        + "\r\n"
+        "hello\r\n"
+        f"--{boundary}--\r\n"
+    ).encode()
+    r = client.post(
+        "/v1/captures",
+        content=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "invalid_capture")
+    assert "headers are too long" in r.json()["error"]["message"]
+    assert client.get("/v1/items").json()["items"] == []
+
+
+@pytest.mark.config(max_upload_mb=1)
+def test_resent_file_drain_is_capped(client: TestClient, data_root: Path) -> None:
+    a = client.post(
+        "/v1/captures",
+        data={"client_capture_id": "k4"},
+        files={"file": ("p.jpg", b"small", "image/jpeg")},
+    )
+    b = client.post(
+        "/v1/captures",
+        data={"client_capture_id": "k4"},
+        files={"file": ("p.jpg", os.urandom(2 * 1024 * 1024), "image/jpeg")},
+    )
+    assert a.status_code == 201
+    assert (b.status_code, b.json()["error"]["code"]) == (413, "too_large")
+    assert len(client.get("/v1/items").json()["items"]) == 1
+    assert len(_files_under(data_root / "holdings" / "artifacts")) == 1
+
+
+def test_client_disconnect_mid_upload_keeps_nothing(
+    client: TestClient,
+    data_root: Path,
+    audit_rows: Callable[[], list[dict[str, Any]]],
+) -> None:
+    import asyncio
+
+    cookie = client.cookies["clear_session"]
+    boundary = "b0undary"
+    first = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="file"; filename="v.m4a"\r\n'
+        "Content-Type: audio/mp4\r\n\r\n"
+    ).encode() + os.urandom(100_000)
+    messages: list[dict[str, Any]] = [
+        {"type": "http.request", "body": first, "more_body": True},
+        {"type": "http.disconnect"},
+    ]
+    sent: list[dict[str, Any]] = []
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "https",
+        "path": "/v1/captures",
+        "raw_path": b"/v1/captures",
+        "root_path": "",
+        "query_string": b"",
+        "headers": [
+            (b"host", b"testserver"),
+            (b"cookie", f"clear_session={cookie}".encode()),
+            (b"content-type", f"multipart/form-data; boundary={boundary}".encode()),
+        ],
+        "client": ("127.0.0.1", 1234),
+        "server": ("testserver", 443),
+    }
+
+    async def receive() -> dict[str, Any]:
+        if messages:
+            return messages.pop(0)
+        await asyncio.sleep(3600)
+        raise AssertionError("unreachable")
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    asyncio.run(client.app(scope, receive, send))  # type: ignore[arg-type]
+    assert not messages  # the whole partial body and the disconnect were consumed
+    assert client.get("/v1/items").json()["items"] == []
+    assert "capture.create" not in [r["op"] for r in audit_rows()]
+    assert _files_under(data_root / "holdings" / "artifacts") == []

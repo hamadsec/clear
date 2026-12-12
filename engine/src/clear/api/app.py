@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from clear import __version__
 from clear.api import errors
@@ -27,6 +27,7 @@ log = logging.getLogger("clear.api")
 
 STORES = (Store.HOLDINGS, Store.LOCKED, Store.AUDIT, Store.OPS)
 _STATE_CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
+SIGN_IN_BODY_CAP = 4 * 1024
 
 
 def start_stores(cfg: Config) -> None:
@@ -83,6 +84,45 @@ class SameOrigin:
         await self.app(scope, receive, send)
 
 
+class SignInBodyCap:
+    """Read at most SIGN_IN_BODY_CAP bytes of a sign-in body; more is refused unread (413)."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if not (
+            scope["type"] == "http" and scope["method"] == "POST" and scope["path"] == "/v1/session"
+        ):
+            await self.app(scope, receive, send)
+            return
+        too_large = error_response(
+            413, "too_large", "The sign-in request is too large; send only the passphrase."
+        )
+        declared = Headers(scope=scope).get("content-length")
+        if declared is not None and declared.isdigit() and int(declared) > SIGN_IN_BODY_CAP:
+            await too_large(scope, receive, send)
+            return
+        held: list[Message] = []
+        size = 0
+        while True:
+            message = await receive()
+            held.append(message)
+            if message["type"] != "http.request":
+                break
+            size += len(message.get("body", b""))
+            if size > SIGN_IN_BODY_CAP:
+                await too_large(scope, receive, send)
+                return
+            if not message.get("more_body", False):
+                break
+
+        async def replay() -> Message:
+            return held.pop(0) if held else await receive()
+
+        await self.app(scope, replay, send)
+
+
 async def _internal_error(request: Request, exc: Exception) -> JSONResponse:
     return error_response(500, "internal_error", "Something went wrong inside Clear.")
 
@@ -115,5 +155,6 @@ def create_app(cfg: Config) -> FastAPI:
     app.include_router(router)
     errors.install(app)
     app.add_exception_handler(Exception, _internal_error)
-    app.add_middleware(SameOrigin)
+    app.add_middleware(SignInBodyCap)
+    app.add_middleware(SameOrigin)  # added last, so it runs first
     return app

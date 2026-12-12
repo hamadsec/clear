@@ -145,6 +145,20 @@ async def get_owner(request: Request, db: Db) -> Actor:
 Owner = Annotated[Actor, Depends(get_owner)]
 
 
+# An original is shown, never run: no script, sandboxed, and the browser may not guess its type.
+ORIGINAL_CSP = "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'"
+
+
+def _disposition(media_type: str) -> str:
+    """Photos and voice notes open in place; anything that could carry script is downloaded."""
+    main = media_type.split(";", 1)[0].strip().lower()
+    if main == "image/svg+xml":
+        return "attachment"
+    if main.startswith(("image/", "audio/", "text/plain")):
+        return "inline"
+    return "attachment"
+
+
 def _cookie(token: str, *, max_age: int) -> str:
     # Written out, so the attributes read exactly as the contract states them.
     return f"{COOKIE}={token}; HttpOnly; Max-Age={max_age}; Path=/; SameSite=Strict; Secure"
@@ -413,7 +427,12 @@ async def get_original(item_id: str, db: Db, actor: Owner) -> Response:
         ) from None
     if original is None:
         raise not_found()
-    headers = {"ETag": f'"{original.etag}"'}
+    headers = {
+        "ETag": f'"{original.etag}"',
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": ORIGINAL_CSP,
+        "Content-Disposition": _disposition(original.media_type),
+    }
     if original.path is not None:
         return FileResponse(original.path, media_type=original.media_type, headers=headers)
     return Response(original.data, media_type=original.media_type, headers=headers)

@@ -18,6 +18,7 @@ from clear.capture import InvalidCapture
 
 FIELDS = ("text", "locked", "captured_at", "client_capture_id")
 SMALL_FIELD_CAP = 256
+PART_HEADERS_CAP = 8 * 1024  # all header names and values of one part, together
 
 Pull = Callable[[], bytes]  # the next piece of the body; b"" at the end
 
@@ -69,6 +70,7 @@ class MultipartBody:
         self._part_name: str | None = None
         self._part_value = bytearray()
         self._headers: dict[str, str] = {}
+        self._header_bytes = 0
         self._header_field = bytearray()
         self._header_value = bytearray()
         self._ended = False
@@ -92,13 +94,21 @@ class MultipartBody:
         if self.file_started:
             raise InvalidCapture("Send the fields before the file: the file must come last.")
         self._headers = {}
+        self._header_bytes = 0
         self._part_name = None
         self._part_value = bytearray()
 
+    def _count_header(self, n: int) -> None:
+        self._header_bytes += n
+        if self._header_bytes > PART_HEADERS_CAP:
+            raise InvalidCapture("A form part's headers are too long.")
+
     def _on_header_field(self, data: bytes, start: int, end: int) -> None:
+        self._count_header(end - start)
         self._header_field += data[start:end]
 
     def _on_header_value(self, data: bytes, start: int, end: int) -> None:
+        self._count_header(end - start)
         self._header_value += data[start:end]
 
     def _header_end(self) -> None:

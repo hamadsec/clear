@@ -128,3 +128,20 @@ def test_runs_on_a_day(client: TestClient) -> None:
     assert client.get("/v1/runs?day=2027-01-01").json() == {"runs": []}
     r = client.get("/v1/runs?day=yesterday")
     assert (r.status_code, r.json()["error"]["code"]) == (422, "invalid_request")
+
+
+def test_originals_are_served_inert(client: TestClient) -> None:
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>fetch("/v1/items")</script></svg>'
+    i = client.post("/v1/captures", files={"file": ("x.svg", svg, "image/svg+xml")}).json()["id"]
+    r = client.get(f"/v1/items/{i}/original")
+    assert r.status_code == 200 and r.content == svg
+    assert r.headers["x-content-type-options"] == "nosniff"
+    csp = r.headers["content-security-policy"]
+    assert "sandbox" in csp and "default-src 'none'" in csp and "script-src" not in csp
+    assert r.headers["content-disposition"].startswith("attachment")
+    for name, body, mt in (("p.jpg", b"jpeg", "image/jpeg"), ("v.m4a", b"m4a", "audio/mp4")):
+        j = client.post("/v1/captures", files={"file": (name, body, mt)}).json()["id"]
+        o = client.get(f"/v1/items/{j}/original")
+        assert o.headers["content-disposition"] == "inline"
+        assert o.headers["x-content-type-options"] == "nosniff"
+        assert o.headers["content-security-policy"] == csp

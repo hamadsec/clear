@@ -76,3 +76,14 @@ def test_cross_site_post_is_refused(client: TestClient) -> None:
     assert len(client.get("/v1/items").json()["items"]) == 1
     same = client.post("/v1/captures", data={"text": "y"}, headers={"Origin": "https://testserver"})
     assert same.status_code == 201
+
+
+def test_oversized_sign_in_body_is_refused(anon: TestClient) -> None:
+    r = anon.post("/v1/session", json={"passphrase": "x" * 8192})
+    assert (r.status_code, r.json()["error"]["code"]) == (413, "too_large")
+    r = anon.post(
+        "/v1/session",
+        content=iter([b'{"passphrase": "', b"x" * 8192, b'"}']),
+        headers={"content-type": "application/json"},
+    )
+    assert (r.status_code, r.json()["error"]["code"]) == (413, "too_large")

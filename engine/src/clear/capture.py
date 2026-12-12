@@ -65,8 +65,15 @@ def _check(
         raise InvalidCapture(
             f"client_capture_id must be 1 to {MAX_CLIENT_CAPTURE_ID} characters long."
         )
-    if captured_at is not None and captured_at.tzinfo is None:
-        raise InvalidCapture("captured_at must include a time zone, for example 2027-01-01T09:00Z.")
+    if captured_at is not None:
+        if captured_at.tzinfo is None:
+            raise InvalidCapture(
+                "captured_at must include a time zone, for example 2027-01-01T09:00Z."
+            )
+        try:
+            _stamp(captured_at)
+        except OverflowError, ValueError:
+            raise InvalidCapture("captured_at is outside the range of dates Clear keeps.") from None
     if text is not None:
         if not text.strip():
             raise InvalidCapture("The text is empty.")
@@ -74,9 +81,13 @@ def _check(
     return form_of(media_type)
 
 
-def _drain(file: BinaryIO) -> None:
-    while file.read(CHUNK):
-        pass
+def _drain(file: BinaryIO, *, max_bytes: int) -> None:
+    """Read a resent file to its end without keeping it; past max_bytes it is TooLarge."""
+    seen = 0
+    while chunk := file.read(CHUNK):
+        seen += len(chunk)
+        if seen > max_bytes:
+            raise TooLarge(f"more than {max_bytes} bytes")
 
 
 def find_resent(stores: dict[Store, ItemStore], client_capture_id: str) -> Item | None:
@@ -120,7 +131,7 @@ def record_capture(
         resent = find_resent(stores, client_capture_id)
         if resent is not None:
             if file is not None:
-                _drain(file)
+                _drain(file, max_bytes=max_upload_bytes(cfg))
             return resent, False
 
     layer, basis = assign_layer(locked=locked, actor=actor)
