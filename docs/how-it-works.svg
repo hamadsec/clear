@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" width="960" height="300" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t">
+  <title id="t">A phone reaches Clear over a private network; Clear's web and api services on your own computer write to separate everyday and locked stores, which are backed up nightly, encrypted</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#9AA0A6"/>
+    </marker>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#3C4043" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+
+  <rect width="960" height="300" rx="24" fill="#F6F8FC"/>
+
+  <g filter="url(#shadow)" fill="#FFFFFF">
+    <rect x="40" y="36" width="190" height="172" rx="16"/>
+    <rect x="270" y="36" width="190" height="172" rx="16"/>
+    <rect x="500" y="36" width="190" height="172" rx="16"/>
+    <rect x="730" y="36" width="190" height="172" rx="16"/>
+  </g>
+
+  <rect x="40" y="36" width="190" height="6" rx="3" fill="#1A73E8"/>
+  <rect x="270" y="36" width="190" height="6" rx="3" fill="#F29900"/>
+  <rect x="500" y="36" width="190" height="6" rx="3" fill="#188038"/>
+  <rect x="730" y="36" width="190" height="6" rx="3" fill="#9334E6"/>
+
+  <g font-size="15" font-weight="700" fill="#fff" text-anchor="middle">
+    <circle cx="74" cy="76" r="16" fill="#1A73E8"/><text x="74" y="81">1</text>
+    <circle cx="304" cy="76" r="16" fill="#F29900"/><text x="304" y="81">2</text>
+    <circle cx="534" cy="76" r="16" fill="#188038"/><text x="534" y="81">3</text>
+    <circle cx="764" cy="76" r="16" fill="#9334E6"/><text x="764" y="81">4</text>
+  </g>
+
+  <g font-size="16" font-weight="700" fill="#202124">
+    <text x="58" y="122">Your phone</text>
+    <text x="288" y="122">Private network</text>
+    <text x="518" y="122">Clear</text>
+    <text x="748" y="122">Stores</text>
+  </g>
+
+  <g font-size="13" fill="#5F6368">
+    <text x="58" y="148">An installed web page</text>
+    <text x="58" y="166">for capturing text,</text>
+    <text x="58" y="184">photos, voice notes.</text>
+
+    <text x="288" y="148">Tailscale. Clear is</text>
+    <text x="288" y="166">not open to the</text>
+    <text x="288" y="184">public internet.</text>
+
+    <text x="518" y="148">On your own computer:</text>
+    <text x="518" y="166">a web service and an</text>
+    <text x="518" y="184">api, in Docker.</text>
+
+    <text x="748" y="148">Everyday holdings,</text>
+    <text x="748" y="166">and a locked store</text>
+    <text x="748" y="184">kept apart.</text>
+  </g>
+
+  <g stroke="#9AA0A6" stroke-width="2.5" fill="none" stroke-linecap="round">
+    <line x1="236" y1="122" x2="262" y2="122" marker-end="url(#arrow)"/>
+    <line x1="466" y1="122" x2="492" y2="122" marker-end="url(#arrow)"/>
+    <line x1="696" y1="122" x2="722" y2="122" marker-end="url(#arrow)"/>
+    <path d="M825,214 V244 Q825,252 817,252 H662" stroke-dasharray="6 6" marker-end="url(#arrow)"/>
+  </g>
+
+  <rect x="306" y="240" width="348" height="24" rx="12" fill="#F6F8FC"/>
+  <text x="480" y="257" font-size="13" fill="#5F6368" text-anchor="middle">nightly encrypted backup, restorable without Clear</text>
+
+  <text x="480" y="286" font-size="11.5" fill="#9AA0A6" text-anchor="middle">Single user. No account, no cloud service required.</text>
+</svg>

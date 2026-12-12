@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" width="960" height="420" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t">
+  <title id="t">A note, photo or voice note captured on a phone is kept on your own computer, in an everyday store or a separate locked store</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#1A73E8"/>
+    </marker>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#3C4043" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+
+  <rect width="960" height="420" rx="24" fill="#F6F8FC"/>
+
+  <!-- Phone card -->
+  <g filter="url(#shadow)">
+    <rect x="40" y="40" width="400" height="340" rx="16" fill="#FFFFFF"/>
+  </g>
+  <text x="64" y="76" font-size="16" font-weight="700" fill="#202124">Capture</text>
+  <text x="416" y="76" font-size="12" fill="#5F6368" text-anchor="end">on your phone</text>
+
+  <g font-size="14">
+    <circle cx="78" cy="128" r="15" fill="#1A73E8"/><text x="78" y="133" fill="#fff" font-weight="700" text-anchor="middle">T</text>
+    <text x="104" y="124" font-weight="600" fill="#202124">Text</text>
+    <text x="104" y="142" font-size="12" fill="#5F6368">Call the dentist on Monday</text>
+    <rect x="332" y="118" width="88" height="20" rx="10" fill="#188038" fill-opacity="0.14"/><text x="376" y="132" font-size="11" font-weight="600" fill="#188038" text-anchor="middle">kept</text>
+    <line x1="60" y1="156" x2="420" y2="156" stroke="#F1F3F4"/>
+
+    <circle cx="78" cy="184" r="15" fill="#F29900"/><text x="78" y="189" fill="#fff" font-weight="700" text-anchor="middle">P</text>
+    <text x="104" y="180" font-weight="600" fill="#202124">Photo</text>
+    <text x="104" y="198" font-size="12" fill="#5F6368">A receipt, a whiteboard</text>
+    <rect x="332" y="174" width="88" height="20" rx="10" fill="#188038" fill-opacity="0.14"/><text x="376" y="188" font-size="11" font-weight="600" fill="#188038" text-anchor="middle">kept</text>
+    <line x1="60" y1="212" x2="420" y2="212" stroke="#F1F3F4"/>
+
+    <circle cx="78" cy="240" r="15" fill="#9334E6"/><text x="78" y="245" fill="#fff" font-weight="700" text-anchor="middle">V</text>
+    <text x="104" y="236" font-weight="600" fill="#202124">Voice note</text>
+    <text x="104" y="254" font-size="12" fill="#5F6368">An idea, said out loud</text>
+    <rect x="332" y="230" width="88" height="20" rx="10" fill="#188038" fill-opacity="0.14"/><text x="376" y="244" font-size="11" font-weight="600" fill="#188038" text-anchor="middle">kept</text>
+    <line x1="60" y1="268" x2="420" y2="268" stroke="#F1F3F4"/>
+
+    <circle cx="78" cy="296" r="15" fill="#D93025"/><text x="78" y="301" fill="#fff" font-weight="700" text-anchor="middle">L</text>
+    <text x="104" y="292" font-weight="600" fill="#202124">Any of these, locked</text>
+    <text x="104" y="310" font-size="12" fill="#5F6368">One toggle at capture</text>
+    <rect x="322" y="286" width="98" height="20" rx="10" fill="#D93025" fill-opacity="0.13"/><text x="371" y="300" font-size="11" font-weight="600" fill="#B3261E" text-anchor="middle">kept apart</text>
+  </g>
+
+  <!-- arrow -->
+  <text x="490" y="196" font-size="12" fill="#5F6368" text-anchor="middle">private</text>
+  <text x="490" y="212" font-size="12" fill="#5F6368" text-anchor="middle">network</text>
+  <line x1="458" y1="230" x2="518" y2="230" stroke="#1A73E8" stroke-width="3" stroke-linecap="round" marker-end="url(#arrow)"/>
+
+  <!-- Stores card -->
+  <g filter="url(#shadow)">
+    <rect x="540" y="40" width="380" height="340" rx="16" fill="#FFFFFF"/>
+  </g>
+  <text x="564" y="76" font-size="16" font-weight="700" fill="#202124">Your computer</text>
+
+  <g font-size="14">
+    <rect x="564" y="100" width="332" height="96" rx="12" fill="#1A73E8" fill-opacity="0.08"/>
+    <text x="584" y="130" font-weight="700" fill="#202124">Everyday store</text>
+    <text x="584" y="152" font-size="12" fill="#5F6368">Notes, photos and voice notes,</text>
+    <text x="584" y="170" font-size="12" fill="#5F6368">every change written to an audit log.</text>
+
+    <rect x="564" y="212" width="332" height="96" rx="12" fill="#D93025" fill-opacity="0.08"/>
+    <text x="584" y="242" font-weight="700" fill="#B3261E">Locked store</text>
+    <text x="584" y="264" font-size="12" fill="#5F6368">Stored apart. Never shown to the</text>
+    <text x="584" y="282" font-size="12" fill="#5F6368">parts that read your material.</text>
+  </g>
+
+  <text x="730" y="346" font-size="12" fill="#5F6368" text-anchor="middle">Backed up every night, encrypted.</text>
+</svg>
