@@ -18,6 +18,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -29,7 +30,7 @@ from typing import Any
 
 from clear import __version__
 from clear.artifacts import ArtifactDamaged, ArtifactMissing, ArtifactStore
-from clear.backup import BackupBusy, NoCompleteBackup, NotABackupTarget
+from clear.backup import BackupBusy, NoCompleteBackup, NotABackupTarget, RestoreRefused
 from clear.config import Config
 from clear.db import open_db
 from clear.loops import open_ops
@@ -42,6 +43,7 @@ DATABASES = (Store.HOLDINGS, Store.LOCKED, Store.AUDIT, Store.OPS)
 ARTIFACT_DIRS = {Store.HOLDINGS: "artifacts", Store.LOCKED: "artifacts-locked"}
 MANIFEST_KEYS = {Store.HOLDINGS: "artifacts", Store.LOCKED: "artifacts_locked"}
 CHUNK = 1024 * 1024
+SET_NAME = re.compile(r"(\d{8}T\d{6}Z)(?:-(\d+))?")
 
 
 class AgeFailed(Exception):
@@ -159,21 +161,37 @@ def require_target(target: Path) -> None:
         )
 
 
-def _set_key(name: str) -> tuple[str, int]:
-    base, _, n = name.partition("-")
-    return base, int(n) if n.isdigit() else 1
+def set_key(name: str) -> tuple[datetime, int] | None:
+    """When the set was made and its same-second number; None if `name` is not a set name."""
+    m = SET_NAME.fullmatch(name)
+    if m is None:
+        return None
+    try:
+        made = datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ")
+    except ValueError:
+        return None
+    return made, int(m.group(2)) if m.group(2) else 1
+
+
+def _sets(target: Path) -> list[Path]:
+    """Folders in sets/ named like a set, oldest first; anything else there is ignored."""
+    sets = target / "sets"
+    if not sets.is_dir():
+        return []
+    keyed = [(k, d) for d in sets.iterdir() if d.is_dir() and (k := set_key(d.name)) is not None]
+    return [d for _, d in sorted(keyed)]
 
 
 def complete_sets(target: Path) -> list[Path]:
     """Finished sets, oldest first."""
-    sets = target / "sets"
-    if not sets.is_dir():
-        return []
-    found = [d for d in sets.iterdir() if d.is_dir() and (d / COMPLETE).is_file()]
-    return sorted(found, key=lambda d: _set_key(d.name))
+    return [d for d in _sets(target) if (d / COMPLETE).is_file()]
 
 
 def pick_set(target: Path, set_name: str | None) -> Path:
+    if set_name is not None and set_key(set_name) is None:
+        raise RestoreRefused(
+            f"{set_name!r} is not a backup set name; names look like 20270110T010000Z"
+        )
     require_target(target)
     found = complete_sets(target)
     if set_name is None:
@@ -194,7 +212,10 @@ def _new_set_dir(target: Path, now: datetime) -> Path:
     sets = target / "sets"
     mkdirs_synced(sets)
     base = now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
-    n = 1
+    # Past every set of the same second, so a new set always sorts after the ones before it,
+    # even when an earlier name in that second has been deleted.
+    taken = [set_key(d.name) for d in _sets(target) if d.name.startswith(base)]
+    n = max((k[1] + 1 for k in taken if k is not None), default=1)
     while True:
         d = sets / (base if n == 1 else f"{base}-{n}")
         try:
@@ -207,12 +228,16 @@ def _new_set_dir(target: Path, now: datetime) -> Path:
 
 
 def _delete_incomplete_sets(target: Path) -> None:
-    sets = target / "sets"
-    if not sets.is_dir():
-        return
-    for d in sets.iterdir():
-        if d.is_dir() and not (d / COMPLETE).is_file():
+    for d in _sets(target):
+        if not (d / COMPLETE).is_file():
             shutil.rmtree(d)
+
+
+def _delete_set(d: Path) -> None:
+    """COMPLETE goes first, so a crash part-way leaves an incomplete set, never a broken one."""
+    (d / COMPLETE).unlink()
+    fsync_path(d)
+    shutil.rmtree(d)
 
 
 # --- snapshots ---------------------------------------------------------------------------
@@ -267,7 +292,7 @@ def _prune(target: Path, keep: int, identity_file: Path) -> None:
     """Keep the newest `keep` finished sets; then drop artifact files no kept set lists."""
     found = complete_sets(target)
     for d in found[: max(0, len(found) - keep)]:
-        shutil.rmtree(d)
+        _delete_set(d)
     listed: dict[Store, set[str]] = {s: set() for s in ARTIFACT_DIRS}
     for d in complete_sets(target):
         try:

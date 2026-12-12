@@ -69,3 +69,20 @@ def test_restore_of_a_damaged_set_places_no_database(
         restore(target, None, i.ident, new)
     for store in (Store.HOLDINGS, Store.LOCKED, Store.AUDIT, Store.OPS):
         assert not db_path(new, store).exists()
+
+
+def test_restore_refuses_a_name_that_is_not_a_set_name(
+    installation: Installation, target: Path, tmp_path: Path
+) -> None:
+    i = installation
+    backup_once(i.cfg, target, i.ident, i.scratch)
+    stray = target / "sets" / "notes"
+    stray.mkdir()
+    (stray / "COMPLETE").touch()
+    for name in ("../x", "notes", "..", "20270110T010000Z/../../x"):
+        new = replace(i.cfg, data_root=tmp_path / "new")
+        with pytest.raises(RestoreRefused, match="not a backup set name"):
+            restore(target, name, i.ident, new)
+        assert not (tmp_path / "new").exists()
+    restore(target, None, i.ident, replace(i.cfg, data_root=tmp_path / "newest"))
+    assert same_items_and_bytes(i, tmp_path / "newest")

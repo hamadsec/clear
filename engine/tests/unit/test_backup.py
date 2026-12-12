@@ -9,8 +9,9 @@ import pytest
 
 from clear.artifacts import ArtifactStore
 from clear.backup import BackupBusy, NotABackupTarget
+from clear.backup.drill import restore_drill
 from clear.backup.restore import restore
-from clear.backup.run import backup_once, exclusive
+from clear.backup.run import COMPLETE, backup_once, complete_sets, exclusive
 from clear.runs import last_run
 from clear.stores import Store, artifact_root, db_path
 from tests.unit.backup_helpers import MARKER_TEXT, Installation, newest
@@ -286,3 +287,63 @@ def test_backup_now_restore_drill_and_restore_commands(
     monkeypatch.setattr(cli, "load_config", lambda: new)
     assert cli.main(["restore", "--set", newest(target).name]) == 0
     assert db_path(new, Store.HOLDINGS).is_file()
+
+
+def test_an_interrupted_prune_leaves_an_incomplete_set_that_the_next_run_deletes(
+    installation: Installation, target: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    i = installation
+    cfg = replace(i.cfg, backup_keep_nights=1)
+    old = backup_once(cfg, target, i.ident, i.scratch)
+
+    def crash_after_one_file(path: Path, *args: object, **kwargs: object) -> None:
+        # The last name first: COMPLETE would sort first, and must not survive by luck.
+        last = sorted(p for p in Path(path).iterdir() if p.is_file())[-1]
+        last.unlink()
+        raise OSError("made-up crash while pruning")
+
+    monkeypatch.setattr("clear.backup.run.shutil.rmtree", crash_after_one_file)
+    with pytest.raises(OSError, match="made-up crash"):
+        backup_once(cfg, target, i.ident, i.scratch)
+    monkeypatch.undo()
+
+    half = target / "sets" / old.set_name
+    assert half.is_dir() and not (half / COMPLETE).exists()
+    assert half not in complete_sets(target)
+    newer = backup_once(cfg, target, i.ident, i.scratch)
+    assert not half.exists()
+    assert [d.name for d in complete_sets(target)] == [newer.set_name]
+
+
+def test_a_stray_folder_in_sets_is_never_taken_for_a_set(
+    installation: Installation, target: Path
+) -> None:
+    i = installation
+    cfg = replace(i.cfg, backup_keep_nights=1)
+    strays = ["notes", "99999999T999999Z", "20991231T235959Z-x"]
+    for name in strays:
+        d = target / "sets" / name
+        d.mkdir(parents=True)
+        (d / COMPLETE).touch()
+        (d / "made-up.txt").write_bytes(b"made-up")
+    (target / "sets" / "half-written").mkdir()  # no COMPLETE, and not a set name
+    first = backup_once(cfg, target, i.ident, i.scratch)
+    second = backup_once(cfg, target, i.ident, i.scratch)
+    assert [d.name for d in complete_sets(target)] == [second.set_name]
+    assert not (target / "sets" / first.set_name).exists()
+    for name in [*strays, "half-written"]:
+        assert (target / "sets" / name).is_dir()
+    assert restore_drill(cfg, target, i.ident, i.scratch).set_name == second.set_name
+
+
+def test_sets_are_ordered_by_time_then_number(target: Path) -> None:
+    names = ["20270110T010000Z-10", "20270110T010000Z-2", "20270110T010000Z", "20261231T235959Z"]
+    for name in names:
+        (target / "sets" / name).mkdir(parents=True)
+        (target / "sets" / name / COMPLETE).touch()
+    assert [d.name for d in complete_sets(target)] == [
+        "20261231T235959Z",
+        "20270110T010000Z",
+        "20270110T010000Z-2",
+        "20270110T010000Z-10",
+    ]
