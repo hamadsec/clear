@@ -1,0 +1,26 @@
+# Clear settings. Copy to clear.toml to change any of them.
+# Every line below is commented out and shows the default.
+
+[install]
+# Time zone name used for the daily backup time and for dates shown to you.
+# timezone = "UTC"
+
+[capture]
+# Largest single upload accepted, in megabytes.
+# max_upload_mb = 50
+
+[session]
+# How many days a sign-in lasts before you must sign in again.
+# days = 30
+
+[worker]
+# Seconds between worker cycles.
+# cycle_seconds = 60
+
+[backup]
+# Time of the nightly backup, 24-hour HH:MM, in the time zone above.
+# time = "03:00"
+# How many nightly backups to keep.
+# keep_nights = 30
+# Day of the weekly restore drill, lower-case English weekday.
+# drill_weekday = "sunday"

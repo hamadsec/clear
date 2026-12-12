@@ -1,0 +1,83 @@
+from pathlib import Path
+
+import pytest
+
+from clear.config import Config, ConfigError, load_config
+from clear.stores import Store, artifact_root, db_path
+
+
+def write(tmp_path: Path, text: str) -> Path:
+    p = tmp_path / "c.toml"
+    p.write_text(text)
+    return p
+
+
+def test_fr_15_2_missing_file_gives_defaults(tmp_path: Path) -> None:
+    assert load_config(tmp_path / "none.toml") == Config()
+
+
+def test_values_are_read(tmp_path: Path) -> None:
+    p = write(
+        tmp_path,
+        '[install]\ntimezone = "Europe/Helsinki"\n[capture]\nmax_upload_mb = 5\n'
+        "[session]\ndays = 7\n[worker]\ncycle_seconds = 10\n"
+        '[backup]\ntime = "04:30"\nkeep_nights = 3\ndrill_weekday = "friday"\n',
+    )
+    cfg = load_config(p)
+    assert (cfg.timezone, cfg.max_upload_mb, cfg.session_days, cfg.cycle_seconds) == (
+        "Europe/Helsinki",
+        5,
+        7,
+        10,
+    )
+    assert (cfg.backup_time, cfg.backup_keep_nights, cfg.drill_weekday) == ("04:30", 3, "friday")
+
+
+def test_unknown_key_is_named(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="max_uplod_mb"):
+        load_config(write(tmp_path, "[capture]\nmax_uplod_mb = 5\n"))
+
+
+def test_unknown_section_is_named(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="bogus"):
+        load_config(write(tmp_path, "[bogus]\nx = 1\n"))
+
+
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [
+        ('[capture]\nmax_upload_mb = "5"\n', "max_upload_mb"),
+        ("[capture]\nmax_upload_mb = true\n", "max_upload_mb"),
+        ("[capture]\nmax_upload_mb = 0\n", "max_upload_mb"),
+        ("[session]\ndays = -1\n", "days"),
+        ("[worker]\ncycle_seconds = 0\n", "cycle_seconds"),
+        ("[backup]\nkeep_nights = 0\n", "keep_nights"),
+        ('[install]\ntimezone = "Not/AZone"\n', "timezone"),
+        ('[backup]\ntime = "25:00"\n', "time"),
+        ('[backup]\ntime = "3am"\n', "time"),
+        ('[backup]\ndrill_weekday = "Sunday"\n', "drill_weekday"),
+        ('[backup]\ndrill_weekday = "funday"\n', "drill_weekday"),
+    ],
+)
+def test_bad_values_name_the_key(tmp_path: Path, text: str, key: str) -> None:
+    with pytest.raises(ConfigError, match=key):
+        load_config(write(tmp_path, text))
+
+
+def test_broken_toml_is_a_config_error(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError):
+        load_config(write(tmp_path, "[capture\n"))
+
+
+def test_example_file_loads_as_defaults() -> None:
+    example = Path(__file__).resolve().parents[3] / "clear.example.toml"
+    if example.exists():  # not copied into the dev image's build context in every layout
+        assert load_config(example) == Config()
+
+
+def test_paths(tmp_path: Path) -> None:
+    cfg = Config(data_root=tmp_path)
+    assert db_path(cfg, Store.OPS) == tmp_path / "ops" / "ops.db"
+    assert db_path(cfg, Store.HOLDINGS) == tmp_path / "holdings" / "holdings.db"
+    assert artifact_root(cfg, Store.HOLDINGS) == tmp_path / "holdings" / "artifacts"
+    assert artifact_root(cfg, Store.LOCKED) == tmp_path / "locked" / "artifacts-locked"

@@ -1,0 +1,91 @@
+"""Read clear.toml into a Config. A missing file gives the defaults."""
+
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+class ConfigError(Exception):
+    """clear.toml is unreadable, has an unknown key, or has a bad value."""
+
+
+@dataclass(frozen=True)
+class Config:
+    data_root: Path = Path("/data")
+    timezone: str = "UTC"  # [install] timezone
+    max_upload_mb: int = 50  # [capture] max_upload_mb
+    session_days: int = 30  # [session] days
+    cycle_seconds: int = 60  # [worker] cycle_seconds
+    backup_time: str = "03:00"  # [backup] time, in `timezone`
+    backup_keep_nights: int = 30  # [backup] keep_nights
+    drill_weekday: str = "sunday"  # [backup] drill_weekday
+
+
+# (section, key) -> Config field
+_FIELDS: dict[tuple[str, str], str] = {
+    ("install", "timezone"): "timezone",
+    ("capture", "max_upload_mb"): "max_upload_mb",
+    ("session", "days"): "session_days",
+    ("worker", "cycle_seconds"): "cycle_seconds",
+    ("backup", "time"): "backup_time",
+    ("backup", "keep_nights"): "backup_keep_nights",
+    ("backup", "drill_weekday"): "drill_weekday",
+}
+_INT_FIELDS = {"max_upload_mb", "session_days", "cycle_seconds", "backup_keep_nights"}
+
+
+def _check(section: str, key: str, field: str, value: object) -> None:
+    where = f"[{section}] {key}"
+    if field in _INT_FIELDS:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ConfigError(f"{where} must be a whole number")
+        if value < 1:
+            raise ConfigError(f"{where} must be at least 1")
+        return
+    if not isinstance(value, str):
+        raise ConfigError(f"{where} must be text")
+    if field == "timezone":
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError, ValueError, OSError:
+            raise ConfigError(f"{where} is not a known time zone name: {value!r}") from None
+    elif field == "backup_time":
+        parts = value.split(":")
+        ok = (
+            len(parts) == 2
+            and all(len(p) == 2 and p.isascii() and p.isdigit() for p in parts)
+            and int(parts[0]) < 24
+            and int(parts[1]) < 60
+        )
+        if not ok:
+            raise ConfigError(f"{where} must be a 24-hour time written HH:MM, got {value!r}")
+    elif field == "drill_weekday" and value not in WEEKDAYS:
+        raise ConfigError(f"{where} must be a lower-case weekday name, got {value!r}")
+
+
+def load_config(path: Path = Path("/etc/clear/clear.toml")) -> Config:
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return Config()
+    except OSError as e:
+        raise ConfigError(f"cannot read {path}: {e}") from e
+    try:
+        data: dict[str, Any] = tomllib.loads(raw.decode("utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+        raise ConfigError(f"{path} is not valid TOML: {e}") from e
+    values: dict[str, object] = {}
+    for section, body in data.items():
+        if not isinstance(body, dict):
+            raise ConfigError(f"unknown setting {section!r} (settings belong inside a [section])")
+        for key, value in body.items():
+            field = _FIELDS.get((section, key))
+            if field is None:
+                raise ConfigError(f"unknown setting {key!r} in [{section}]")
+            _check(section, key, field, value)
+            values[field] = value
+    return Config(**values)  # type: ignore[arg-type]
