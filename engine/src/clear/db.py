@@ -1,11 +1,16 @@
 """Opening SQLite safely."""
 
+import random
 import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 BUSY_TIMEOUT_MS = 5000
+WRITE_LOCK_DEADLINE_S = 30.0
+_SQLITE_BUSY = 5
+_SQLITE_LOCKED = 6
 
 _REFUSED_TYPES = {"9p", "drvfs", "virtiofs", "cifs", "smb3", "nfs", "nfs4", "vboxsf"}
 
@@ -32,9 +37,36 @@ def open_db(path: Path, *, readonly: bool = False) -> sqlite3.Connection:
     return conn
 
 
+class StoreBusy(sqlite3.OperationalError):
+    """The write lock could not be taken before the deadline; nothing was written."""
+
+
+def _begin_immediate(conn: sqlite3.Connection) -> None:
+    """Take the write lock by polling briefly, so writers take turns.
+
+    SQLite's own busy handler sleeps up to 100 ms between tries and almost never lands in
+    the gap between one writer's COMMIT and its next BEGIN, so a waiter can starve.
+    """
+    deadline = time.monotonic() + WRITE_LOCK_DEADLINE_S
+    conn.execute("PRAGMA busy_timeout = 0")
+    try:
+        while True:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                return
+            except sqlite3.OperationalError as e:
+                if e.sqlite_errorcode not in (_SQLITE_BUSY, _SQLITE_LOCKED):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise StoreBusy("the store is busy; nothing was saved, try again") from e
+            time.sleep(random.uniform(0.0005, 0.002))  # noqa: S311 - retry jitter, not security
+    finally:
+        conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+
+
 @contextmanager
 def write_tx(conn: sqlite3.Connection) -> Iterator[None]:
-    conn.execute("BEGIN IMMEDIATE")
+    _begin_immediate(conn)
     try:
         yield
     except BaseException:

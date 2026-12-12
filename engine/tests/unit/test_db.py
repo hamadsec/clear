@@ -1,9 +1,13 @@
+import multiprocessing
 import sqlite3
+import time
+from multiprocessing.synchronize import Event
 from pathlib import Path
 
 import pytest
 
-from clear.db import UnsafeFilesystem, check_filesystem, open_db, write_tx
+import clear.db
+from clear.db import StoreBusy, UnsafeFilesystem, check_filesystem, open_db, write_tx
 
 
 def test_open_db_sets_every_pragma(tmp_path: Path) -> None:
@@ -109,3 +113,47 @@ def test_a_failed_commit_leaves_no_transaction_open(tmp_path: Path) -> None:
         conn.execute("INSERT INTO p VALUES (1)")
     assert conn.execute("SELECT count(*) FROM p").fetchone()[0] == 1
     assert conn.execute("SELECT count(*) FROM c").fetchone()[0] == 0
+
+
+def _write_back_to_back(path: str, started: Event, seconds: float) -> None:
+    conn = open_db(Path(path))
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        with write_tx(conn):
+            conn.execute("INSERT INTO x VALUES (1)")
+        started.set()
+
+
+def test_write_lock_is_not_starved(tmp_path: Path) -> None:
+    path = tmp_path / "t.db"
+    conn = open_db(path)
+    conn.execute("CREATE TABLE x (a)")
+    ctx = multiprocessing.get_context("spawn")
+    started = ctx.Event()
+    proc = ctx.Process(target=_write_back_to_back, args=(str(path), started, 8.0))
+    proc.start()
+    try:
+        assert started.wait(30)
+        time.sleep(0.5)
+        t0 = time.monotonic()
+        with write_tx(conn):
+            conn.execute("INSERT INTO x VALUES (2)")
+        elapsed = time.monotonic() - t0
+    finally:
+        proc.join()
+    assert proc.exitcode == 0
+    assert elapsed < 2.0
+
+
+def test_store_busy_after_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "t.db"
+    first = open_db(path)
+    first.execute("CREATE TABLE x (a)")
+    second = open_db(path)
+    second.execute("BEGIN IMMEDIATE")
+    monkeypatch.setattr(clear.db, "WRITE_LOCK_DEADLINE_S", 0.2)
+    with pytest.raises(StoreBusy, match="nothing was saved") as e, write_tx(first):
+        pass
+    assert isinstance(e.value, sqlite3.OperationalError)
+    assert first.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+    second.execute("ROLLBACK")
