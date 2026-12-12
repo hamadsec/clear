@@ -32,6 +32,14 @@ def _fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
+def _fsync_file(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _check(digest: str) -> str:
     if not _DIGEST.fullmatch(digest):
         raise ValueError("digest must be 64 lowercase hex characters")
@@ -68,11 +76,13 @@ class ArtifactStore:
             final = self.path(digest)
             if final.exists():
                 tmp.unlink()
+                # An earlier put may have crashed before its directory fsync.
+                _fsync_file(final)
+                _fsync_dir(final.parent)
                 return digest, size
             for d in (final.parent.parent, final.parent):
-                if not d.exists():
-                    d.mkdir()
-                    _fsync_dir(d.parent)
+                d.mkdir(exist_ok=True)  # another process may create it first
+                _fsync_dir(d.parent)
             os.replace(tmp, final)
             _fsync_dir(final.parent)
             return digest, size

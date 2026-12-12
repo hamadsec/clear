@@ -1,16 +1,25 @@
 import hashlib
 import io
+import multiprocessing
 import os
 from pathlib import Path
 
 import pytest
 
+import clear.artifacts as artifacts_mod
 from clear.artifacts import (
     ArtifactDamaged,
     ArtifactMissing,
     ArtifactStore,
     TooLarge,
 )
+
+
+def _put_payload(args: tuple[str, int]) -> tuple[str, int]:
+    root, n = args
+    return ArtifactStore(Path(root)).put(
+        io.BytesIO(f"payload {n}".encode() * 1000), max_bytes=10**6
+    )
 
 
 @pytest.fixture
@@ -88,3 +97,33 @@ def test_failed_read_removes_temp_file(store: ArtifactStore) -> None:
     with pytest.raises(OSError):
         store.put(Broken(), max_bytes=100)  # type: ignore[arg-type]
     assert not any((store.root / "tmp").iterdir())
+
+
+def test_put_into_existing_folders_succeeds(store: ArtifactStore) -> None:
+    d = hashlib.sha256(b"a").hexdigest()
+    store.path(d).parent.mkdir(parents=True)  # folders already made by someone else
+    assert store.put(io.BytesIO(b"a"), max_bytes=10)[0] == d
+    store.verify(d)
+
+
+def test_concurrent_puts_all_succeed(tmp_path: Path) -> None:
+    root = str(tmp_path / "artifacts")
+    ArtifactStore(Path(root))
+    with multiprocessing.get_context("spawn").Pool(8) as pool:
+        results = pool.map(_put_payload, [(root, n) for n in range(32)], chunksize=1)
+    store = ArtifactStore(Path(root))
+    assert sorted(store.digests()) == sorted(d for d, _ in results)
+    assert not any((store.root / "tmp").iterdir())
+
+
+def test_fr_1_4_existing_file_is_fsynced_again(
+    store: ArtifactStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.put(io.BytesIO(b"same"), max_bytes=10)
+    files: list[Path] = []
+    dirs: list[Path] = []
+    monkeypatch.setattr(artifacts_mod, "_fsync_file", files.append)
+    monkeypatch.setattr(artifacts_mod, "_fsync_dir", dirs.append)
+    d, _ = store.put(io.BytesIO(b"same"), max_bytes=10)
+    assert files == [store.path(d)]
+    assert dirs == [store.path(d).parent]
