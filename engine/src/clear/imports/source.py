@@ -343,14 +343,26 @@ def front_matter_date(text: str, keys: tuple[str, ...], tz: str) -> DateResult:
 
 # ----- links -----
 
-# No "[" inside a link's brackets or target: a scan that starts at a "[" then stops at the next
-# one, so a line of any length is read in linear time.
+# Linear by construction: every quantifier is bounded, and there is no "[" inside a link's
+# brackets or target, so an attempt that starts at a "[" stops at the next one. A link whose text or
+# target is longer than MAX_LINK_CHARS is not a link. (Cost: `[a](x[y)` is not recognised.)
+MAX_LINK_CHARS = 2048
+_N = MAX_LINK_CHARS
 _LINK = re.compile(
-    r"!?\[\[(?P<wiki>[^\[\]\n]+)\]\]"
-    r"|!?\[[^\[\]\n]*\]\((?P<md>(?:<[^>\[\n]*>|[^)<\[\n])*)\)"
+    rf"!?\[\[(?P<wiki>[^\[\]\n]{{1,{_N}}})\]\]"
+    rf"|!?\[[^\[\]\n]{{0,{_N}}}\]\((?P<md>(?:<[^>\[\n]{{0,{_N}}}>|[^)<\[\n]){{0,{_N}}})\)"
 )
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]+:(?!\s)")
-_TITLE = re.compile(r"""\s+(?:"[^"]*"|'[^']*')$""")
+
+
+def _strip_title(target: str) -> str:
+    """Remove a trailing ` "title"` or ` 'title'`, with string operations only."""
+    target = target.rstrip()
+    if len(target) >= 3 and target[-1] in "\"'":
+        i = target.rfind(target[-1], 0, len(target) - 1)
+        if i > 0 and target[i - 1].isspace():
+            return target[:i].rstrip()
+    return target
 
 
 def note_links(text: str) -> list[str]:
@@ -361,7 +373,7 @@ def note_links(text: str) -> list[str]:
             target = m.group("wiki").split("|", 1)[0].strip()
         else:
             target = m.group("md").strip()
-            target = _TITLE.sub("", target)
+            target = _strip_title(target)
             if target.startswith("<") and target.endswith(">"):
                 target = target[1:-1]
         if _SCHEME.match(target):

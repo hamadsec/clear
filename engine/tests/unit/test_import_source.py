@@ -365,12 +365,40 @@ def test_a_pathological_link_line_is_scanned_fast() -> None:
         assert time.monotonic() - start < 5.0
 
 
-def test_a_one_mib_line_of_the_worst_pattern_is_scanned_in_seconds() -> None:
+def test_link_scan_is_bounded_on_every_input() -> None:
     import time
 
     size = 1024 * 1024
-    for unit in ("[a](", "[[", "[a", "[a](<", "[a](<b>"):
-        line = unit * (size // len(unit))
+    generators = {
+        "open": "[a](",
+        "wiki": "[[",
+        "bracket": "[a",
+        "angle": "[a](<",
+        "angled": "[a](<b>",
+        "spaces": "[a](x" + " " * 2000 + "y",
+        "one long run of spaces": "[a](x" + " " * size + "y)",
+        "quotes": "[a](x \" ' \" ' ",
+        "backslashes": "[a](" + "\\" * 1000,
+        "parens": "[a](" + "(" * 1000,
+        "close parens": "[a](" + ")" * 1000,
+        "long wiki": "[[" + "a" * size + "]]",
+    }
+    for name, unit in generators.items():
+        line = (unit * (size // len(unit) + 1))[:size]
         start = time.monotonic()
         note_links(line)
-        assert time.monotonic() - start < 5.0, unit
+        assert time.monotonic() - start < 5.0, name
+
+
+def test_title_is_stripped_without_touching_other_quotes() -> None:
+    assert note_links("[a](x.png 'T t') [b](it's.png) [c](y.png  \"T\" )") == [
+        "x.png",
+        "it's.png",
+        "y.png",
+    ]
+
+
+def test_a_target_over_the_cap_is_not_a_link() -> None:
+    assert note_links("[a](" + "x" * 2048 + ")") != []
+    assert note_links("[a](" + "x" * 2049 + ")") == []
+    assert note_links("[[" + "x" * 2049 + "]]") == []
