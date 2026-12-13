@@ -215,3 +215,12 @@ def test_a_read_only_store_reads_and_refuses_every_change(tmp_path: Path) -> Non
     with pytest.raises(ReadOnlyStore):
         ro.restore(digest, root / "tmp" / "x")
     assert ro.path(digest).is_file()
+
+
+def test_a_reused_file_gets_a_fresh_modified_time(store: ArtifactStore) -> None:
+    """A sweep of old unreferenced files must not take a file a writer has just reused."""
+    digest, _ = store.put(io.BytesIO(b"made-up reused bytes"), max_bytes=10**6)
+    old = 1_000_000_000_000_000_000
+    os.utime(store.path(digest), ns=(old, old))
+    store.put(io.BytesIO(b"made-up reused bytes"), max_bytes=10**6)
+    assert store.path(digest).stat().st_mtime_ns > old

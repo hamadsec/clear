@@ -200,6 +200,9 @@ class ArtifactWriter:
         final = self._store.path(digest)
         if final.exists():
             self._tmp.unlink()
+            # A fresh modified time: a sweep of old unreferenced files must not take a file
+            # this write has just reused before its row commits.
+            os.utime(final)
             # An earlier write may have crashed before its directory fsync.
             _fsync_file(final)
             _fsync_dir(final.parent)
