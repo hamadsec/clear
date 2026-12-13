@@ -2,6 +2,7 @@
 # Install-time values come from .env (copy .env.example). Settings live in clear.toml.
 #
 # Who may open which data (Architecture 6.2) is proven by tests/stack/test_mounts.py.
+# Memory limits: twice the peak measured under load, see docs/measurements.md.
 
 x-hardened: &hardened
   restart: unless-stopped
@@ -74,7 +75,7 @@ services:
       retries: 6
       start_period: 10s
     stop_grace_period: 20s
-    mem_limit: 256m
+    mem_limit: 224m
 
   worker:
     <<: [*engine, *after-api]
@@ -87,7 +88,7 @@ services:
       - ops:/data/ops
       - *config
     network_mode: none
-    mem_limit: 192m
+    mem_limit: 64m
 
   connector-gmail:
     <<: [*engine, *after-api]
@@ -98,7 +99,7 @@ services:
       - connector-secrets:/data/connector-secrets
       - *config
     network_mode: none
-    mem_limit: 96m
+    mem_limit: 64m
 
   backup:
     <<: [*engine, *after-api]
@@ -119,7 +120,7 @@ services:
     secrets: [backup_identity]
     network_mode: none
     stop_grace_period: 20s
-    mem_limit: 256m
+    mem_limit: 64m
 
   # Run by hand, with the stack stopped:
   #   docker compose stop && docker compose run --rm restore [--set NAME]

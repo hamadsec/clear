@@ -53,7 +53,7 @@ NFR-1.1 asks for a 95th percentile under 2 seconds. Both kinds met it. `database
 
 These are the peak values from `docker stats`, sampled about every three seconds.
 
-| Service | Idle peak | Load peak | Proposed `mem_limit` |
+| Service | Idle peak | Load peak | `mem_limit` set |
 |---|---|---|---|
 | api | 63 MB | 108 MB | 224 MB |
 | worker | 18 MB | 18 MB | 64 MB |
@@ -62,6 +62,22 @@ These are the peak values from `docker stats`, sampled about every three seconds
 | web (Caddy) | 12 MB | 17 MB | 64 MB |
 | **Total** | **130 MB** | **181 MB** | **480 MB** |
 
-Each proposed limit is twice the observed peak, rounded up to the next 32 MB, and never below 48 MB. **They are not in `compose.yaml` yet.** The durability test must pass once more with them first, and that rerun has not been done yet. Until then, `compose.yaml` keeps its earlier limits: api 256 MB, worker 192 MB, connector-gmail 96 MB, backup 256 MB, web 64 MB. The backup peak above was measured between backups. During a backup, the backup service ran within its earlier 256 MB limit. The `restore` service runs only by hand with the stack stopped, so this test did not measure it.
+Each limit is twice the observed peak, rounded up to the next 32 MB, and never below 48 MB. The backup peak above was measured between backups. The rerun below shows that backups also fit within 64 MB. The `restore` service runs only by hand with the stack stopped, so this test did not measure it; it keeps its 256 MB.
 
-**What Clear costs this PC in memory: about 180 MB in use under load. With the proposed limits, at most 480 MB would be allowed.**
+### Rerun with these limits
+
+The NFR-2.1 test was run once more with the limits above, on 2026-12-13, with seed 726470055 and 2.51 GiB of host memory free.
+
+| | |
+|---|---|
+| Kill rounds | 10 (rounds 4 and 7 during a backup; both backups exited 0 within the 64 MB limit) |
+| Exit code / back to healthy after | 137 every time / 4.6 to 4.8 s |
+| Captures acknowledged | 5,701 (3,782 text, 1,919 files; 1,124 locked) |
+| Re-sends | 20 |
+| Missing or with other bytes | 0 |
+| Items stored | 5,701 (no duplicates) |
+| `database is locked` | 0 |
+| Integrity on all five databases, audit chain | `ok`, holds |
+| Final `backup-now`, `restore-drill` | both passed (5,701 items, 1,919 files read back) |
+
+**What Clear costs this PC in memory: about 180 MB in use under load, with at most 480 MB allowed.**
