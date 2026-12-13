@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from clear.imports.batch import NOT_SELECTED
 from clear.imports.source import group_of
-from clear.imports.verify import DAMAGED, MISSING, TEXT_DAMAGED
+from clear.imports.verify import DAMAGED, MISSING, NOT_COMPARED, TEXT_DAMAGED
 
 SAME_CONTENT = "same content as an item already held"
 _FAILED = re.compile(r"([A-Za-z_][A-Za-z0-9_]*): (.*)", re.DOTALL)
@@ -175,8 +175,7 @@ def render_report(
             f"- {len(texts) - bad_text} of "
             f"{_plural(len(texts), 'note or text file', 'notes and text files')} "
             "match their digests.",
-            f"- Sample: {_plural(b['sample_size'], 'item')} read back and compared with the "
-            f"folder, {_plural(b['sample_mismatches'], 'difference')}.",
+            _sample_line(b["sample_size"], b["sample_mismatches"], entries),
         ]
     out.append("")
 
@@ -201,3 +200,21 @@ def render_report(
 
 def _has(attention: str | None, *notes: str) -> bool:
     return any(n in (attention or "") for n in notes)
+
+
+def _sample_line(compared: int, mismatches: int, entries: list[sqlite3.Row]) -> str:
+    """Only items actually compared count as read back; the rest are said so."""
+    missed = sum(
+        1 for e in entries if e["outcome"] == "imported" and _has(e["attention"], *NOT_COMPARED)
+    )
+    differences = _plural(mismatches, "difference")
+    if not missed:
+        return (
+            f"- Sample: {_plural(compared, 'item')} read back and compared with the folder, "
+            f"{differences}."
+        )
+    return (
+        f"- Sample: {compared} of {_plural(compared + missed, 'item')} picked were read back and "
+        f"compared with the folder, {differences}; {missed} could not be compared "
+        "(see Needs attention)."
+    )

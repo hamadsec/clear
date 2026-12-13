@@ -2,6 +2,7 @@
 
 import errno
 import json
+import shutil
 import sqlite3
 from collections.abc import Callable
 from dataclasses import replace
@@ -14,9 +15,11 @@ from clear.artifacts import ArtifactStore, ArtifactWriter
 from clear.config import Config
 from clear.db import open_db
 from clear.imports import run as run_module
+from clear.imports import verify as verify_module
 from clear.imports.batch import ImportOptions, copy_batch
 from clear.imports.run import ImportFailed, ImportRefused, run_import
 from clear.imports.source import Group
+from clear.imports.verify import GONE_BEFORE_SAMPLE
 from clear.items import ItemStore
 from clear.runs import last_run
 from clear.stores import Store, artifact_root, db_path
@@ -375,3 +378,52 @@ def test_a_failed_verify_never_makes_anything_visible(
         conn.close()
     assert b["status"] != "complete" and "digest" in b["outcome"] and b["report"] is None
     assert "Reverted: " in only_file(reports).read_text(encoding="utf-8")
+
+
+def _after_reconcile(monkeypatch: pytest.MonkeyPatch, then: Callable[[], None]) -> None:
+    real = verify_module._Verify.reconcile
+
+    def reconcile_then(self: verify_module._Verify) -> None:
+        real(self)
+        then()
+
+    monkeypatch.setattr(verify_module._Verify, "reconcile", reconcile_then)
+
+
+def test_fr_14_5_one_sampled_file_gone_still_completes_and_says_so(
+    cfg: Config, src: Path, mounts: Path, reports: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _after_reconcile(monkeypatch, lambda: (src / "data.csv").unlink())
+    s = run_import(cfg, opts(src), reports_dir=reports, mounts_file=mounts)
+    assert s.status == "complete" and s.sample_size == 8
+    assert batch_row(cfg, s.batch_id)["sample_size"] == 8
+    r = only_file(reports).read_text(encoding="utf-8")
+    assert "Sample: 8 of 9 items picked were read back and compared" in r
+    assert f"### {GONE_BEFORE_SAMPLE} (1)\n\n- data.csv\n" in r
+
+
+def test_fr_14_5_a_folder_gone_before_the_sample_is_never_completed(
+    cfg: Config, src: Path, mounts: Path, reports: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Until Task 5 the revert itself fails; either way nothing is visible and the outcome
+    names the sample check."""
+    _after_reconcile(monkeypatch, lambda: shutil.rmtree(src))
+    try:
+        s = run_import(cfg, opts(src), reports_dir=reports, mounts_file=mounts)
+        assert s.status == "reverted" and "sample check" in s.outcome
+    except ImportFailed as e:
+        assert "sample check" in str(e) and str(src) not in str(e)
+    assert list_visible(cfg) == []
+    b = batch_row(cfg, batch_id_of_only_batch(cfg))
+    assert b["status"] != "complete" and b["outcome"].startswith("the sample check failed")
+    assert b["sample_size"] == 0
+
+
+@NEEDS_REVERT
+def test_fr_14_5_a_folder_gone_before_the_sample_reverts(
+    cfg: Config, src: Path, mounts: Path, reports: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _after_reconcile(monkeypatch, lambda: shutil.rmtree(src))
+    s = run_import(cfg, opts(src), reports_dir=reports, mounts_file=mounts)
+    assert s.status == "reverted" and s.outcome.startswith("the sample check failed")
+    _no_trace_of(cfg, s.batch_id, set())

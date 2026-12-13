@@ -36,12 +36,15 @@ DAMAGED = "its stored copy does not match its digest"
 TEXT_DAMAGED = "its stored text does not match its digest"
 SAMPLE_DIFFERS = "read back differently from the folder, which had not changed"
 UNREADABLE = "could not be read again to compare"
+GONE_BEFORE_SAMPLE = "picked for the sample but gone from the folder before it could be compared"
+# Sample notes for an item picked but not compared: the report counts them as not compared.
+NOT_COMPARED = (UNREADABLE, GONE_BEFORE_SAMPLE)
 
 
 @dataclass(frozen=True)
 class Verification:
     problems: list[str]  # any entry -> the batch is reverted
-    sample_size: int
+    sample_size: int  # items actually read back and compared, never more
     sample_mismatches: int
     sample_seed: int
 
@@ -255,6 +258,11 @@ class _Verify:
     # ----- 4. a sample read back -----
 
     def check_sample(self, seed: int) -> tuple[int, int]:
+        """Return (items compared, mismatches). Only compared items count as read back.
+
+        Fewer than half of the picked items compared is a problem: the folder could not be
+        checked (pre-flight review I1). One unreadable file stays an attention note.
+        """
         imported = self.conn.execute(
             "SELECT rel_path, item_id, byte_size, mtime_ns FROM import_entry "
             "WHERE batch_id = ? AND outcome = 'imported' ORDER BY rel_path",
@@ -263,6 +271,7 @@ class _Verify:
         size = min(len(imported), self.cfg.import_sample_size)
         picked = random.Random(seed).sample(imported, size)  # noqa: S311 - a sample, not a secret
         store = ItemStore(self.conn, self.artifacts, recover=False)
+        compared = 0
         mismatches = 0
         notes: list[tuple[str, str]] = []
         for e in picked:
@@ -271,16 +280,21 @@ class _Verify:
             try:
                 st = os.stat(path)
             except FileNotFoundError:
-                continue  # removed meanwhile: the count check has noted it
+                notes.append((rel, GONE_BEFORE_SAMPLE))
+                continue
             except OSError:
                 notes.append((rel, UNREADABLE))
                 continue
             unchanged = (st.st_size, st.st_mtime_ns) == (e["byte_size"], e["mtime_ns"])
             try:
                 same = self._read_back(store, e["item_id"], path)
+            except FileNotFoundError:
+                notes.append((rel, GONE_BEFORE_SAMPLE))
+                continue
             except OSError:
                 notes.append((rel, UNREADABLE))
                 continue
+            compared += 1
             if same:
                 continue
             if unchanged:
@@ -289,12 +303,17 @@ class _Verify:
             else:
                 notes.append((rel, CHANGED))
         self.add_notes(notes)
+        if compared * 2 < size:
+            self.problems.append(
+                f"the sample check failed: only {compared} of {_plural(size, 'sampled item')} "
+                "could be read again from the folder and compared"
+            )
         if mismatches:
             self.problems.append(
-                f"the sample check failed: {mismatches} of {_plural(size, 'item')} read back "
+                f"the sample check failed: {mismatches} of {_plural(compared, 'item')} read back "
                 "differently from a folder file that had not changed"
             )
-        return size, mismatches
+        return compared, mismatches
 
     def _read_back(self, store: ItemStore, item_id: str | None, path: Path) -> bool:
         """The item as Clear holds it, compared with the folder's file; OSError: the folder's."""
@@ -334,7 +353,7 @@ def verify_batch(
     v.reconcile()
     v.check_files()
     v.check_notes()
-    size, mismatches = v.check_sample(seed)
+    compared, mismatches = v.check_sample(seed)
     return Verification(
-        problems=v.problems, sample_size=size, sample_mismatches=mismatches, sample_seed=seed
+        problems=v.problems, sample_size=compared, sample_mismatches=mismatches, sample_seed=seed
     )

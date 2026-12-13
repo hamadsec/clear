@@ -2,7 +2,9 @@
 
 import os
 import re
+import shutil
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -12,10 +14,11 @@ from clear.artifacts import ArtifactStore
 from clear.audit import AuditLog
 from clear.config import Config
 from clear.db import open_db
+from clear.imports import verify
 from clear.imports.batch import BatchNotRunning, ImportOptions, copy_batch, start_batch
 from clear.imports.report import render_report
 from clear.imports.source import Group, select, walk_source
-from clear.imports.verify import APPEARED, CHANGED, REMOVED, verify_batch
+from clear.imports.verify import APPEARED, CHANGED, GONE_BEFORE_SAMPLE, REMOVED, verify_batch
 from clear.stores import Store, artifact_root, db_path
 from tests.unit.backup_helpers import build
 from tests.unit.import_helpers import ALL, make, make_corpus
@@ -270,3 +273,34 @@ def test_a_reverted_report_says_why_and_needs_no_undo(env: Env) -> None:
     r = render_report(env.conn, bid, tz="UTC")
     assert r.splitlines()[2].startswith("Reverted: the digest check failed")
     assert "## How to undo it" in r and "Nothing to undo" in r
+
+
+def _after_reconcile(monkeypatch: pytest.MonkeyPatch, then: Callable[[], None]) -> None:
+    real = verify._Verify.reconcile
+
+    def reconcile_then(self: verify._Verify) -> None:
+        real(self)
+        then()
+
+    monkeypatch.setattr(verify._Verify, "reconcile", reconcile_then)
+
+
+def test_fr_14_5_a_folder_gone_before_the_sample_fails_the_check(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bid = env.written()
+    _after_reconcile(monkeypatch, lambda: shutil.rmtree(env.src))
+    v = verify_batch(env.cfg, env.conn, env.arts, bid, env.src, seed=7)
+    assert v.sample_size == 0  # nothing was compared, and nothing is claimed
+    assert any(p.startswith("the sample check failed: only 0 of 9") for p in v.problems)
+    assert GONE_BEFORE_SAMPLE in env.entry(bid, "data.csv")["attention"]
+
+
+def test_fr_14_5_one_sampled_file_gone_is_counted_as_not_compared(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bid = env.written()
+    _after_reconcile(monkeypatch, lambda: (env.src / "data.csv").unlink())
+    v = verify_batch(env.cfg, env.conn, env.arts, bid, env.src, seed=7)
+    assert v.problems == [] and v.sample_size == 8 and v.sample_mismatches == 0
+    assert GONE_BEFORE_SAMPLE in env.entry(bid, "data.csv")["attention"]
