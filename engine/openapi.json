@@ -86,7 +86,9 @@
             "enum": [
               "text",
               "image",
-              "audio"
+              "audio",
+              "document",
+              "file"
             ],
             "title": "Form",
             "type": "string"
@@ -199,7 +201,9 @@
             "enum": [
               "text",
               "image",
-              "audio"
+              "audio",
+              "document",
+              "file"
             ],
             "title": "Form",
             "type": "string"

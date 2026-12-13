@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from typing import Literal
 
 Layer = Literal["locked", "own", "external"]
-Form = Literal["text", "image", "audio"]
+# "file": kept as given, type not identified (D4)
+Form = Literal["text", "image", "audio", "document", "file"]
 
 
 @dataclass(frozen=True)
@@ -20,3 +21,8 @@ def assign_layer(*, locked: bool, actor: Actor) -> tuple[Layer, str]:
     if actor.kind == "owner":
         return "own", "captured by the owner"
     return "external", "origin is not the owner"
+
+
+def layer_for_import(choice: Literal["own", "external"]) -> tuple[Layer, str]:
+    """The owner chooses one layer for a whole import batch; code records that as the basis."""
+    return choice, f"imported; the owner chose {choice} for the batch"

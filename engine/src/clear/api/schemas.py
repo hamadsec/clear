@@ -38,7 +38,7 @@ class SessionInfo(BaseModel):
 
 class ItemOut(BaseModel):
     id: str
-    form: Literal["text", "image", "audio"]
+    form: Literal["text", "image", "audio", "document", "file"]
     layer: Literal["locked", "own", "external"]
     layer_basis: str
     layer_confirmed: bool

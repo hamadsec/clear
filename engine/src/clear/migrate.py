@@ -16,6 +16,7 @@ _SET = {
     Store.OPS: "ops",
     Store.INDEX: "index",
 }
+FOREIGN_KEYS_OFF = "-- clear: foreign-keys-off"
 _NAME = re.compile(r"^(\d{4})_.+\.sql$")
 
 
@@ -57,6 +58,28 @@ def _quote(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
+def _apply_rebuilding(conn: sqlite3.Connection, body: str, record: str) -> None:
+    """SQLite's twelve-step table change: foreign keys off around the transaction, and a
+    foreign_key_check that must come back empty before COMMIT."""
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        try:
+            conn.executescript("BEGIN IMMEDIATE;\n" + body + record)
+            bad = conn.execute("PRAGMA foreign_key_check").fetchall()
+            if bad:
+                raise SchemaMismatch(
+                    f"The migration left {len(bad)} row(s) that break a foreign key; "
+                    "it was rolled back and nothing changed."
+                )
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+
 def migrate(conn: sqlite3.Connection, store: Store) -> list[str]:
     files = _files(store)
     applied = _applied(conn)
@@ -83,20 +106,23 @@ def migrate(conn: sqlite3.Connection, store: Store) -> list[str]:
     done: list[str] = []
     for version, name, path in pending:
         stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        # executescript would COMMIT an open transaction, so the BEGIN lives inside the script:
-        # the file and its schema_migrations row are one transaction, rolled back on any error.
-        script = (
-            "BEGIN IMMEDIATE;\n"
-            + path.read_text(encoding="utf-8")
-            + "\n;\nINSERT INTO schema_migrations (version, name, applied_at) "
-            + f"VALUES ({version}, {_quote(name)}, {_quote(stamp)});\nCOMMIT;"
+        body = path.read_text(encoding="utf-8")
+        record = (
+            "\n;\nINSERT INTO schema_migrations (version, name, applied_at) "
+            + f"VALUES ({version}, {_quote(name)}, {_quote(stamp)});\n"
         )
-        try:
-            conn.executescript(script)
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
+        if body.split("\n", 1)[0].rstrip("\r") == FOREIGN_KEYS_OFF:
+            _apply_rebuilding(conn, body, record)
+        else:
+            # executescript would COMMIT an open transaction, so the BEGIN lives inside the
+            # script: the file and its schema_migrations row are one transaction, rolled back
+            # on any error.
+            try:
+                conn.executescript("BEGIN IMMEDIATE;\n" + body + record + "COMMIT;")
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
         done.append(name)
     return done
 

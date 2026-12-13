@@ -247,3 +247,67 @@ def test_recover_false_leaves_set_aside_files_alone(store: ItemStore) -> None:
     ItemStore(store.conn, store.artifacts, recover=False)
     assert aside.exists()
     assert not store.artifacts.path(digest).exists()
+
+
+def _batch(store: ItemStore, status: str) -> None:
+    store.conn.execute(
+        "insert into import_batch (id, name, layer, status, started_at, beat_at, engine) "
+        "values ('b1', 'n', 'own', ?, 't', 't', 'e')",
+        (status,),
+    )
+
+
+def test_document_and_file_forms_are_accepted(store: ItemStore) -> None:
+    store.insert(make_item(form="document"))
+    store.insert(make_item(id=str(uuid.uuid7()), form="file"))
+    assert {i.form for i in store.list(before=None, limit=10)} == {"document", "file"}
+
+
+def test_fr_14_7_pending_items_are_invisible(store: ItemStore) -> None:
+    _batch(store, "running")
+    store.insert(make_item(import_batch_id="b1"))
+    store.insert(make_item(id=str(uuid.uuid7())))  # a capture made meanwhile stays visible
+    assert store.get(ID) is None
+    assert all(i.id != ID for i in store.list(before=None, limit=10))
+    assert len(store.list(before=None, limit=10)) == 1
+    got = store.get(ID, include_pending=True)
+    assert got is not None and got.import_batch_id == "b1"
+    store.conn.execute("update import_batch set status = 'complete'")
+    assert store.get(ID) is not None
+    assert ID in [i.id for i in store.list(before=None, limit=10)]
+
+
+def test_insert_rows_needs_the_callers_transaction(store: ItemStore) -> None:
+    from clear.db import write_tx
+
+    with write_tx(store.conn):
+        store.insert_rows(make_item(), op="import.create")
+    assert store.get(ID) is not None
+    assert [r["op"] for r in store.changes(ID)] == ["import.create"]
+    assert store.conn.execute("select count(*) from original").fetchone()[0] == 1
+
+
+def test_insert_rows_keeps_the_under_lock_artifact_check(store: ItemStore) -> None:
+    from clear.db import write_tx
+
+    with pytest.raises(ArtifactMissing), write_tx(store.conn):
+        store.insert_rows(_image("a" * 64, 3), op="import.create")
+    assert store.get(ID, include_pending=True) is None
+
+
+def test_file_names_with_surrogate_escapes_are_stored_as_text(store: ItemStore) -> None:
+    import os
+
+    from clear.items import storable_name
+
+    odd = os.fsdecode(b"notes/caf\xe9 \xff.txt")
+    assert storable_name(odd) == "notes/caf\\xe9 \\xff.txt"
+    assert storable_name("Äiti/ملاقات.md") == "Äiti/ملاقات.md"
+    _batch(store, "running")
+    store.conn.execute(
+        "insert into import_entry (batch_id, rel_path, outcome, reason) "
+        "values ('b1', ?, 'skipped', 'r')",
+        (storable_name(odd),),
+    )
+    row = store.conn.execute("select rel_path from import_entry").fetchone()
+    assert row[0] == "notes/caf\\xe9 \\xff.txt"

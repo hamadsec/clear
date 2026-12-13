@@ -1,6 +1,7 @@
 """Items, their immutable originals and the change log, in one database."""
 
 import builtins
+import os
 import sqlite3
 import uuid
 from dataclasses import dataclass
@@ -28,13 +29,25 @@ class Item:
     media_type: str
     byte_size: int
     client_capture_id: str | None
+    import_batch_id: str | None = None
 
+
+# An item of an import batch that has not completed is pending: hidden from readers.
+_VISIBLE = (
+    "(i.import_batch_id IS NULL OR EXISTS (SELECT 1 FROM import_batch b "
+    "WHERE b.id = i.import_batch_id AND b.status = 'complete'))"
+)
 
 _SELECT = (
     "SELECT i.id, i.form, i.layer, i.layer_basis, i.layer_confirmed, i.origin, i.actor, "
     "i.captured_at, i.recorded_at, o.text, o.artifact_digest, o.media_type, o.byte_size, "
-    "i.client_capture_id FROM item i JOIN original o ON o.item_id = i.id"
+    "i.client_capture_id, i.import_batch_id FROM item i JOIN original o ON o.item_id = i.id"
 )
+
+
+def storable_name(rel: str) -> str:
+    """A file name as text SQLite can bind: bytes that are not valid UTF-8 show as \\xNN."""
+    return os.fsencode(rel).decode("utf-8", "backslashreplace")
 
 
 def _now() -> str:
@@ -57,6 +70,7 @@ def _item(r: sqlite3.Row) -> Item:
         media_type=r["media_type"],
         byte_size=r["byte_size"],
         client_capture_id=r["client_capture_id"],
+        import_batch_id=r["import_batch_id"],
     )
 
 
@@ -112,42 +126,53 @@ class ItemStore:
         The caller has already put any artifact bytes in the artifact store.
         """
         with write_tx(self.conn):
-            self.conn.execute(
-                "INSERT INTO item (id, form, layer, layer_basis, layer_confirmed, origin, actor, "
-                "captured_at, recorded_at, client_capture_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (
-                    item.id,
-                    item.form,
-                    item.layer,
-                    item.layer_basis,
-                    int(item.layer_confirmed),
-                    item.origin,
-                    item.actor,
-                    item.captured_at,
-                    item.recorded_at,
-                    item.client_capture_id,
-                ),
-            )
-            self.conn.execute(
-                "INSERT INTO original (item_id, text, artifact_digest, media_type, byte_size) "
-                "VALUES (?,?,?,?,?)",
-                (item.id, item.text, item.artifact_digest, item.media_type, item.byte_size),
-            )
-            if (
-                item.artifact_digest is not None
-                and not self.artifacts.path(item.artifact_digest).exists()
-            ):
-                raise ArtifactMissing(f"artifact {item.artifact_digest} is missing")
-            _change(
-                self.conn,
-                actor=item.actor,
-                op="capture.create",
-                item_id=item.id,
-                digest=item.artifact_digest,
-            )
+            self.insert_rows(item, op="capture.create")
 
-    def get(self, item_id: str) -> Item | None:
-        r = self.conn.execute(_SELECT + " WHERE i.id = ?", (item_id,)).fetchone()
+    def insert_rows(self, item: Item, *, op: str) -> None:
+        """The item, its original and a change row. The caller holds `write_tx`.
+
+        Raises ArtifactMissing under that lock if the artifact file is gone (a concurrent
+        retract or revert took it), so a stored item never points at a missing file.
+        """
+        self.conn.execute(
+            "INSERT INTO item (id, form, layer, layer_basis, layer_confirmed, origin, actor, "
+            "captured_at, recorded_at, client_capture_id, import_batch_id) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                item.id,
+                item.form,
+                item.layer,
+                item.layer_basis,
+                int(item.layer_confirmed),
+                item.origin,
+                item.actor,
+                item.captured_at,
+                item.recorded_at,
+                item.client_capture_id,
+                item.import_batch_id,
+            ),
+        )
+        self.conn.execute(
+            "INSERT INTO original (item_id, text, artifact_digest, media_type, byte_size) "
+            "VALUES (?,?,?,?,?)",
+            (item.id, item.text, item.artifact_digest, item.media_type, item.byte_size),
+        )
+        if (
+            item.artifact_digest is not None
+            and not self.artifacts.path(item.artifact_digest).exists()
+        ):
+            raise ArtifactMissing(f"artifact {item.artifact_digest} is missing")
+        _change(
+            self.conn,
+            actor=item.actor,
+            op=op,
+            item_id=item.id,
+            digest=item.artifact_digest,
+        )
+
+    def get(self, item_id: str, *, include_pending: bool = False) -> Item | None:
+        sql = _SELECT + " WHERE i.id = ?" + ("" if include_pending else f" AND {_VISIBLE}")
+        r = self.conn.execute(sql, (item_id,)).fetchone()
         return _item(r) if r else None
 
     def by_client_capture_id(self, cid: str) -> Item | None:
@@ -156,10 +181,13 @@ class ItemStore:
 
     def list(self, *, before: str | None, limit: int) -> list[Item]:
         if before is None:
-            rows = self.conn.execute(_SELECT + " ORDER BY i.id DESC LIMIT ?", (limit,))
+            rows = self.conn.execute(
+                _SELECT + f" WHERE {_VISIBLE} ORDER BY i.id DESC LIMIT ?", (limit,)
+            )
         else:
             rows = self.conn.execute(
-                _SELECT + " WHERE i.id < ? ORDER BY i.id DESC LIMIT ?", (before, limit)
+                _SELECT + f" WHERE i.id < ? AND {_VISIBLE} ORDER BY i.id DESC LIMIT ?",
+                (before, limit),
             )
         return [_item(r) for r in rows.fetchall()]
 

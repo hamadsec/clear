@@ -199,7 +199,7 @@ export interface components {
              * Form
              * @enum {string}
              */
-            form: "text" | "image" | "audio";
+            form: "text" | "image" | "audio" | "document" | "file";
             /** Id */
             id: string;
             /**
@@ -239,7 +239,7 @@ export interface components {
              * Form
              * @enum {string}
              */
-            form: "text" | "image" | "audio";
+            form: "text" | "image" | "audio" | "document" | "file";
             /** Id */
             id: string;
             /**
