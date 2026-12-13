@@ -338,3 +338,28 @@ def test_resolve_never_leaves_the_root() -> None:
     assert idx.resolve("../../etc/passwd", "a/note.md") is None
     assert idx.resolve("../passwd.x", "n.md") is None
     assert idx.resolve("/etc/passwd.bin", "n.md") is None
+
+
+def test_one_unreadable_folder_does_not_stop_the_walk(tmp_path: Path) -> None:
+    make(tmp_path / "ok.md")
+    make(tmp_path / "locked" / "inner.md")
+    (tmp_path / "locked").chmod(0)
+    try:
+        if os.access(tmp_path / "locked", os.R_OK):
+            pytest.skip("running with rights that ignore permissions")
+        f = by_path(tmp_path)
+    finally:
+        (tmp_path / "locked").chmod(0o700)
+    assert f["ok.md"].kind == "note"
+    assert f["locked"].kind is None
+    assert f["locked"].reason is not None and "locked" in f["locked"].reason
+    assert "PermissionError" in f["locked"].reason
+
+
+def test_a_pathological_link_line_is_scanned_fast() -> None:
+    import time
+
+    for line in ("[x](" + "<a>" * 3000, "[x](" + "<" * 5000, "[[" * 3000, "[a](" * 3000):
+        start = time.monotonic()
+        note_links(line)
+        assert time.monotonic() - start < 1.0

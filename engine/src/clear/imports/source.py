@@ -132,6 +132,12 @@ def _found(entry: os.DirEntry[str], rel_parts: list[str], max_bytes: int, max_mb
     return Found(rel, size, mtime, kind, media, None, attention)
 
 
+def _unlistable(parts: list[str], e: OSError) -> Found:
+    rel = storable_name("/".join(parts))
+    reason = f"the folder {rel} cannot be read ({type(e).__name__}); its files are not listed"
+    return Found(rel, 0, 0, None, None, reason, _attention(parts, None, 0))
+
+
 def walk_source(root: Path, cfg: Config) -> list[Found]:
     """Every file under root (links listed, never followed), sorted by rel_path."""
     max_bytes = cfg.import_max_file_mb * 1024 * 1024
@@ -139,8 +145,14 @@ def walk_source(root: Path, cfg: Config) -> list[Found]:
     stack: list[tuple[str, list[str]]] = [(os.fspath(root), [])]
     while stack:
         folder, parts = stack.pop()
-        with os.scandir(folder) as it:
-            entries = list(it)
+        try:
+            with os.scandir(folder) as it:
+                entries = list(it)
+        except OSError as e:
+            if parts:  # an unlistable folder is one accounted entry; the walk goes on
+                out.append(_unlistable(parts, e))
+                continue
+            raise  # the root itself: nothing to import
         for entry in entries:
             here = [*parts, entry.name]
             if not entry.is_symlink() and entry.is_dir(follow_symlinks=False):
@@ -331,7 +343,7 @@ def front_matter_date(text: str, keys: tuple[str, ...], tz: str) -> DateResult:
 
 # ----- links -----
 
-_LINK = re.compile(r"!?\[\[(?P<wiki>[^\]\n]+)\]\]|!?\[[^\]\n]*\]\((?P<md>(?:<[^>\n]*>|[^)\n])*)\)")
+_LINK = re.compile(r"!?\[\[(?P<wiki>[^\]\n]+)\]\]|!?\[[^\]\n]*\]\((?P<md>(?:<[^>\n]*>|[^)<\n])*)\)")
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]+:(?!\s)")
 _TITLE = re.compile(r"""\s+(?:"[^"]*"|'[^']*')$""")
 
