@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from tests.stack.conftest import PASSPHRASE, Stack, docker, free_host_memory
@@ -36,6 +37,9 @@ STORES = ("holdings", "locked", "audit", "ops")  # the api's; index is checked i
 IDLE_S = 300
 LOAD_S = 300
 NFR_1_1_P95_S = 2.0
+# A run this short could not have kept the load busy across ten kills: the runs here saw
+# 3,300 to 5,700 captures.
+MIN_ACKNOWLEDGED = 200
 
 
 # --- the load ------------------------------------------------------------------------------
@@ -136,7 +140,6 @@ def pause(seconds: float, load: Load) -> None:
 CHECK_SCRIPT = """
 import json, sys
 from pathlib import Path
-from typing import Any
 from clear.audit import AuditLog
 from clear.db import open_db
 prefix, names = sys.argv[1], sys.argv[2:]
@@ -155,6 +158,14 @@ for name in names:
     out[name] = row
 print(json.dumps(out))
 """
+
+
+def run_backup(stack: Stack, into: dict[str, Any]) -> None:
+    """`backup-now`, for a thread: the result or the error lands in `into`."""
+    try:
+        into["done"] = stack.clear("backup", "backup-now")
+    except Exception as e:  # noqa: BLE001 - reported by the test, not swallowed
+        into["error"] = repr(e)
 
 
 def check_stores(stack: Stack, service: str, prefix: str, names: tuple[str, ...]) -> dict[str, Any]:
@@ -213,6 +224,7 @@ def test_nfr_2_1_no_acknowledged_capture_is_lost(stack: Stack, tmp_path: Path) -
     print(f"evidence folder: {tmp_path}; backup during rounds {sorted(backup_rounds)}")
     load = start_load(stack, tmp_path, seed)
     rounds: list[dict[str, Any]] = []
+    backups: list[threading.Thread] = []
     try:
         for n in range(1, ROUNDS + 1):
             wait = rng.uniform(3, 14)
@@ -221,10 +233,9 @@ def test_nfr_2_1_no_acknowledged_capture_is_lost(stack: Stack, tmp_path: Path) -
                 lead = min(2.0, wait - 1)
                 pause(wait - lead, load)
                 # Started before the kill, so a long read is under way when the kill lands.
-                worker = threading.Thread(
-                    target=lambda b=backup: b.update(done=stack.clear("backup", "backup-now"))
-                )
+                worker = threading.Thread(target=run_backup, args=(stack, backup))
                 worker.start()
+                backups.append(worker)
                 pause(lead, load)
                 backup_running_at_kill = worker.is_alive()
             else:
@@ -243,18 +254,25 @@ def test_nfr_2_1_no_acknowledged_capture_is_lost(stack: Stack, tmp_path: Path) -
                 "wait_s": round(wait, 1),
                 "back_after_s": round(back_after, 1),
             }
+            row["exit"] = code
             if n in backup_rounds:
                 worker.join(timeout=600)
+                assert "error" not in backup, f"round {n}: backup-now raised {backup['error']}"
                 b = backup["done"]
                 row["backup_running_at_kill"] = backup_running_at_kill
                 row["backup_exit"] = b.returncode
                 row["backup_output"] = (b.stdout + b.stderr).strip()
             rounds.append(row)
             print(json.dumps(row), flush=True)
+            if n in backup_rounds:
+                assert backup_running_at_kill, f"round {n}: the backup ended before the kill"
+                assert row["backup_exit"] == 0, f"round {n}: {row['backup_output']}"
         pause(3, load)  # a little load after the last restart, too
         load.stop()
     finally:
         load.kill()
+        for t in backups:
+            t.join(timeout=600)
 
     # Every acknowledged capture is there, with the bytes that were sent.
     acked = load.acknowledged()
@@ -311,6 +329,11 @@ def test_nfr_2_1_no_acknowledged_capture_is_lost(stack: Stack, tmp_path: Path) -
     (tmp_path / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(json.dumps(summary, indent=2))
 
+    # The run really happened: enough load, every kill landed, and kills hit work in flight.
+    assert len(rounds) == ROUNDS
+    assert all(r["exit"] == 137 for r in rounds)
+    assert len(acked) >= MIN_ACKNOWLEDGED, f"only {len(acked)} captures were acknowledged"
+    assert resends > 0, "no capture had to be sent again: no kill landed on a request"
     assert not missing, f"acknowledged captures missing: {missing}"
     assert not wrong, f"acknowledged captures with other bytes: {wrong}"
     assert stored == distinct == len(set(ccids)), "a re-send made a duplicate, or one is lost"
@@ -409,3 +432,60 @@ def test_nfr_1_1_capture_answers_within_two_seconds(stack: Stack, tmp_path: Path
     assert times["text"] and times["file"]
     assert summary["p95_s"]["text"] < NFR_1_1_P95_S
     assert summary["p95_s"]["file"] < NFR_1_1_P95_S
+
+
+# --- the largest upload the default settings allow --------------------------------------------
+
+MIB = 1024 * 1024
+DEFAULT_MAX_UPLOAD = 50 * MIB  # clear.example.toml [capture] max_upload_mb = 50: at the cap
+
+
+def compose_mem_limit(stack: Stack, service: str) -> int:
+    done = stack.compose("config", "--format", "json")
+    assert done.returncode == 0, done.stderr
+    return int(json.loads(done.stdout)["services"][service]["mem_limit"])
+
+
+@pytest.mark.pc
+def test_a_50_mb_upload_fits_the_api_memory_limit(stack: Stack) -> None:
+    """The api limit came from files of at most 3 MB; the default cap is 50 MB."""
+    limit = compose_mem_limit(stack, "api")
+    data = os.urandom(DEFAULT_MAX_UPLOAD)  # made-up bytes
+    digest = hashlib.sha256(data).hexdigest()
+    ccid = f"big-{uuid.uuid4().hex[:8]}"
+    peaks: dict[str, float] = {}
+    sampling = threading.Event()
+
+    def sample() -> None:
+        while not sampling.is_set():
+            sample_memory(stack, peaks)
+
+    sampler = threading.Thread(target=sample)
+    sampler.start()
+    try:
+        c = stack.client()
+        c.timeout = httpx.Timeout(300)
+        answers = []
+        for _ in range(2):  # the capture, then its re-send
+            answers.append(
+                c.post(
+                    "/v1/captures",
+                    data={"client_capture_id": ccid},
+                    files={"file": ("made-up.png", data, "image/png")},
+                )
+            )
+        original = c.get(f"/v1/items/{answers[0].json()['id']}/original")
+    finally:
+        sampling.set()
+        sampler.join()
+    api_peak = peaks.get("api", 0.0)
+    print(
+        f"\n50 MB upload: answers {[a.status_code for a in answers]}; api peak "
+        f"{api_peak / MIB:.1f} MB of its {limit / MIB:.0f} MB limit"
+    )
+    assert answers[0].status_code == 201, answers[0].text
+    assert answers[1].status_code == 200, answers[1].text
+    assert answers[1].json()["id"] == answers[0].json()["id"]
+    assert original.status_code == 200
+    assert hashlib.sha256(original.content).hexdigest() == digest
+    assert 0 < api_peak < limit

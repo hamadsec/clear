@@ -80,4 +80,10 @@ The NFR-2.1 test was run once more with the limits above, on 2026-12-13, with se
 | Integrity on all five databases, audit chain | `ok`, holds |
 | Final `backup-now`, `restore-drill` | both passed (5,701 items, 1,919 files read back) |
 
+### The largest upload
+
+The load above sends files of at most 3 MB. The default upload cap is 50 MB (`max_upload_mb`). So `test_a_50_mb_upload_fits_the_api_memory_limit` sends one 50 MB file through Caddy, then sends it again, with the limits above in place. The capture got 201, the re-send got 200 with the same id, and the file read back with the same sha256. **The api peaked at 146 MB, under its 224 MB limit**, so the limit stays. This peak was sampled about once a second.
+
+Afterwards, the NFR-2.1 test was run once more with its new checks: it now fails if fewer than 200 captures are acknowledged, if any kill fails to exit with 137, if no capture had to be re-sent, or if a backup round's backup ended before the kill or failed. Seed 80576217: 5,728 captures acknowledged, 20 re-sends, all ten kills exited 137, both backup rounds were running at the kill and exited 0, and nothing was missing or duplicated.
+
 **What Clear costs this PC in memory: about 180 MB in use under load, with at most 480 MB allowed.**
