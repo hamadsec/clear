@@ -13,6 +13,7 @@ import os
 import secrets
 import sqlite3
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -254,6 +255,7 @@ class _Stores:
     holdings: sqlite3.Connection
     artifacts: ArtifactStore
     audit: AuditLog
+    show_report: Callable[[Path], str] = str  # how the owner finds the report file
 
 
 def _finish_complete(
@@ -269,7 +271,7 @@ def _finish_complete(
             )
         path, why = _write_report(reports_dir, _report_name(batch), report)
         if path is not None:
-            where = f"The report is at {path}."
+            where = f"The report is at {s.show_report(path)}."
         else:
             where = (
                 f"The report was not saved as a file ({why}); it is kept in Clear only: "
@@ -301,7 +303,7 @@ def _revert(
         report = render_report(s.holdings, batch_id, tz=s.cfg.timezone, outcome=outcome)
         path, why = _write_report(reports_dir, _report_name(batch), report)
         if path is not None:
-            where = f"The report is at {path}."
+            where = f"The report is at {s.show_report(path)}."
         else:
             print(report, flush=True)
             where = (
@@ -395,6 +397,7 @@ def run_import(
     *,
     reports_dir: Path | None,
     mounts_file: Path = Path("/proc/mounts"),
+    show_report: Callable[[Path], str] = str,
 ) -> BatchSummary:
     """Import the selected groups of `opts.source` as one batch: complete, or reverted.
 
@@ -416,6 +419,7 @@ def run_import(
             holdings,
             ArtifactStore(artifact_root(cfg, Store.HOLDINGS)),
             AuditLog(audit_conn, "import"),
+            show_report,
         )
         outcome: BatchSummary | None = None
         failure: BaseException | None = None

@@ -39,7 +39,7 @@ Commands are for a terminal (PowerShell, Terminal or a Linux shell). Use any fol
 
    (Windows PowerShell has no `touch`: use `New-Item -ItemType Directory <your-backup-folder>` and then `New-Item <your-backup-folder>\.clear-backup-target -ItemType File`.)
 
-   Open `.env` and set `CLEAR_BACKUP_DIR` to that folder's full path. On Windows, `C:\Backups\clear` and `C:/Backups/clear` both work. Two other keys are there: `CLEAR_PORT` (default `8780`) and `CLEAR_VERSION`, the version to run. A commented-out one, `CLEAR_IMPORT_REPORTS`, says where the report of each import is written: by default the `import-reports` folder in this install folder, which the first import creates. Settings such as the time zone and backup time are in `clear.toml`; every line shows its default and is commented out.
+   Open `.env` and set `CLEAR_BACKUP_DIR` to that folder's full path. On Windows, `C:\Backups\clear` and `C:/Backups/clear` both work. Two other keys are there: `CLEAR_PORT` (default `8780`) and `CLEAR_VERSION`, the version to run. A commented-out one, `CLEAR_IMPORT_REPORTS`, says where the report of each import is written: by default the `import-reports` folder in this install folder, which the first import creates. On Linux, Docker creates that folder owned by root and Clear cannot write into it, so make it yourself before the first import: `mkdir import-reports && sudo chown 10001:10001 import-reports`. Settings such as the time zone and backup time are in `clear.toml`; every line shows its default and is commented out.
 
 4. **Make the backup key.** Backups are encrypted, and without this key none can be read. The key command also prints a `Public key: age1...` line on screen; that is expected, and it is not written into the file.
 

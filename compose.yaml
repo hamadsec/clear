@@ -157,6 +157,11 @@ services:
     profiles: [import]
     entrypoint: ["python", "-m", "clear", "import"]
     command: []
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+      # Only to tell you where the report is on your computer; the container writes /reports.
+      CLEAR_IMPORT_REPORTS_SHOWN: ${CLEAR_IMPORT_REPORTS:-./import-reports}
     volumes:
       - holdings:/data/holdings
       - audit:/data/audit

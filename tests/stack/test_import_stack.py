@@ -8,6 +8,7 @@ import json
 import os
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -162,7 +163,9 @@ def test_report_lands_in_the_install_folder(imp: Stack, tmp_path: Path) -> None:
     done = imp.run_import(src, "run", "--name", name, "--layer", "own", "--yes")
     assert done.returncode == 0, done.stdout + done.stderr
     (new,) = set(os.listdir(reports_dir(imp))) - before
-    assert new in done.stdout
+    # Where the owner's computer has it, not the container's /reports.
+    assert f"The report is at {reports_dir(imp) / new}." in done.stdout
+    assert "/reports/" not in done.stdout
     text = (reports_dir(imp) / new).read_bytes().decode("utf-8")
     lines = text.splitlines()
     assert lines[0] == f"# Import: {name}"
@@ -183,3 +186,18 @@ def test_import_cannot_see_the_locked_store(imp: Stack, tmp_path: Path) -> None:
     ):
         done = imp.run_import(src, "-c", f"ls {path}", entrypoint="sh")
         assert (done.returncode == 0) is present, (path, done.stdout, done.stderr)
+
+
+@pytest.mark.pc
+def test_f26_a_fresh_install_gets_its_report_folder(imp: Stack, tmp_path: Path) -> None:
+    # No import-reports folder yet, as on a fresh install: Compose makes it (create_host_path
+    # defaults to true), and on Docker Desktop uid 10001 can write into it.
+    src = tmp_path / "src"
+    make_corpus(src, notes=2, files=1, seed=5)
+    missing = tmp_path / "fresh install" / "import-reports"
+    fresh = replace(imp, env={**imp.env, "CLEAR_IMPORT_REPORTS": str(missing)})
+    done = fresh.run_import(src, "run", "--name", "fresh", "--layer", "own", "--yes")
+    assert done.returncode == 0, done.stdout + done.stderr
+    (report,) = missing.iterdir()
+    assert report.read_bytes().decode("utf-8").startswith("# Import: fresh")
+    assert f"The report is at {report}." in done.stdout

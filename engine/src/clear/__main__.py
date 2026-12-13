@@ -334,6 +334,60 @@ def _raise_interrupt(*_: object) -> None:
     raise KeyboardInterrupt
 
 
+def _show_report(path: Path) -> str:
+    """Where the owner finds a report written to /reports: the folder as compose.yaml was
+    given it (CLEAR_IMPORT_REPORTS), never the container's path."""
+    folder = os.environ.get("CLEAR_IMPORT_REPORTS_SHOWN", "").strip()
+    if not folder:
+        return str(path)
+    sep = "\\" if "\\" in folder else "/"
+    absolute = folder.startswith(("/", "\\")) or (len(folder) > 1 and folder[1] == ":")
+    if absolute:
+        return f"{folder.rstrip('/' + sep)}{sep}{path.name}"
+    relative = folder.removeprefix("./").removeprefix(".\\").rstrip("/" + sep)
+    return f"{relative}{sep}{path.name} in your Clear install folder"
+
+
+def _batch_ids(cfg: Config) -> set[str]:
+    conn = _holdings_read_only(cfg)
+    try:
+        return {r[0] for r in conn.execute("SELECT id FROM import_batch")}
+    finally:
+        conn.close()
+
+
+def _after_interrupt(cfg: Config, before: set[str]) -> tuple[str, int]:
+    """What an interrupted run left, in words, and the exit code: by the state of its batch."""
+    conn = _holdings_read_only(cfg)
+    try:
+        rows = conn.execute(
+            "SELECT id, status FROM import_batch ORDER BY started_at DESC, id DESC"
+        ).fetchall()
+    finally:
+        conn.close()
+    mine = [r for r in rows if r["id"] not in before]
+    if not mine:
+        return "Stopped before the import started (interrupted). Nothing was imported.", 2
+    batch_id, status = mine[0]["id"], mine[0]["status"]
+    if status == "complete":
+        return (
+            f"Stopped after the import had completed (interrupted). Import {batch_id} is "
+            f"complete and stays; run 'import report {batch_id}' to read its report.",
+            0,
+        )
+    if status == "reverted":
+        return (
+            f"Stopped before it finished (interrupted). Import {batch_id} was undone; nothing "
+            "from it stays in Clear.",
+            1,
+        )
+    return (
+        f"Stopped before it finished (interrupted). Import {batch_id} is not complete, so none "
+        "of it shows in Clear; the next 'import run' undoes it first.",
+        1,
+    )
+
+
 def _import_run(name: str, layer: str | None, only: frozenset[Group], yes: bool) -> int:
     from clear.imports.batch import ImportOptions
     from clear.imports.estimate import estimate
@@ -360,21 +414,20 @@ def _import_run(name: str, layer: str | None, only: frozenset[Group], yes: bool)
         return 2
     opts = ImportOptions(name=name, layer=chosen, source=IMPORT_SOURCE, only=only)
     reports = IMPORT_REPORTS if IMPORT_REPORTS.is_dir() else None
+    known = _batch_ids(cfg)
     # Docker stops a container with SIGTERM: stop like Ctrl-C, so the batch is reverted
     # (pre-flight F15). Anything that outlasts the grace period is reverted by the next run.
     before = signal.signal(signal.SIGTERM, _raise_interrupt)
     try:
-        s = run_import(cfg, opts, reports_dir=reports, mounts_file=MOUNTS)
+        s = run_import(cfg, opts, reports_dir=reports, mounts_file=MOUNTS, show_report=_show_report)
     except ImportFailed as err:
         print(" ".join(str(err).split()), file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print(
-            "Stopped before it finished (interrupted). What it wrote was undone; if the undo "
-            "could not finish, the next 'import run' finishes it first.",
-            file=sys.stderr,
-        )
-        return 1
+        signal.signal(signal.SIGTERM, before)
+        message, code = _after_interrupt(cfg, known)
+        print(message, file=sys.stderr)
+        return code
     finally:
         signal.signal(signal.SIGTERM, before)
     print("\n".join(_summary_lines(s)))

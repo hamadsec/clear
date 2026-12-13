@@ -143,6 +143,9 @@ def test_import_runs_only_by_hand_and_sees_no_source_of_its_own(cfg: dict) -> No
     assert imp["depends_on"]["api"]["condition"] == "service_healthy"
     assert imp.get("stop_grace_period") == "30s"  # time to revert on SIGTERM (pre-flight F15)
     assert not imp.get("secrets")
+    env = imp["environment"]
+    assert env["PYTHONDONTWRITEBYTECODE"] == env["PYTHONUNBUFFERED"] == "1"
+    assert env["CLEAR_IMPORT_REPORTS_SHOWN"] == "./import-reports"  # the default, as given
     # The owner's folder is given with -v "<folder>:/source:ro" on each run (decision D2).
     assert set(binds(cfg, "import")) == {"/etc/clear/clear.toml", "/reports"}
     reports = next(v for v in imp["volumes"] if v["target"] == "/reports")

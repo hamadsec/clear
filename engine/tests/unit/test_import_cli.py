@@ -3,6 +3,7 @@
 import signal
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -188,3 +189,46 @@ def test_f15_sigterm_stops_an_import_like_ctrl_c(
     assert "interrupted" in capsys.readouterr().err
     assert [s for _, s in batches(cfg)] == ["reverted"]
     assert signal.getsignal(signal.SIGTERM) == before
+
+
+def test_the_summary_says_where_the_report_is_on_the_owners_machine(
+    src: Path, cfg: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    monkeypatch.setenv("CLEAR_IMPORT_REPORTS_SHOWN", "./import-reports")
+    assert cli.main(["import", "run", "--name", "made-up", "--layer", "own", "--yes"]) == 0
+    out = capsys.readouterr().out
+    (report,) = (tmp_path / "reports").iterdir()
+    assert f"The report is at import-reports/{report.name} in your Clear install folder." in out
+    assert str(tmp_path / "reports") not in out
+
+
+def test_report_location_follows_the_configured_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    name = Path("/reports/20261214T000000Z-made-up.md")
+    for given, shown in (
+        ("./import-reports", f"import-reports/{name.name} in your Clear install folder"),
+        (r"D:\made-up\reports", r"D:\made-up\reports\20261214T000000Z-made-up.md"),
+        ("/srv/made-up/reports/", "/srv/made-up/reports/20261214T000000Z-made-up.md"),
+        ("", "/reports/20261214T000000Z-made-up.md"),
+    ):
+        monkeypatch.setenv("CLEAR_IMPORT_REPORTS_SHOWN", given)
+        assert cli._show_report(name) == shown, given
+
+
+def test_f15_sigterm_after_completion_says_the_import_stays(
+    src: Path, cfg: Config, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from clear.imports import run as run_module
+
+    real = run_module._finish_complete
+
+    def then_stop(*args: Any, **kwargs: Any) -> Any:
+        real(*args, **kwargs)
+        signal.raise_signal(signal.SIGTERM)
+
+    monkeypatch.setattr(run_module, "_finish_complete", then_stop)
+    assert cli.main(["import", "run", "--name", "made-up", "--layer", "own", "--yes"]) == 0
+    err = capsys.readouterr().err
+    ((bid, status),) = batches(cfg)
+    assert status == "complete" and visible_items(cfg) == 9
+    assert f"Import {bid} is complete and stays" in err and "undone" not in err
