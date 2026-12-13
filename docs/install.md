@@ -19,16 +19,16 @@ Nothing today. Clear makes no outside calls. AI costs arrive with a later versio
 
 Commands are for a terminal (PowerShell, Terminal or a Linux shell). Use any folder you like; `~/clear` stands for it below.
 
-1. **Download the install files** from the [latest release](https://github.com/hamadsec/clear/releases/latest) into an empty folder: `compose.yaml`, `.env.example` and `clear.example.toml`.
+1. **Download the install files** from the [latest release](https://github.com/hamadsec/clear/releases/latest) into an empty folder: `compose.yaml`, `default.env.example` and `clear.example.toml`. (GitHub renames `.env.example` to `default.env.example` on the release page.)
 
 2. **Copy the two examples** to your own settings files:
 
    ```
-   cp .env.example .env
+   cp default.env.example .env
    cp clear.example.toml clear.toml
    ```
 
-   (On Windows PowerShell: `Copy-Item .env.example .env` and `Copy-Item clear.example.toml clear.toml`.)
+   (On Windows PowerShell: `Copy-Item default.env.example .env` and `Copy-Item clear.example.toml clear.toml`.)
 
 3. **Make the backup folder** and mark it as yours. Backups are written only to a folder that holds an empty file named `.clear-backup-target`:
 
@@ -111,4 +111,4 @@ You can also read a backup without Clear: the files are standard [`age`](https:/
 
 ## Notes for maintainers
 
-Images are published by `.github/workflows/release.yml` when a tag `vX.Y.Z` is pushed, and only if the tag matches the version in `engine/pyproject.toml` and every CI check passes. A newly published package is private. The account holder makes it public once, per package (`clear-engine`, `clear-web`): on GitHub, open the package, then Package settings, then Danger Zone, then Change visibility, then Public. Without that, `docker compose pull` fails for everyone else.
+Images are published by `.github/workflows/release.yml` when a tag `vX.Y.Z` is pushed, and only if the tag matches the version in `engine/pyproject.toml` and every CI check passes. If a newly published package is private, the account holder makes it public once, per package (`clear-engine`, `clear-web`): on GitHub, open the package, then Package settings, then Danger Zone, then Change visibility, then Public. Without that, `docker compose pull` fails for everyone else.
