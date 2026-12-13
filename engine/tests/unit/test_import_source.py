@@ -402,3 +402,50 @@ def test_a_target_over_the_cap_is_not_a_link() -> None:
     assert note_links("[a](" + "x" * 2048 + ")") != []
     assert note_links("[a](" + "x" * 2049 + ")") == []
     assert note_links("[[" + "x" * 2049 + "]]") == []
+
+
+def test_front_matter_is_bounded_on_every_input() -> None:
+    import time
+
+    size = 1024 * 1024
+    lines = {
+        "space run, no colon": "a" + " " * size + "b",
+        "space run after colon": "a: x" + " " * size + "y",
+        "space run before colon": "a" + " " * size + ": 2026-03-01",
+        "no colon": "a" * size,
+        "many colons": ":a" * (size // 2),
+        "colon then colons": "date:" + ":" * size,
+        "tabs and hashes": "a\t#" * (size // 3),
+    }
+    for name, line in lines.items():
+        for text in (
+            "---\n" + line + "\n---\n",  # one huge line inside the block
+            "---\n" + line + "\ndate: 2026-03-01\n---\n",
+            "---\n" + line,  # never closed
+            "---\n" + (line[:4000] + "\n") * (size // 4001) + "---\n",  # many long lines
+        ):
+            start = time.monotonic()
+            front_matter_date(text, ("date", "created"), "UTC")
+            assert time.monotonic() - start < 5.0, name
+
+
+def test_front_matter_must_close_within_the_cap() -> None:
+    from clear.imports.source import FRONT_MATTER_MAX_CHARS as CAP
+
+    pad = "x: " + "y" * (CAP - 40) + "\n"
+    inside = "---\n" + pad + "date: 2026-03-01\n---\n"
+    assert len(inside) <= CAP
+    assert front_matter_date(inside, ("date",), "UTC").when == dt("2026-03-01T00:00:00+00:00")
+    outside = "---\n" + pad + "pad: " + "z" * 100 + "\ndate: 2026-03-01\n---\n"
+    assert len(outside) > CAP
+    assert front_matter_date(outside, ("date",), "UTC") == DateResult(None, None)
+    # a closing line cut by the cap ("----..." read as "---") does not count
+    cut = "---\ndate: 2026-03-01\n" + "a" * (CAP - 25) + "\n" + "-" * 50 + "\n"
+    assert front_matter_date(cut, ("date",), "UTC") == DateResult(None, None)
+
+
+def test_key_lines_split_at_the_first_colon() -> None:
+    text = "---\n# date: 2026-01-01\n date: 2026-01-02\nDate  :  ' 2026-03-01 '  \n---\n"
+    assert front_matter_date(text, ("date",), "UTC").when == dt("2026-03-01T00:00:00+00:00")
+    t = "---\ndate: 2026-03-01T10:30:00+02:00 \n---\n"
+    assert front_matter_date(t, ("date",), "UTC").when == dt("2026-03-01T08:30:00+00:00")

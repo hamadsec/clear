@@ -283,12 +283,18 @@ _DATE = re.compile(
     r"(\d{4})-(\d{2})-(\d{2})"
     r"(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:\d{2})?)?"
 )
-_KEYLINE = re.compile(r"^([^:#\s][^:]*?)\s*:\s*(.*?)\s*$")
+# Front matter must close within the first FRONT_MATTER_MAX_CHARS characters of a note; a
+# longer block is not front matter. Keeps the work on a note's head bounded whatever the note.
+FRONT_MATTER_MAX_CHARS = 64 * 1024
 
 
 def _front_matter(text: str) -> list[str] | None:
-    lines = text.removeprefix("\ufeff").split("\n")
-    if lines[0].rstrip("\r") != "---":
+    text = text.removeprefix("\ufeff")
+    head = text[:FRONT_MATTER_MAX_CHARS]
+    lines = head.split("\n")
+    if len(text) > len(head):
+        lines.pop()  # the last line may be cut short by the cap
+    if not lines or lines[0].rstrip("\r") != "---":
         return None
     for i in range(1, len(lines)):
         if lines[i].rstrip("\r") in ("---", "..."):
@@ -318,15 +324,28 @@ def _parse_date(value: str, tz: str) -> datetime | None:
         return None
 
 
+def _key_line(line: str) -> tuple[str, str] | None:
+    """`key: value` split at the first colon, with string operations only (linear).
+
+    No key line: no colon, or a line starting with a colon, `#` or white space.
+    """
+    if not line or line[0] in ":#" or line[0].isspace():
+        return None
+    key, colon, value = line.partition(":")
+    if not colon:
+        return None
+    return key.rstrip(), value.strip()
+
+
 def front_matter_date(text: str, keys: tuple[str, ...], tz: str) -> DateResult:
     body = _front_matter(text)
     if body is None:
         return DateResult(None, None)
     found: dict[str, tuple[str, str]] = {}
     for line in body:
-        m = _KEYLINE.match(line)
-        if m:
-            found.setdefault(m.group(1).lower(), (m.group(1), m.group(2)))
+        key_line = _key_line(line)
+        if key_line is not None:
+            found.setdefault(key_line[0].lower(), key_line)
     for key in keys:
         hit = found.get(key.lower())
         if hit is None:
