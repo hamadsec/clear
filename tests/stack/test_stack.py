@@ -3,15 +3,24 @@
 Every byte stored here is made up (FR-21.10).
 """
 
+import re
 import threading
 import time
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
 import pytest
 
-from tests.stack.conftest import COMPOSE_FILE, Stack, make_project, report_memory, require_memory
+from tests.stack.conftest import (
+    COMPOSE_FILE,
+    PASSPHRASE,
+    Stack,
+    make_project,
+    report_memory,
+    require_memory,
+)
 
 CYCLE_SECONDS = 2  # TEST_CONFIG's [worker] cycle_seconds
 TEST_OVERRIDE = Path(__file__).with_name("compose.test.yaml")
@@ -238,3 +247,131 @@ def test_arch_9_3_refuses_a_database_in_a_shared_folder(stack_with_bind_mount: S
     output = run.stdout + run.stderr
     assert run.returncode != 0, output
     assert "named volume" in output, output
+
+
+# --- the stand-in capture page (Task 14) ------------------------------------------------------
+
+
+def test_page_is_served_and_loads_nothing_from_outside(stack: Stack) -> None:
+    r = stack.client().get("/")
+    assert r.status_code == 200
+    assert r.headers["content-security-policy"] == "default-src 'self'"
+    refs = re.findall(r"""\b(?:src|href)\s*=\s*["']([^"']*)["']""", r.text)
+    assert refs, "the page loads its script and style sheet"
+    for ref in refs:
+        assert not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:|^//", ref), ref  # no scheme, no host
+    assert "<script>" not in r.text and "<style" not in r.text  # nothing inline
+    for ref in refs:
+        asset = stack.client().get(ref)
+        assert asset.status_code == 200, ref
+        assert asset.headers["content-security-policy"] == "default-src 'self'"
+
+
+def _item_ids(c: httpx.Client) -> set[str]:
+    ids: set[str] = set()
+    before: str | None = None
+    while True:
+        params: dict[str, str | int] = {"limit": 100}
+        if before:
+            params["before"] = before
+        page = c.get("/v1/items", params=params).json()
+        ids |= {item["id"] for item in page["items"]}
+        before = page["next_before"]
+        if not before:
+            return ids
+
+
+def _wait_for_new_items(c: httpx.Client, known: set[str], count: int) -> list[dict]:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        new = _item_ids(c) - known
+        if len(new) >= count:
+            return [c.get(f"/v1/items/{i}").json() for i in sorted(new)]
+        time.sleep(0.5)
+    raise AssertionError(f"expected {count} new item(s), found {len(_item_ids(c) - known)}")
+
+
+# Step 6 of Task 14, automated: headless Chromium with a fake microphone drives the page.
+@pytest.mark.pc
+def test_page_captures_and_resends_after_the_engine_restarts(stack: Stack) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    c = stack.client()
+    known = _item_ids(c)
+    csp_problems: list[str] = []
+    note = f"made-up page note {uuid.uuid4().hex[:8]}"
+    queued_note = f"made-up note while the engine is stopped {uuid.uuid4().hex[:8]}"
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            args=["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"]
+        )
+        try:
+            context = browser.new_context()
+            context.grant_permissions(["microphone"], origin=stack.base)
+            page = context.new_page()
+            page.on(
+                "console",
+                lambda m: csp_problems.append(m.text) if "Content Security" in m.text else None,
+            )
+            page.goto(stack.base)
+            status = page.get_by_role("status")
+            lock = page.get_by_role("switch", name="Lock")
+
+            page.get_by_label("Passphrase").fill(PASSPHRASE)
+            page.get_by_role("button", name="Sign in").click()
+
+            page.get_by_label("Note").fill(note)
+            page.get_by_role("button", name="Save").click()
+            expect(status).to_have_text("Saved")
+            (text_item,) = _wait_for_new_items(c, known, 1)
+            assert text_item["text"] == note
+            assert text_item["form"] == "text"
+            known.add(text_item["id"])
+
+            lock.check()
+            page.locator("input[type=file]").set_input_files(
+                {"name": "p.png", "mimeType": "image/png", "buffer": b"\x89PNG made-up page"}
+            )
+            (photo,) = _wait_for_new_items(c, known, 1)
+            expect(status).to_have_text("Saved")
+            expect(lock).not_to_be_checked()  # off again after every capture
+            assert photo["form"] == "image"
+            assert photo["media_type"].startswith("image/png")
+            assert photo["layer"] == "locked"
+            known.add(photo["id"])
+
+            page.get_by_role("button", name="Record").click()
+            page.get_by_role("button", name="Stop recording").wait_for()
+            page.wait_for_timeout(1500)
+            page.get_by_role("button", name="Stop recording").click()
+            (voice,) = _wait_for_new_items(c, known, 1)
+            expect(status).to_have_text("Saved")
+            assert voice["form"] == "audio"
+            assert voice["media_type"].startswith("audio/")
+            assert voice["byte_size"] > 0
+            known.add(voice["id"])
+            print(f"\nrecording sent as {voice['media_type']}, {voice['byte_size']} bytes")
+
+            assert stack.compose("stop", "api").returncode == 0
+            try:
+                page.get_by_label("Note").fill(queued_note)
+                page.get_by_role("button", name="Save").click()
+                expect(status).to_have_text("Not saved yet. Clear will keep trying.")
+                page.wait_for_timeout(3000)  # at least one retry while it is still down
+                expect(status).to_have_text("Not saved yet. Clear will keep trying.")
+            finally:
+                assert stack.compose("start", "api").returncode == 0
+            started = time.monotonic()
+            expect(status).to_have_text("Saved", timeout=120_000)  # nothing touched
+            print(f"'Saved' appeared {time.monotonic() - started:.1f} s after the api started")
+        finally:
+            browser.close()
+    stack.wait_healthy()
+    matching = [
+        item
+        for item in (c.get(f"/v1/items/{i}").json() for i in _item_ids(c) - known)
+        if item["text"] == queued_note
+    ]
+    assert len(matching) == 1, matching  # one item, not two
+    assert matching[0]["client_capture_id"]
+    assert csp_problems == []

@@ -59,6 +59,49 @@ jobs:
           tar -xzf gitleaks.tgz gitleaks
           ./gitleaks git --redact --verbose .
 
+  # The stand-in page: its client is generated from the published contract (CON-3.7).
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - run: npm ci --no-audit --no-fund
+
+      # What ships in the page: the production dependency tree. Exact strings, added by hand.
+      - name: Dependency licences
+        run: |
+          npm query ".prod" | node -e '
+            const ok = new Set(["MIT", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0"]);
+            let s = "";
+            process.stdin.on("data", (d) => (s += d)).on("end", () => {
+              const bad = JSON.parse(s).filter((p) => p.name !== "clear-web" && !ok.has(p.license));
+              bad.forEach((p) => console.error(`${p.name}@${p.version}: ${p.license}`));
+              process.exit(bad.length ? 1 : 0);
+            });'
+
+      - name: The client matches the published contract
+        run: |
+          npm run gen
+          git diff --exit-code -- src/api/schema.d.ts
+
+      - run: npx tsc --noEmit
+
+      - run: npm test
+
+      - run: npm run build
+
   # The install package (compose.yaml) running for real: mounts, Caddy, the four services.
   # The `pc` tests need a Docker Desktop PC and run there only.
   stack:

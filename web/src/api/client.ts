@@ -1,0 +1,75 @@
+// The only file that calls the network. Every call goes through the published contract
+// (schema.d.ts is generated from engine/openapi.json; CI fails if it is stale).
+import createClient from "openapi-fetch";
+import type { Pending, SendResult } from "../queue";
+import type { paths } from "./schema";
+
+// Same origin: the session cookie is the api's (HttpOnly); the page never touches it.
+const api = createClient<paths>({ baseUrl: location.origin, credentials: "same-origin" });
+
+type ErrorBody = { error?: { message?: string } };
+
+function messageOf(body: unknown, fallback: string): string {
+  const message = (body as ErrorBody | undefined)?.error?.message;
+  return typeof message === "string" && message ? message : fallback;
+}
+
+export async function signedIn(): Promise<boolean | "unreachable"> {
+  try {
+    const { response } = await api.GET("/v1/session");
+    if (response.status === 200) return true;
+    if (response.status === 401) return false;
+    return "unreachable";
+  } catch {
+    return "unreachable";
+  }
+}
+
+/** null when signed in, otherwise a sentence to show. */
+export async function signIn(passphrase: string): Promise<string | null> {
+  try {
+    const { response, error } = await api.POST("/v1/session", { body: { passphrase } });
+    if (response.status === 204) return null;
+    return messageOf(error, "Clear could not sign you in. Try again in a moment.");
+  } catch {
+    return "Clear cannot be reached. Check the connection and try again.";
+  }
+}
+
+const REFUSED: Record<number, string> = {
+  413: "Clear refused this capture: it is too large.",
+  415: "Clear refused this capture: it keeps photos and voice notes only.",
+  422: "Clear refused this capture.",
+};
+
+export async function sendCapture(p: Pending): Promise<SendResult> {
+  const fields = {
+    client_capture_id: p.id,
+    captured_at: p.capturedAt,
+    locked: p.locked,
+  };
+  // The engine reads the other fields before the file, so the file goes last.
+  const form = new FormData();
+  form.append("client_capture_id", fields.client_capture_id);
+  form.append("captured_at", fields.captured_at);
+  form.append("locked", String(fields.locked));
+  if (p.file) {
+    form.append("file", new Blob([p.file], { type: p.mediaType ?? p.file.type }), "capture");
+  } else {
+    form.append("text", p.text ?? "");
+  }
+  let status: number;
+  let error: unknown;
+  try {
+    const answer = await api.POST("/v1/captures", { body: fields, bodySerializer: () => form });
+    status = answer.response.status;
+    error = answer.error;
+  } catch {
+    return "retry"; // the network, or the engine is not answering
+  }
+  if (status === 201 || status === 200) return "saved";
+  if (status === 401) return "sign-in";
+  if (status in REFUSED) return { rejected: messageOf(error, REFUSED[status]) };
+  // 5xx, and anything the contract does not promise: keep it rather than lose it.
+  return "retry";
+}
