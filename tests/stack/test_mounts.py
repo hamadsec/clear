@@ -21,6 +21,8 @@ EXPECTED = {  # service -> {volume: "rw" | "ro"}
         "ops": "rw",
         "backup-scratch": "rw",
     },
+    # Run by hand for one import; the source folder is given with -v on each run, never here.
+    "import": {"holdings": "rw", "audit": "rw", "ops": "rw"},
 }
 
 # Twice the peak measured under load (docs/measurements.md, Task 13).
@@ -56,8 +58,8 @@ def test_arch_6_2_mount_table_is_exactly_the_design(cfg: dict) -> None:
     assert {s: named_volumes(cfg, s) for s in EXPECTED} == EXPECTED
 
 
-def test_the_five_services_and_restore_are_all_there_is(cfg: dict) -> None:
-    assert set(cfg["services"]) == {*FIVE, "restore"}
+def test_the_five_services_restore_and_import_are_all_there_is(cfg: dict) -> None:
+    assert set(cfg["services"]) == {*FIVE, "restore", "import"}
 
 
 def test_only_backup_holds_a_secret(cfg: dict) -> None:
@@ -83,7 +85,7 @@ def test_api_has_no_route_to_the_internet(cfg: dict) -> None:
 
 
 def test_worker_connector_backup_have_no_network(cfg: dict) -> None:
-    for s in ("worker", "connector-gmail", "backup", "restore"):
+    for s in ("worker", "connector-gmail", "backup", "restore", "import"):
         assert cfg["services"][s].get("network_mode") == "none", s
         assert not cfg["services"][s].get("networks"), s
 
@@ -104,7 +106,7 @@ def test_every_service_is_hardened_and_limited(cfg: dict) -> None:
 
 
 def test_engine_services_read_clear_toml_read_only(cfg: dict) -> None:
-    for s in (*ENGINE, "restore"):
+    for s in (*ENGINE, "restore", "import"):
         assert binds(cfg, s).get("/etc/clear/clear.toml") is True, s
     assert "/etc/clear/clear.toml" not in binds(cfg, "web")
 
@@ -130,3 +132,21 @@ def test_engine_services_wait_for_a_healthy_api(cfg: dict) -> None:
     assert cfg["services"]["api"]["healthcheck"]["test"]
     for s in ("worker", "connector-gmail", "backup"):
         assert cfg["services"][s]["depends_on"]["api"]["condition"] == "service_healthy", s
+
+
+def test_import_runs_only_by_hand_and_sees_no_source_of_its_own(cfg: dict) -> None:
+    imp = cfg["services"]["import"]
+    assert imp.get("profiles") == ["import"]
+    assert imp["entrypoint"] == ["python", "-m", "clear", "import"]
+    assert imp.get("restart") == "no"
+    assert _bytes(imp["mem_limit"]) == _bytes("128m")
+    assert imp["depends_on"]["api"]["condition"] == "service_healthy"
+    assert imp.get("stop_grace_period") == "30s"  # time to revert on SIGTERM (pre-flight F15)
+    assert not imp.get("secrets")
+    # The owner's folder is given with -v "<folder>:/source:ro" on each run (decision D2).
+    assert set(binds(cfg, "import")) == {"/etc/clear/clear.toml", "/reports"}
+    reports = next(v for v in imp["volumes"] if v["target"] == "/reports")
+    assert not reports.get("read_only")
+    # A fresh install has no import-reports folder yet (pre-flight F26). Compose 5 leaves the
+    # key out of `config` when it is true, its default; it prints it only when false.
+    assert reports.get("bind", {}).get("create_host_path", True) is True

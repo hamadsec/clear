@@ -68,7 +68,7 @@ def compose_env(**values: str) -> dict[str, str]:
 
 @pytest.fixture(scope="session")
 def cfg(tmp_path_factory: pytest.TempPathFactory) -> dict:
-    """`docker compose config` of the install package, with the restore profile included."""
+    """`docker compose config` of the install package, with the restore and import profiles."""
     backup = tmp_path_factory.mktemp("cfg-backup")
     env = compose_env(CLEAR_BACKUP_DIR=str(backup))
     done = docker(
@@ -77,6 +77,8 @@ def cfg(tmp_path_factory: pytest.TempPathFactory) -> dict:
         str(COMPOSE_FILE),
         "--profile",
         "restore",
+        "--profile",
+        "import",
         "config",
         "--format",
         "json",
@@ -212,6 +214,17 @@ class Stack:
             "exec", "-T", *env_args, service, "python", "-m", "clear", *args, input_text=input_text
         )
 
+    def run_import(
+        self, src: Path, *args: str, read_only: bool = True, entrypoint: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        """`import <args>` through the one-shot service, with `src` shared as /source for
+        this run only (read-only unless a test asks otherwise)."""
+        share = f"{src}:/source:ro" if read_only else f"{src}:/source"
+        extra = ["--entrypoint", entrypoint] if entrypoint else []
+        return self.compose(
+            "--profile", "import", "run", "--rm", "-T", "-v", share, *extra, "import", *args
+        )
+
     def client(self) -> httpx.Client:
         """A client that sends the session cookie itself: it is Secure, and this is plain http."""
         headers = {"Cookie": f"clear_session={self.cookie}"} if self.cookie else {}
@@ -258,6 +271,9 @@ def make_project(tmp: Path, **overrides: str) -> Stack:
     backup_dir.mkdir()
     (backup_dir / ".clear-backup-target").write_text("", encoding="ascii")
     backup_dir.chmod(0o777)  # written by uid 10001 inside the container; throwaway folder
+    reports = tmp / "import-reports"
+    reports.mkdir()
+    reports.chmod(0o777)  # written by uid 10001 inside the container; throwaway folder
     config = tmp / "clear.toml"
     config.write_text(TEST_CONFIG, encoding="utf-8")
     config.chmod(0o644)
@@ -267,6 +283,7 @@ def make_project(tmp: Path, **overrides: str) -> Stack:
         CLEAR_BACKUP_DIR=str(backup_dir),
         CLEAR_CONFIG=str(config),
         CLEAR_BACKUP_IDENTITY_FILE=str(throwaway_identity(tmp)),
+        CLEAR_IMPORT_REPORTS=str(reports),
         **overrides,
     )
     return Stack(name=name, port=port, env=env, backup_dir=backup_dir)

@@ -80,7 +80,8 @@ def _parse(stamp: str) -> datetime:
     return datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=UTC)
 
 
-def _open(cfg: Config, store: Store) -> sqlite3.Connection:
+def open_store(cfg: Config, store: Store) -> sqlite3.Connection:
+    """A read-write connection to a store the api has set up, at the expected schema."""
     path = db_path(cfg, store)
     if not path.exists():
         raise SchemaMismatch(
@@ -96,7 +97,8 @@ def _open(cfg: Config, store: Store) -> sqlite3.Connection:
     return conn
 
 
-def _require_read_only(source: Path, mounts_file: Path) -> None:
+def require_read_only(source: Path, mounts_file: Path) -> None:
+    """Refuse unless the folder is a mount of its own, mounted read-only (decision D2)."""
     options = mount_options(source, mounts_file=mounts_file)
     if options is None or "ro" not in options:
         raise ImportRefused(
@@ -405,9 +407,9 @@ def run_import(
     conns: list[sqlite3.Connection] = []
     try:
         for store in _STORES:
-            conns.append(_open(cfg, store))
+            conns.append(open_store(cfg, store))
         holdings, audit_conn, ops = conns
-        _require_read_only(opts.source, mounts_file)
+        require_read_only(opts.source, mounts_file)
         _refuse_if_another_is_live(holdings)
         s = _Stores(
             cfg,

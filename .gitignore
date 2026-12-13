@@ -1,6 +1,7 @@
 .env
 clear.toml
 secrets/
+import-reports/
 *.db
 *.db-wal
 *.db-shm

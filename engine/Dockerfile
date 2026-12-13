@@ -11,8 +11,8 @@ RUN apt-get update \
 COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /usr/local/bin/uv
 RUN useradd --uid 10001 --user-group --no-create-home --shell /usr/sbin/nologin clear \
     && mkdir -p /data/holdings /data/locked /data/index /data/inbox /data/audit /data/ops \
-        /data/connector-secrets /data/backup-scratch \
-    && chown -R 10001:10001 /data
+        /data/connector-secrets /data/backup-scratch /source /reports \
+    && chown -R 10001:10001 /data /source /reports
 WORKDIR /app
 COPY engine/pyproject.toml engine/uv.lock ./
 

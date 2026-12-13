@@ -7,6 +7,7 @@ import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal, cast
 
 from clear import __version__
 from clear.auth import WeakPassphrase, set_passphrase
@@ -14,6 +15,13 @@ from clear.config import Config, load_config
 from clear.db import UnsafeFilesystem, open_db
 from clear.migrate import SchemaMismatch, migrate
 from clear.stores import Store, db_path
+
+if TYPE_CHECKING:
+    import sqlite3
+
+    from clear.imports.estimate import Estimate
+    from clear.imports.run import BatchSummary
+    from clear.imports.source import Group
 
 
 def _line(text: str) -> str:
@@ -180,6 +188,353 @@ def _restore(set_name: str | None) -> int:
     return 0
 
 
+# ----- import (Phase 2) ----------------------------------------------------------------------
+
+# Inside the one-shot `import` service: the owner's folder, given with -v on each run
+# (decision D2), and the install folder's import-reports, bound by compose.yaml.
+IMPORT_SOURCE = Path("/source")
+IMPORT_REPORTS = Path("/reports")
+MOUNTS = Path("/proc/mounts")
+
+GROUP_ORDER = ("notes", "documents", "photos", "audio", "other")
+LAYER_HELP = "Say --layer own (you wrote it) or --layer external (someone else did)"
+_LAYERS: dict[str, Literal["own", "external"]] = {"own": "own", "external": "external"}
+_KIND_WORDS = {
+    "note": ("note", "notes"),
+    "document": ("document", "documents"),
+    "image": ("picture", "pictures"),
+    "audio": ("audio file", "audio files"),
+    "text": ("text file", "text files"),
+    "file": ("other file", "other files"),
+}
+
+
+class _Refused(Exception):
+    """A request the command turns down before anything is written (exit 2)."""
+
+
+def _count(n: int, one: str, many: str | None = None) -> str:
+    return f"{n} {one if n == 1 else (many or one + 's')}"
+
+
+def _mb(n: int) -> str:
+    return f"{n / 1024**2:.1f} MB"
+
+
+def _gb(n: int) -> str:
+    return f"{n / 1024**3:.2f} GB"
+
+
+def _about(seconds: float) -> str:
+    if seconds < 90:
+        return f"about {_count(max(1, round(seconds)), 'second')}"
+    if seconds < 90 * 60:
+        return f"about {_count(round(seconds / 60), 'minute')}"
+    return f"about {seconds / 3600:.1f} hours"
+
+
+def _groups(text: str | None) -> frozenset[Group]:
+    if text is None:
+        return frozenset(cast("list[Group]", list(GROUP_ORDER)))
+    names = [n.strip() for n in text.split(",")]
+    unknown = [n for n in names if n not in GROUP_ORDER]
+    if unknown or not names:
+        raise _Refused(
+            f"Unknown group {', '.join(repr(n) for n in unknown)}. "
+            f"The groups are: {', '.join(GROUP_ORDER)}."
+        )
+    return frozenset(cast("list[Group]", names))
+
+
+def _in_order(groups: frozenset[Group]) -> list[str]:
+    return [g for g in GROUP_ORDER if g in groups]
+
+
+def _confirm(prompt: str) -> bool:
+    try:
+        return input(prompt).strip().lower() == "yes"
+    except EOFError, KeyboardInterrupt:
+        return False
+
+
+def _print_estimate(e: Estimate, only: frozenset[Group]) -> tuple[int, int, int]:
+    """Print the estimate; return (files selected, their bytes, files left for another batch)."""
+    total = sum(n for n, _ in e.by_group.values()) + sum(e.skipped_by_reason.values())
+    print(f"{_count(total, 'file')} in the folder:")
+    for g in GROUP_ORDER:
+        if g in e.by_group:
+            n, b = e.by_group[g]
+            print(f"  {g}: {_count(n, 'file')}, {_mb(b)}")
+    for reason, n in sorted(e.skipped_by_reason.items()):
+        print(f"  not taken by any batch: {_count(n, 'file')} ({reason})")
+    print()
+    print(f"For {', '.join(_in_order(only))}:")
+    files = size = 0
+    for kind, (one, many) in _KIND_WORDS.items():
+        if kind in e.by_kind:
+            n, b = e.by_kind[kind]
+            files, size = files + n, size + b
+            print(f"  {_count(n, one, many)}, {_mb(b)}")
+    if not e.by_kind:
+        print("  nothing")
+    print(f"  Already imported (same path, size and time): {_count(e.already_held, 'file')}")
+    if e.flagged:
+        print(
+            f"  Hidden or system files: {e.flagged} (they are imported, and the report names them)"
+        )
+    dates = (
+        f"  Dates: {e.dates_front_matter} from front matter, {e.dates_modified_time} from "
+        "file modified times"
+    )
+    if e.date_problems:
+        dates += f"; {_count(e.date_problems, 'note')} with a front matter date that is not a date"
+    print(dates)
+    print(
+        f"  New to Clear: {_mb(e.bytes_new)}. Free space: {_gb(e.free_bytes)}. "
+        f"Fits: {'yes' if e.fits else 'no'}"
+    )
+    print(f"  Time: {_about(e.seconds)}")
+    left = sum(n for g, (n, _) in e.by_group.items() if g not in only)
+    return files, size, left
+
+
+def _import_estimate(only: frozenset[Group]) -> int:
+    from clear.imports.estimate import estimate
+    from clear.imports.run import require_read_only
+
+    require_read_only(IMPORT_SOURCE, MOUNTS)
+    e = estimate(load_config(), IMPORT_SOURCE, only)
+    _print_estimate(e, only)
+    if not e.fits:
+        print(e.space_problem, file=sys.stderr)
+    return 0
+
+
+def _summary_lines(s: BatchSummary) -> list[str]:
+    first = "Completed and verified." if s.status == "complete" else f"Reverted: {s.outcome}"
+    lines = [
+        first,
+        f"Found {_count(s.found, 'file')}: {s.imported} imported, {s.skipped} skipped, "
+        f"{s.failed} failed.",
+    ]
+    if s.attention:
+        lines.append(f"{_count(s.attention, 'file')} to look at: see the report.")
+    if s.sample_size:
+        lines.append(
+            f"Read back {_count(s.sample_size, 'file')} at random against the folder: "
+            f"{_count(s.sample_mismatches, 'difference')}."
+        )
+    lines.append(f"Import {s.batch_id}.")
+    if s.report_where:
+        lines.append(s.report_where)
+    return lines
+
+
+def _raise_interrupt(*_: object) -> None:
+    raise KeyboardInterrupt
+
+
+def _import_run(name: str, layer: str | None, only: frozenset[Group], yes: bool) -> int:
+    from clear.imports.batch import ImportOptions
+    from clear.imports.estimate import estimate
+    from clear.imports.run import ImportFailed, require_read_only, run_import
+
+    chosen = _LAYERS.get(layer or "")
+    if chosen is None:
+        raise _Refused(LAYER_HELP + ".")
+    cfg = load_config()
+    require_read_only(IMPORT_SOURCE, MOUNTS)
+    e = estimate(cfg, IMPORT_SOURCE, only)
+    files, size, left = _print_estimate(e, only)
+    print()
+    if not e.fits:
+        raise _Refused(f"{e.space_problem} Nothing was imported.")
+    if files == 0:
+        raise _Refused(f"There is nothing to import in {', '.join(_in_order(only))}.")
+    prompt = f"Import {files} files ({_gb(size)}) from {', '.join(_in_order(only))} as {layer}? "
+    if left:
+        prompt += f"The other {left} files in the folder are left for another batch. "
+    prompt += "Type yes: "
+    if not yes and not _confirm(prompt):
+        print("Nothing was imported.")
+        return 2
+    opts = ImportOptions(name=name, layer=chosen, source=IMPORT_SOURCE, only=only)
+    reports = IMPORT_REPORTS if IMPORT_REPORTS.is_dir() else None
+    # Docker stops a container with SIGTERM: stop like Ctrl-C, so the batch is reverted
+    # (pre-flight F15). Anything that outlasts the grace period is reverted by the next run.
+    before = signal.signal(signal.SIGTERM, _raise_interrupt)
+    try:
+        s = run_import(cfg, opts, reports_dir=reports, mounts_file=MOUNTS)
+    except ImportFailed as err:
+        print(" ".join(str(err).split()), file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print(
+            "Stopped before it finished (interrupted). What it wrote was undone; if the undo "
+            "could not finish, the next 'import run' finishes it first.",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    print("\n".join(_summary_lines(s)))
+    return 0 if s.status == "complete" else 1
+
+
+def _batch_line(row: sqlite3.Row, tz: str) -> str:
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    from clear.imports.revert import batch_state
+
+    started = datetime.strptime(row["started_at"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=UTC)
+    state = batch_state(row, datetime.now(UTC))
+    return (
+        f"{started.astimezone(ZoneInfo(tz)):%Y-%m-%d %H:%M}  {row['name']}  {row['layer']}  "
+        f"{state}  {row['found']} found, {row['imported']} imported, {row['skipped']} skipped, "
+        f"{row['failed']} failed  {row['id']}"
+    )
+
+
+def _holdings_read_only(cfg: Config) -> sqlite3.Connection:
+    from clear.migrate import require_schema
+
+    path = db_path(cfg, Store.HOLDINGS)
+    if not path.exists():
+        raise SchemaMismatch("Clear has no holdings yet: start the api first.")
+    conn = open_db(path, readonly=True)
+    try:
+        require_schema(conn, Store.HOLDINGS)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _import_list() -> int:
+    cfg = load_config()
+    conn = _holdings_read_only(cfg)
+    try:
+        rows = conn.execute(
+            "SELECT * FROM import_batch ORDER BY started_at DESC, id DESC"
+        ).fetchall()
+    finally:
+        conn.close()
+    if not rows:
+        print("No imports yet.")
+    for row in rows:
+        print(_batch_line(row, cfg.timezone))
+    return 0
+
+
+def _import_report(batch_id: str) -> int:
+    conn = _holdings_read_only(load_config())
+    try:
+        row = conn.execute(
+            "SELECT status, report FROM import_batch WHERE id = ?", (batch_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise _Refused(f"There is no import {batch_id}.")
+    if row["report"] is None:
+        if row["status"] == "reverted":
+            print(f"Import {batch_id} was undone; Clear keeps no report of it.", file=sys.stderr)
+        else:
+            print(f"Import {batch_id} has not finished; it has no report yet.", file=sys.stderr)
+        return 1
+    print(row["report"], end="" if row["report"].endswith("\n") else "\n")
+    return 0
+
+
+def _import_revert(batch_id: str, yes: bool) -> int:
+    from datetime import UTC, datetime
+
+    from clear.artifacts import ArtifactStore
+    from clear.audit import AuditLog
+    from clear.db import check_filesystem
+    from clear.imports.revert import ImportRunning, NoSuchImport, RevertRefused, revert_batch
+    from clear.imports.run import OWNER, open_store
+    from clear.stores import artifact_root
+
+    cfg = load_config()
+    for store in (Store.HOLDINGS, Store.AUDIT):
+        check_filesystem(db_path(cfg, store).parent, mounts_file=MOUNTS)
+    holdings = open_store(cfg, Store.HOLDINGS)
+    try:
+        audit = open_store(cfg, Store.AUDIT)
+        try:
+            row = holdings.execute(
+                "SELECT * FROM import_batch WHERE id = ?", (batch_id,)
+            ).fetchone()
+            if row is None:
+                raise _Refused(f"There is no import {batch_id}.")
+            print(_batch_line(row, cfg.timezone))
+            if row["status"] == "reverted":
+                print("This import is already undone.")
+                return 0
+            if not yes and not _confirm("Undo it? Type yes: "):
+                print("Nothing was changed.")
+                return 2
+            try:
+                r = revert_batch(
+                    holdings,
+                    ArtifactStore(artifact_root(cfg, Store.HOLDINGS)),
+                    AuditLog(audit, "import"),
+                    batch_id=batch_id,
+                    actor=OWNER,
+                    now=datetime.now(UTC),
+                )
+            except (NoSuchImport, ImportRunning, RevertRefused) as err:
+                raise _Refused(f"{err} Nothing was changed.") from err
+        finally:
+            audit.close()
+    finally:
+        holdings.close()
+    print(
+        f"Undone: {_count(r.items_removed, 'item')} and {_count(r.artifacts_removed, 'file')} "
+        "removed."
+    )
+    return 0
+
+
+def _import(args: argparse.Namespace) -> int:
+    from clear.imports.run import ImportRefused
+
+    try:
+        if args.action == "estimate":
+            return _import_estimate(_groups(args.only))
+        if args.action == "run":
+            return _import_run(args.name, args.layer, _groups(args.only), args.yes)
+        if args.action == "list":
+            return _import_list()
+        if args.action == "report":
+            return _import_report(args.batch)
+        return _import_revert(args.batch, args.yes)
+    except (_Refused, ImportRefused, SchemaMismatch, UnsafeFilesystem) as err:
+        print(" ".join(str(err).split()), file=sys.stderr)
+        return 2
+
+
+def _import_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    imp = sub.add_parser("import", help="bring in a folder (run through the import service)")
+    actions = imp.add_subparsers(dest="action", required=True)
+    only_help = "comma-separated groups: " + ", ".join(GROUP_ORDER) + " (default: all five)"
+    est = actions.add_parser("estimate", help="count, size and time an import; writes nothing")
+    est.add_argument("--only", help=only_help)
+    run = actions.add_parser("run", help="import the folder as one batch")
+    run.add_argument("--name", required=True, help="a name for this batch")
+    run.add_argument("--layer", help="own (you wrote it) or external (someone else did)")
+    run.add_argument("--only", help=only_help)
+    run.add_argument("--yes", action="store_true", help="do not ask before importing")
+    actions.add_parser("list", help="the imports, newest first")
+    rep = actions.add_parser("report", help="print an import's report")
+    rep.add_argument("batch", help="the import's id (from 'import list')")
+    rev = actions.add_parser("revert", help="undo an import as a unit")
+    rev.add_argument("batch", help="the import's id (from 'import list')")
+    rev.add_argument("--yes", action="store_true", help="do not ask before undoing")
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="clear")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -194,6 +549,7 @@ def main(argv: list[str]) -> int:
     sub.add_parser("restore-drill", help="check that the newest backup reads back whole")
     restore_cmd = sub.add_parser("restore", help="restore a backup into an empty data folder")
     restore_cmd.add_argument("--set", dest="set_name", help="the set to restore (default: newest)")
+    _import_parser(sub)
     args = parser.parse_args(argv)
     if args.command == "version":
         print(__version__)
@@ -215,6 +571,8 @@ def main(argv: list[str]) -> int:
         return _restore(args.set_name)
     elif args.command == "openapi":
         return _openapi()
+    elif args.command == "import":
+        return _import(args)
     return 0
 
 
