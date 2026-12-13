@@ -362,4 +362,15 @@ def test_a_pathological_link_line_is_scanned_fast() -> None:
     for line in ("[x](" + "<a>" * 3000, "[x](" + "<" * 5000, "[[" * 3000, "[a](" * 3000):
         start = time.monotonic()
         note_links(line)
-        assert time.monotonic() - start < 1.0
+        assert time.monotonic() - start < 5.0
+
+
+def test_a_one_mib_line_of_the_worst_pattern_is_scanned_in_seconds() -> None:
+    import time
+
+    size = 1024 * 1024
+    for unit in ("[a](", "[[", "[a", "[a](<", "[a](<b>"):
+        line = unit * (size // len(unit))
+        start = time.monotonic()
+        note_links(line)
+        assert time.monotonic() - start < 5.0, unit

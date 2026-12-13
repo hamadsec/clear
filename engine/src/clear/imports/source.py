@@ -343,7 +343,12 @@ def front_matter_date(text: str, keys: tuple[str, ...], tz: str) -> DateResult:
 
 # ----- links -----
 
-_LINK = re.compile(r"!?\[\[(?P<wiki>[^\]\n]+)\]\]|!?\[[^\]\n]*\]\((?P<md>(?:<[^>\n]*>|[^)<\n])*)\)")
+# No "[" inside a link's brackets or target: a scan that starts at a "[" then stops at the next
+# one, so a line of any length is read in linear time.
+_LINK = re.compile(
+    r"!?\[\[(?P<wiki>[^\[\]\n]+)\]\]"
+    r"|!?\[[^\[\]\n]*\]\((?P<md>(?:<[^>\[\n]*>|[^)<\[\n])*)\)"
+)
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]+:(?!\s)")
 _TITLE = re.compile(r"""\s+(?:"[^"]*"|'[^']*')$""")
 
