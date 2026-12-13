@@ -124,6 +124,19 @@ Your data lives in Docker volumes and is kept.
    To pick an older backup, add `--set <name>` (the folder names under your backup folder).
 4. Start Clear with `docker compose up -d` and continue from step 7. Your passphrase is restored with your data.
 
+### If the restore stops
+
+The restore says what it could not read back.
+
+- If it says **no database was restored**, nothing usable was written. Run the restore again, adding `--set <name>` to try an older backup.
+- If it says **the databases were restored**, Clear holds your data except for the problems named. You can start Clear and keep it. Or start again from an empty install: open a terminal **in the folder of this new installation** (the one with its `compose.yaml` and `.env`) and run:
+
+  ```
+  docker compose down -v
+  ```
+
+  then run the restore again, with `--set <name>` for an older backup. **Warning:** `down -v` deletes all of Clear's data in the installation of the folder you run it in. Run it only in the new installation, and only to throw away a restore. Your backup folder and key are not touched.
+
 You can also read a backup without Clear: the files are standard [`age`](https://github.com/FiloSottile/age) files.
 
 ## Notes for maintainers

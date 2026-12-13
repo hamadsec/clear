@@ -1,3 +1,4 @@
+import shutil
 from dataclasses import replace
 from pathlib import Path
 
@@ -86,3 +87,63 @@ def test_restore_refuses_a_name_that_is_not_a_set_name(
         assert not (tmp_path / "new").exists()
     restore(target, None, i.ident, replace(i.cfg, data_root=tmp_path / "newest"))
     assert same_items_and_bytes(i, tmp_path / "newest")
+
+
+def _says_how_to_start_again(message: str) -> None:
+    assert "folder that holds this installation's compose.yaml" in message
+    assert "`docker compose down -v`" in message
+    assert "deletes all of Clear's data" in message
+    assert "--set NAME" in message
+
+
+def test_a_refusal_says_how_to_start_again_safely(installation: Installation, target: Path) -> None:
+    i = installation
+    backup_once(i.cfg, target, i.ident, i.scratch)
+    with pytest.raises(RestoreRefused) as refused:
+        restore(target, None, i.ident, i.cfg)
+    _says_how_to_start_again(str(refused.value))
+
+
+def test_a_partial_restore_can_be_started_again_from_an_empty_install(
+    installation: Installation, target: Path, tmp_path: Path
+) -> None:
+    """Databases placed, a file missing: the message says how to start again, and that works."""
+    i = installation
+    backup_once(i.cfg, target, i.ident, i.scratch)
+    damaged = next((target / "artifacts").rglob("*.age"))
+    good = damaged.read_bytes()
+    damaged.write_bytes(b"made-up damage")
+    new = replace(i.cfg, data_root=tmp_path / "new")
+
+    with pytest.raises(RestoreIncomplete) as partial:
+        restore(target, None, i.ident, new)
+    message = str(partial.value)
+    assert damaged.stem in message
+    assert "The databases were restored" in message
+    _says_how_to_start_again(message)
+    assert db_path(new, Store.HOLDINGS).exists()
+
+    with pytest.raises(RestoreRefused) as again:  # a plain retry is refused, and says why
+        restore(target, None, i.ident, new)
+    _says_how_to_start_again(str(again.value))
+
+    damaged.write_bytes(good)  # the owner finds a good copy of the backup folder
+    shutil.rmtree(tmp_path / "new")  # what `docker compose down -v` does to the volumes
+    restore(target, None, i.ident, new)
+    assert same_items_and_bytes(i, tmp_path / "new")
+
+
+def test_a_restore_that_placed_no_database_can_simply_run_again(
+    installation: Installation, target: Path, tmp_path: Path
+) -> None:
+    i = installation
+    backup_once(i.cfg, target, i.ident, i.scratch)
+    damaged = newest(target) / "ops.db.age"
+    good = damaged.read_bytes()
+    damaged.write_bytes(b"made-up damage")
+    new = replace(i.cfg, data_root=tmp_path / "new")
+    with pytest.raises(RestoreIncomplete, match="run the restore again at once"):
+        restore(target, None, i.ident, new)
+    damaged.write_bytes(good)
+    restore(target, None, i.ident, new)  # files left by the first run are reused, not refused
+    assert same_items_and_bytes(i, tmp_path / "new")

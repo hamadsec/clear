@@ -33,6 +33,16 @@ from clear.backup.run import (
 from clear.config import Config
 from clear.stores import Store, artifact_root, db_path
 
+# How to get back to an empty install. Restore runs in a container and cannot name the folder,
+# so it names the rule; docs/install.md "If the restore stops" says the same.
+START_AGAIN = (
+    "To start again from an empty install: in the folder that holds this installation's "
+    "compose.yaml, run `docker compose down -v`, then run the restore again (add --set NAME to "
+    "try an older backup). Warning: `down -v` deletes all of Clear's data in the installation "
+    "of that folder; run it only where the data is a restore you mean to throw away. Your "
+    "backup folder and key are not touched."
+)
+
 
 @dataclass
 class ReadBack:
@@ -200,15 +210,23 @@ def restore(target: Path, set_name: str | None, identity_file: Path, cfg: Config
         names = ", ".join(str(p) for p in existing)
         raise RestoreRefused(
             f"Clear restores only into an empty data folder, and {names} already exists. "
-            "Nothing was changed."
+            f"Nothing was changed. {START_AGAIN}"
         )
     set_dir = pick_set(target, set_name)
     result = read_set(target, set_dir, identity_file, cfg)
     if result.problems:
-        placed = (
-            "The databases were restored" if result.databases_placed else "No database was restored"
-        )
+        if result.databases_placed:
+            after = (
+                "The databases were restored, with those problems in them. Starting Clear "
+                f"now keeps what was restored. {START_AGAIN}"
+            )
+        else:
+            after = (
+                "No database was restored, so you can run the restore again at once, "
+                "with --set NAME to try an older backup."
+            )
         raise RestoreIncomplete(
-            f"Set {result.set_name} did not read back whole. {placed}. Problems: "
+            f"Set {result.set_name} did not read back whole. Problems: "
             + "; ".join(result.problems)
+            + f". {after}"
         )

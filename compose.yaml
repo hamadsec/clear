@@ -122,8 +122,10 @@ services:
     stop_grace_period: 20s
     mem_limit: 64m
 
-  # Run by hand, with the stack stopped:
-  #   docker compose stop && docker compose run --rm restore [--set NAME]
+  # Run by hand, into an install that has no data yet (a new machine, see docs/install.md):
+  #   docker compose run --rm restore [--set NAME]
+  # Stopping the stack is not enough: the volumes keep the data, and restore refuses to
+  # overwrite it. docs/install.md "If the restore stops" says how to start again.
   restore:
     <<: *engine
     restart: "no"
