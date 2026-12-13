@@ -88,3 +88,31 @@ def test_paths(tmp_path: Path) -> None:
     assert db_path(cfg, Store.HOLDINGS) == tmp_path / "holdings" / "holdings.db"
     assert artifact_root(cfg, Store.HOLDINGS) == tmp_path / "holdings" / "artifacts"
     assert artifact_root(cfg, Store.LOCKED) == tmp_path / "locked" / "artifacts-locked"
+
+
+def test_config_reads_import_settings(tmp_path: Path) -> None:
+    assert Config().import_date_keys == ("date", "created")
+    cfg = load_config(
+        write(
+            tmp_path,
+            '[import]\nmax_file_mb = 5\ndate_keys = ["published"]\nsample_size = 7\n',
+        )
+    )
+    assert (cfg.import_max_file_mb, cfg.import_date_keys, cfg.import_sample_size) == (
+        5,
+        ("published",),
+        7,
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[import]\ndate_keys = "date"\n',
+        "[import]\ndate_keys = []\n",
+        "[import]\ndate_keys = [1]\n",
+    ],
+)
+def test_import_date_keys_must_be_a_list_of_names(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ConfigError, match=r"\[import\] date_keys"):
+        load_config(write(tmp_path, text))

@@ -28,6 +28,9 @@ class Config:
     backup_time: str = "03:00"  # [backup] time, in `timezone`
     backup_keep_nights: int = 30  # [backup] keep_nights
     drill_weekday: str = "sunday"  # [backup] drill_weekday
+    import_max_file_mb: int = 200  # [import] max_file_mb
+    import_date_keys: tuple[str, ...] = ("date", "created")  # [import] date_keys
+    import_sample_size: int = 100  # [import] sample_size
 
 
 # (section, key) -> Config field
@@ -39,12 +42,31 @@ _FIELDS: dict[tuple[str, str], str] = {
     ("backup", "time"): "backup_time",
     ("backup", "keep_nights"): "backup_keep_nights",
     ("backup", "drill_weekday"): "drill_weekday",
+    ("import", "max_file_mb"): "import_max_file_mb",
+    ("import", "date_keys"): "import_date_keys",
+    ("import", "sample_size"): "import_sample_size",
 }
-_INT_FIELDS = {"max_upload_mb", "session_days", "cycle_seconds", "backup_keep_nights"}
+_INT_FIELDS = {
+    "max_upload_mb",
+    "session_days",
+    "cycle_seconds",
+    "backup_keep_nights",
+    "import_max_file_mb",
+    "import_sample_size",
+}
 
 
 def _check(section: str, key: str, field: str, value: object) -> None:
     where = f"[{section}] {key}"
+    if field == "import_date_keys":
+        ok = (
+            isinstance(value, list)
+            and bool(value)
+            and all(isinstance(k, str) and k.strip() for k in value)
+        )
+        if not ok:
+            raise ConfigError(f'{where} must be a non-empty list of names, like ["date"]')
+        return
     if field in _INT_FIELDS:
         if isinstance(value, bool) or not isinstance(value, int):
             raise ConfigError(f"{where} must be a whole number")
@@ -97,5 +119,5 @@ def load_config(path: Path = Path("/etc/clear/clear.toml")) -> Config:
             if field is None:
                 raise ConfigError(f"unknown setting {key!r} in [{section}]")
             _check(section, key, field, value)
-            values[field] = value
+            values[field] = tuple(value) if isinstance(value, list) else value
     return Config(**values)  # type: ignore[arg-type]

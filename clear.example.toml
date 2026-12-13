@@ -25,3 +25,11 @@
 # keep_nights = 30
 # Day of the weekly restore drill, lower-case English weekday.
 # drill_weekday = "sunday"
+
+[import]
+# Largest single file `import` brings in, in megabytes. Bigger files are listed as skipped.
+# max_file_mb = 200
+# Front matter keys that give a note its date, first match wins, case ignored.
+# date_keys = ["date", "created"]
+# How many imported files are read back and compared at the end of an import.
+# sample_size = 100
