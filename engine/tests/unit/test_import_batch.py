@@ -17,8 +17,10 @@ from clear.artifacts import ArtifactStore, ArtifactWriter
 from clear.audit import AuditLog
 from clear.config import Config
 from clear.db import open_db
+from clear.imports import batch
 from clear.imports.batch import (
     GIB,
+    BatchNotRunning,
     ImportOptions,
     NotEnoughSpace,
     beat_batch,
@@ -496,6 +498,53 @@ def test_the_source_is_only_read(data: Env) -> None:
 def test_beat_batch_moves_the_beat(imported: Imported) -> None:
     env, b = imported.env, imported.bid
     env.conn.execute("UPDATE import_batch SET beat_at = '2000-01-01T00:00:00Z' WHERE id = ?", (b,))
-    beat_batch(env.conn, b)
+    assert beat_batch(env.conn, b, status="verifying") is True
     beat = env.conn.execute("SELECT beat_at FROM import_batch WHERE id = ?", (b,)).fetchone()[0]
     assert beat > "2026-"
+
+
+def test_a_copy_declared_interrupted_writes_nothing_more(
+    data: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy that resumes after another run reverted its batch commits nothing more into it."""
+    other = open_db(db_path(data.cfg, Store.HOLDINGS))
+    real = ArtifactStore.writer
+    calls = 0
+    at_flip: dict[str, object] = {}
+
+    def batch_rows(bid: str) -> tuple[int, int]:
+        items = other.execute("SELECT count(*) FROM item WHERE import_batch_id = ?", (bid,))
+        rows = other.execute("SELECT count(*) FROM import_entry WHERE batch_id = ?", (bid,))
+        return int(items.fetchone()[0]), int(rows.fetchone()[0])
+
+    def writer(self: ArtifactStore, *, max_bytes: int) -> ArtifactWriter:
+        nonlocal calls
+        calls += 1
+        if calls == 2:  # between two files, another process declares the batch interrupted
+            other.execute("UPDATE import_batch SET status = 'reverting' WHERE id = ?", (bid,))
+            at_flip["rows"] = batch_rows(bid)
+            at_flip["beat"] = other.execute(
+                "SELECT beat_at FROM import_batch WHERE id = ?", (bid,)
+            ).fetchone()[0]
+        return real(self, max_bytes=max_bytes)
+
+    monkeypatch.setattr(ArtifactStore, "writer", writer)
+    monkeypatch.setattr(batch, "BEAT_SECONDS", 0)  # beat at every chance
+    o = opts(data.src)
+    found = select(walk_source(data.src, data.cfg), o.only)
+    bid = start_batch(data.conn, data.audit, o, found, engine="test")
+    with pytest.raises(BatchNotRunning):
+        copy_batch(data.cfg, data.conn, data.arts, data.audit, bid, o, found)
+    assert at_flip["rows"][0] > 0  # type: ignore[index]
+    assert batch_rows(bid) == at_flip["rows"]
+    row = other.execute("SELECT status, beat_at FROM import_batch WHERE id = ?", (bid,)).fetchone()
+    assert (row[0], row[1]) == ("reverting", at_flip["beat"])
+    assert beat_batch(data.conn, bid) is False
+    beat = other.execute("SELECT beat_at FROM import_batch WHERE id = ?", (bid,)).fetchone()[0]
+    assert beat == at_flip["beat"]
+
+
+def test_beat_batch_beats_only_a_batch_with_the_given_status(imported: Imported) -> None:
+    env, b = imported.env, imported.bid  # 'verifying' after the copy
+    assert beat_batch(env.conn, b) is False
+    assert beat_batch(env.conn, b, status="verifying") is True

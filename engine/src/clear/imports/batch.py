@@ -116,14 +116,28 @@ def require_space(free_bytes: int, needed_bytes: int) -> None:
     )
 
 
-def beat_batch(conn: sqlite3.Connection, batch_id: str) -> None:
-    """Mark the batch alive now. Inside the caller's transaction if one is open."""
-    sql = "UPDATE import_batch SET beat_at = ? WHERE id = ?"
+def beat_batch(conn: sqlite3.Connection, batch_id: str, *, status: str = "running") -> bool:
+    """Mark the batch alive now, only while it has `status`; False if it does not.
+
+    Inside the caller's transaction if one is open. A batch another process has declared
+    interrupted (reverting, reverted) is never beaten by a copy that resumes late.
+    """
+    sql = "UPDATE import_batch SET beat_at = ? WHERE id = ? AND status = ?"
     if conn.in_transaction:
-        conn.execute(sql, (_now(), batch_id))
-        return
+        return conn.execute(sql, (_now(), batch_id, status)).rowcount == 1
     with write_tx(conn):
-        conn.execute(sql, (_now(), batch_id))
+        return conn.execute(sql, (_now(), batch_id, status)).rowcount == 1
+
+
+def _require_running(conn: sqlite3.Connection, batch_id: str) -> None:
+    """Under the write lock: stop unless the batch is still 'running'.
+
+    A revert takes the same lock, so a copy that resumes after its batch was declared
+    interrupted commits nothing more into it.
+    """
+    row = conn.execute("SELECT status FROM import_batch WHERE id = ?", (batch_id,)).fetchone()
+    if row is None or row[0] != "running":
+        raise BatchNotRunning(f"import {batch_id} is no longer running")
 
 
 def _entry(
@@ -203,6 +217,7 @@ def start_batch(
     for start in range(0, len(skipped), ENTRY_CHUNK):
         chunk = skipped[start : start + ENTRY_CHUNK]
         with write_tx(conn):
+            _require_running(conn, batch_id)
             for f in chunk:
                 _entry(conn, batch_id, f, outcome="skipped", reason=f.reason, attention=f.attention)
             flagged = sum(1 for f in chunk if f.attention)
@@ -295,7 +310,8 @@ class _Copy:
     def _beat_if_due(self) -> None:
         """Beat when BEAT_SECONDS have passed: in the open transaction, or in its own."""
         if time.monotonic() - self.last_beat >= BEAT_SECONDS:
-            beat_batch(self.conn, self.batch_id)
+            if not beat_batch(self.conn, self.batch_id):
+                raise BatchNotRunning(f"import {self.batch_id} is no longer running")
             self.last_beat = time.monotonic()
 
     # ----- one file -----
@@ -344,6 +360,7 @@ class _Copy:
                 digest=stored.digest,
             )
         with write_tx(self.conn):
+            _require_running(self.conn, self.batch_id)
             held_now = self._held(stored.digest)
             if held_now is not None:
                 self._skip_same(f, stored, held_now, notes)
@@ -466,6 +483,7 @@ class _Copy:
     def _fail(self, f: Found, reason: str, notes: list[str]) -> None:
         attention = _join(notes)
         with write_tx(self.conn):
+            _require_running(self.conn, self.batch_id)
             _entry(
                 self.conn, self.batch_id, f, outcome="failed", reason=reason, attention=attention
             )
