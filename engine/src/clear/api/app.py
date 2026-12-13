@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
@@ -18,7 +19,7 @@ from clear.api.routes import router
 from clear.artifacts import ArtifactStore
 from clear.config import Config
 from clear.db import check_filesystem, open_db
-from clear.items import ItemStore
+from clear.items import SWEEP_AGE, ItemStore
 from clear.migrate import migrate
 from clear.runs import beat
 from clear.stores import Store, artifact_root, db_path
@@ -31,7 +32,8 @@ SIGN_IN_BODY_CAP = 4 * 1024
 
 
 def start_stores(cfg: Config) -> None:
-    """Refuse unsafe folders, migrate every store, and settle any interrupted retract."""
+    """Refuse unsafe folders, migrate every store, settle any interrupted retract and sweep
+    stray files (pre-flight F7)."""
     for store in STORES:
         check_filesystem(db_path(cfg, store).parent)
     for store in STORES:
@@ -39,7 +41,8 @@ def start_stores(cfg: Config) -> None:
         try:
             migrate(conn, store)
             if store in (Store.HOLDINGS, Store.LOCKED):
-                ItemStore(conn, ArtifactStore(artifact_root(cfg, store)))  # runs recover()
+                items = ItemStore(conn, ArtifactStore(artifact_root(cfg, store)))  # recover()
+                items.sweep(older_than=SWEEP_AGE, now=datetime.now(UTC))
         finally:
             conn.close()
 

@@ -26,8 +26,6 @@ from clear.stores import Store, artifact_root, db_path
 from tests.unit.backup_helpers import build
 from tests.unit.import_helpers import ALL, PNG, fake_mounts, make, make_corpus
 
-NEEDS_REVERT = pytest.mark.xfail(strict=True, reason="revert_batch arrives in Task 5")
-
 
 @pytest.fixture
 def cfg(tmp_path: Path) -> Config:
@@ -259,7 +257,7 @@ def test_run_is_recorded_without_paths(cfg: Config, src: Path, mounts: Path, rep
         assert rel not in row["detail"]
 
 
-# ----- the revert path (revert_batch arrives in Task 5) -----
+# ----- the revert path -----
 
 
 def _damage_one(cfg: Config, conn: sqlite3.Connection, arts: ArtifactStore, bid: str) -> None:
@@ -292,7 +290,6 @@ def _no_trace_of(cfg: Config, bid: str, artifacts_before: set[str]) -> None:
     assert list_visible(cfg) == []
 
 
-@NEEDS_REVERT
 def test_fr_14_4_damaged_artifact_reverts_the_batch(
     cfg: Config, src: Path, mounts: Path, reports: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -305,7 +302,6 @@ def test_fr_14_4_damaged_artifact_reverts_the_batch(
     assert "Reverted: " in only_file(reports).read_text(encoding="utf-8")
 
 
-@NEEDS_REVERT
 def test_fr_14_5_mismatch_on_unchanged_source_reverts(
     cfg: Config, src: Path, mounts: Path, reports: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -319,7 +315,6 @@ def test_fr_14_5_mismatch_on_unchanged_source_reverts(
     assert s.status == "reverted" and s.sample_mismatches == 1 and "sample" in s.outcome
 
 
-@NEEDS_REVERT
 def test_review_focus_4_disk_full_mid_copy_reverts(
     cfg: Config, src: Path, mounts: Path, reports: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -343,7 +338,6 @@ def test_review_focus_4_disk_full_mid_copy_reverts(
     _no_trace_of(cfg, batch_id_of_only_batch(cfg), set())
 
 
-@NEEDS_REVERT
 def test_a_reverted_run_is_recorded_without_paths(
     cfg: Config, src: Path, mounts: Path, reports: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -363,7 +357,7 @@ def test_a_reverted_run_is_recorded_without_paths(
 def test_a_failed_verify_never_makes_anything_visible(
     cfg: Config, src: Path, mounts: Path, reports: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Until Task 5 the revert itself fails; even then nothing of the batch is visible."""
+    """Whether or not the revert itself finishes, nothing of the batch is ever visible."""
     after_copy(monkeypatch, _damage_one)
     try:
         s = run_import(cfg, opts(src), reports_dir=reports, mounts_file=mounts)
@@ -405,8 +399,8 @@ def test_fr_14_5_one_sampled_file_gone_still_completes_and_says_so(
 def test_fr_14_5_a_folder_gone_before_the_sample_is_never_completed(
     cfg: Config, src: Path, mounts: Path, reports: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Until Task 5 the revert itself fails; either way nothing is visible and the outcome
-    names the sample check."""
+    """Whether or not the revert itself finishes, nothing is visible and the outcome names
+    the sample check."""
     _after_reconcile(monkeypatch, lambda: shutil.rmtree(src))
     try:
         s = run_import(cfg, opts(src), reports_dir=reports, mounts_file=mounts)
@@ -419,7 +413,6 @@ def test_fr_14_5_a_folder_gone_before_the_sample_is_never_completed(
     assert b["sample_size"] == 0
 
 
-@NEEDS_REVERT
 def test_fr_14_5_a_folder_gone_before_the_sample_reverts(
     cfg: Config, src: Path, mounts: Path, reports: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -5,7 +5,7 @@ import os
 import sqlite3
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from clear.artifacts import ArtifactMissing, ArtifactStore
@@ -46,6 +46,9 @@ _SELECT = (
 
 
 _COUNT = "SELECT count(*) FROM item i"
+
+# Stray files older than this are swept: a capture or import still writing is never so old.
+SWEEP_AGE = timedelta(hours=1)
 
 
 def visible_count(conn: sqlite3.Connection) -> int:
@@ -134,6 +137,62 @@ class ItemStore:
                 else:
                     aside.unlink(missing_ok=True)
         return restored
+
+    def sweep(self, *, older_than: timedelta, now: datetime) -> int:
+        """Delete stray files: artifacts no original references and leftover temporary files
+        in tmp/, each last modified more than `older_than` before `now`. Return how many.
+
+        A crash between writing a file and inserting its row leaves such an artifact; a
+        crashed writer leaves a temporary file. Each is checked again under the write lock,
+        so an insert either has committed (the file is referenced) or will find the file gone
+        and refuse. A writer that reuses a file refreshes its modified time first (and writes
+        the file anew if it is gone), so a file a capture or an import is about to reference
+        is never taken. Set-aside `.retracting` files are left to recover().
+        """
+        cutoff = (now - older_than).timestamp()
+
+        def old(p: Path) -> bool:
+            try:
+                return p.stat().st_mtime < cutoff
+            except FileNotFoundError:
+                return False
+
+        def referenced(digest: str) -> bool:
+            row = self.conn.execute(
+                "SELECT 1 FROM original WHERE artifact_digest = ? LIMIT 1", (digest,)
+            ).fetchone()
+            return row is not None
+
+        # Candidates first, without the lock: the store can hold many old, referenced files.
+        stray = [
+            d for d in self.artifacts.digests() if old(self.artifacts.path(d)) and not referenced(d)
+        ]
+        leftovers = [
+            p
+            for p in sorted((self.artifacts.root / "tmp").iterdir())
+            if p.is_file() and not p.name.endswith(".retracting") and old(p)
+        ]
+        removed = 0
+        with write_tx(self.conn):
+            for d in stray:
+                if referenced(d):
+                    continue
+                # Moved aside first and its time read there: a writer that touched the file
+                # before the move gets it back; one that comes after finds no file and writes
+                # it anew. A crash in between leaves a `.retracting` file for recover().
+                aside = self.artifacts.set_aside(d)
+                if aside is None:
+                    continue
+                if old(aside):
+                    aside.unlink()
+                    removed += 1
+                else:
+                    self.artifacts.restore(d, aside)
+            for p in leftovers:
+                if old(p):
+                    p.unlink(missing_ok=True)
+                    removed += 1
+        return removed
 
     def insert(self, item: Item) -> None:
         """Write the item, its original and a change row in one transaction.

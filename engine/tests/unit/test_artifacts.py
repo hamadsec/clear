@@ -224,3 +224,21 @@ def test_a_reused_file_gets_a_fresh_modified_time(store: ArtifactStore) -> None:
     os.utime(store.path(digest), ns=(old, old))
     store.put(io.BytesIO(b"made-up reused bytes"), max_bytes=10**6)
     assert store.path(digest).stat().st_mtime_ns > old
+
+
+def test_a_file_swept_while_it_is_written_again_is_written_anew(
+    store: ArtifactStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The writer's touch is its existence test: a file gone by then is put back, not lost."""
+    digest, _ = store.put(io.BytesIO(b"made-up swept bytes"), max_bytes=10**6)
+    real_utime = os.utime
+
+    def swept_first(path: object, *args: object, **kwargs: object) -> None:
+        store.path(digest).unlink(missing_ok=True)  # a sweep, just before the touch
+        real_utime(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "utime", swept_first)
+    assert store.put(io.BytesIO(b"made-up swept bytes"), max_bytes=10**6)[0] == digest
+    monkeypatch.undo()
+    store.verify(digest)
+    assert list((store.root / "tmp").iterdir()) == []

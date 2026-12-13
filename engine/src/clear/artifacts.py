@@ -198,11 +198,16 @@ class ArtifactWriter:
         self._file.close()
         digest = self._hash.hexdigest()
         final = self._store.path(digest)
-        if final.exists():
-            self._tmp.unlink()
+        try:
             # A fresh modified time: a sweep of old unreferenced files must not take a file
-            # this write has just reused before its row commits.
+            # this write reuses before its row commits. Touching it is also the existence
+            # test, so a file swept just before is written anew instead of lost.
             os.utime(final)
+            reused = True
+        except FileNotFoundError:
+            reused = False
+        if reused:
+            self._tmp.unlink()
             # An earlier write may have crashed before its directory fsync.
             _fsync_file(final)
             _fsync_dir(final.parent)

@@ -14,7 +14,7 @@ import secrets
 import sqlite3
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, NoReturn
 
@@ -25,7 +25,6 @@ from clear.config import Config
 from clear.db import check_filesystem, mount_options, open_db, write_tx
 from clear.imports.batch import (
     ACTOR,
-    STALE_SECONDS,
     BatchNotRunning,
     ImportOptions,
     NotEnoughSpace,
@@ -33,6 +32,7 @@ from clear.imports.batch import (
     start_batch,
 )
 from clear.imports.report import render_report
+from clear.imports.revert import batch_state, recover_interrupted, revert_batch
 from clear.imports.source import select, walk_source
 from clear.imports.verify import Verification, verify_batch
 from clear.layers import Actor
@@ -67,30 +67,6 @@ class BatchSummary:
     sample_size: int
     sample_mismatches: int
     report_where: str = ""  # where the report went, in plain words
-
-
-# ----- stand-ins until Task 5 (pre-flight F1) -----
-
-
-def recover_interrupted(
-    conn: sqlite3.Connection, artifacts: ArtifactStore, audit: AuditLog, *, now: datetime
-) -> list[str]:
-    """Stand-in: Task 5 reverts interrupted batches here. Until then there is nothing to do."""
-    return []
-
-
-def revert_batch(
-    conn: sqlite3.Connection,
-    artifacts: ArtifactStore,
-    audit: AuditLog,
-    *,
-    batch_id: str,
-    actor: Actor,
-    now: datetime,
-    force_live: bool = False,
-) -> object:
-    """Stand-in: Task 5 removes the batch as a unit."""
-    raise NotImplementedError("reverting an import arrives in Task 5")
 
 
 # ----- helpers -----
@@ -130,11 +106,11 @@ def _require_read_only(source: Path, mounts_file: Path) -> None:
 
 def _refuse_if_another_is_live(conn: sqlite3.Connection) -> None:
     """Another batch that is running, verifying or reverting and beat recently (F5)."""
-    fresh = datetime.now(UTC) - timedelta(seconds=STALE_SECONDS)
+    now = datetime.now(UTC)
     for row in conn.execute(
-        "SELECT beat_at FROM import_batch WHERE status IN ('running', 'verifying', 'reverting')"
+        "SELECT * FROM import_batch WHERE status IN ('running', 'verifying', 'reverting')"
     ):
-        if _parse(row[0]) > fresh:
+        if batch_state(row, now) != "interrupted":
             raise ImportRefused(
                 "Another import is running; wait for it to finish, then run this again. "
                 "Nothing was imported."
