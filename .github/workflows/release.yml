@@ -1,0 +1,107 @@
+# Publishing. A pushed tag vX.Y.Z is the only way an image reaches ghcr.io: the publish job
+# needs the version check and the same checks CI runs, and nothing else holds packages: write.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The tag is v plus the version in engine/pyproject.toml
+        id: v
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("engine/pyproject.toml", "rb"))["project"]["version"])')
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match engine/pyproject.toml version ${version}" >&2
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+  # The same three jobs as ci.yml (checks, web, stack): one definition, not a copy.
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  publish:
+    needs: [version, ci]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push clear-engine
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: engine/Dockerfile
+          target: runtime
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/hamadsec/clear-engine:${{ env.VERSION }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/hamadsec/clear
+            org.opencontainers.image.licenses=AGPL-3.0-only
+            org.opencontainers.image.version=${{ env.VERSION }}
+
+      - name: Build and push clear-web
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: web
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            CLEAR_VERSION=${{ env.VERSION }}
+          tags: ghcr.io/hamadsec/clear-web:${{ env.VERSION }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/hamadsec/clear
+            org.opencontainers.image.licenses=AGPL-3.0-only
+            org.opencontainers.image.version=${{ env.VERSION }}
+
+  # The install package, attached to the release: docs/install.md downloads these three files.
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >
+          gh release create "${GITHUB_REF_NAME}" compose.yaml .env.example clear.example.toml
+          --repo "${GITHUB_REPOSITORY}" --title "${GITHUB_REF_NAME}" --verify-tag
+          --notes "Images: ghcr.io/hamadsec/clear-engine:${GITHUB_REF_NAME#v} and ghcr.io/hamadsec/clear-web:${GITHUB_REF_NAME#v}. Install: docs/install.md"
