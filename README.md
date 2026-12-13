@@ -19,6 +19,10 @@ Clear is a single-user, self-hosted, open-source "second brain". You capture not
 
 > **Early development.** Phase 1 of the roadmap is being built, so nothing can be installed or used yet. The first usable version, **v0.1.0**, lets you capture text, photos and voice notes from your phone, with everything kept, audited and backed up. No dates are promised.
 
+## Install
+
+See [docs/install.md](docs/install.md) for the steps. You need Docker, Tailscale and a computer that stays on.
+
 ## How it works
 
 <img src="docs/how-it-works.svg" alt="A phone reaches Clear over a private network; Clear's web and api services on your own computer write to separate everyday and locked stores, which are backed up nightly, encrypted" width="100%">
