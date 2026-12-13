@@ -347,3 +347,38 @@ def test_sets_are_ordered_by_time_then_number(target: Path) -> None:
         "20270110T010000Z-2",
         "20270110T010000Z-10",
     ]
+
+
+def test_pending_import_items_are_not_counted(
+    installation: Installation, target: Path, tmp_path: Path
+) -> None:
+    """Items of an import that is not complete are not counted, in the backup or its check."""
+    from clear.audit import AuditLog
+    from clear.db import open_db
+    from clear.imports.batch import ImportOptions, copy_batch, start_batch
+    from clear.imports.source import select, walk_source
+    from tests.unit.import_helpers import ALL, make_corpus
+
+    i = installation
+    src = make_corpus(tmp_path / "source")
+    o = ImportOptions(name="made-up pending batch", layer="own", source=src, only=ALL)
+    conn = open_db(db_path(i.cfg, Store.HOLDINGS))
+    audit_conn = open_db(db_path(i.cfg, Store.AUDIT))
+    try:
+        arts = ArtifactStore(artifact_root(i.cfg, Store.HOLDINGS))
+        audit = AuditLog(audit_conn, "import")
+        found = select(walk_source(src, i.cfg), o.only)
+        bid = start_batch(conn, audit, o, found, engine="test")
+        copy_batch(i.cfg, conn, arts, audit, bid, o, found)
+        pending = conn.execute("SELECT count(*) FROM item WHERE import_batch_id = ?", (bid,))
+        assert pending.fetchone()[0] > 0
+    finally:
+        conn.close()
+        audit_conn.close()
+    backup_once(i.cfg, target, i.ident, i.scratch)
+    argv = ["age", "-d", "-i", str(i.ident), str(newest(target) / "manifest.json.age")]
+    raw = subprocess.run(argv, check=True, capture_output=True).stdout  # noqa: S603
+    assert json.loads(raw)["items"] == {"holdings": 5, "locked": 1}
+    restore(target, None, i.ident, replace(i.cfg, data_root=tmp_path / "new"))
+    report = restore_drill(i.cfg, target, i.ident, i.scratch)
+    assert report.items == 6 and report.problems == []

@@ -87,6 +87,11 @@ def _classify(name: str) -> tuple[Kind, str]:
     return _TYPES.get(os.path.splitext(name)[1].lower(), ("file", "application/octet-stream"))
 
 
+def group_of(rel_path: str) -> Group:
+    """The group a file's name puts it in, by the fixed table above."""
+    return GROUPS[_classify(posixpath.basename(rel_path))[0]]
+
+
 def _attention(parts: list[str], kind: Kind | None, size: int) -> str | None:
     notes: list[str] = []
     if parts[-1].lower() in _SYSTEM_FILES:

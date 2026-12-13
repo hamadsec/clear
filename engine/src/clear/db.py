@@ -119,3 +119,19 @@ def check_filesystem(path: Path, *, mounts_file: Path = Path("/proc/mounts")) ->
             f"{path} is on a {fstype} filesystem (mounted at {point}). "
             "Clear's databases must be in a Docker named volume."
         )
+
+
+def mount_options(path: Path, *, mounts_file: Path = Path("/proc/mounts")) -> list[str] | None:
+    """The options of the mount whose mount point is exactly `path`, or None if none is.
+
+    When several mounts share the point, the last one listed is the one on top.
+    """
+    target = path.as_posix().rstrip("/") or "/"
+    options: list[str] | None = None
+    for line in mounts_file.read_text().splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        if (_unescape(fields[1]).rstrip("/") or "/") == target:
+            options = fields[3].split(",")
+    return options

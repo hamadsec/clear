@@ -31,6 +31,7 @@ from clear.backup.run import (
     sha256_file,
 )
 from clear.config import Config
+from clear.items import visible_count
 from clear.stores import Store, artifact_root, db_path
 
 # How to get back to an empty install. Restore runs in a container and cannot name the folder,
@@ -188,7 +189,7 @@ def read_set(target: Path, set_dir: Path, identity_file: Path, dest: Config) -> 
     for store in ARTIFACT_DIRS:
         conn = sqlite3.connect(f"file:{db_path(dest, store).as_posix()}?mode=ro", uri=True)
         try:
-            n = int(conn.execute("SELECT count(*) FROM item").fetchone()[0])
+            n = visible_count(conn)
         finally:
             conn.close()
         out.items += n

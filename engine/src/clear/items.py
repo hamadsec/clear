@@ -45,6 +45,21 @@ _SELECT = (
 )
 
 
+_COUNT = "SELECT count(*) FROM item i"
+
+
+def visible_count(conn: sqlite3.Connection) -> int:
+    """How many items readers can see: pending import items are not counted.
+
+    A database from before imports existed (no import_batch table) counts every item.
+    """
+    has_batches = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'import_batch'"
+    ).fetchone()
+    where = f" WHERE {_VISIBLE}" if has_batches else ""
+    return int(conn.execute(_COUNT + where).fetchone()[0])
+
+
 def storable_name(rel: str) -> str:
     """A file name as text SQLite can bind: bytes that are not valid UTF-8 show as \\xNN."""
     return os.fsencode(rel).decode("utf-8", "backslashreplace")
