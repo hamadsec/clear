@@ -17,7 +17,7 @@ Clear is a single-user, self-hosted, open-source "second brain". You capture not
 
 ## Status
 
-> **Early development.** Phase 1 of the roadmap is being built, so nothing can be installed or used yet. The first usable version, **v0.1.0**, lets you capture text, photos and voice notes from your phone, with everything kept, audited and backed up. No dates are promised.
+> **Early development.** **v0.1.0** can be installed: see [docs/install.md](docs/install.md). Phase 1 lets you capture text, photos and voice notes from your phone, and Clear stores them, keeps a record of every change and backs them up, encrypted. Nothing reads them yet: search, filing and answers come in later phases. No dates are promised.
 
 ## Install
 

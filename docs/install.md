@@ -2,7 +2,7 @@
 
 Clear runs on a computer you own, in Docker, and you open it from your phone over a private network. This page takes you from nothing to a running Clear.
 
-Tested on Windows with Docker Desktop. Linux with Docker Engine should work the same way but has not been tried.
+Verified on a first install on Windows with Docker Desktop, 2026-12-13. Linux with Docker Engine should work the same way but has not been tried.
 
 ## What you need
 
@@ -41,7 +41,7 @@ Commands are for a terminal (PowerShell, Terminal or a Linux shell). Use any fol
 
    Open `.env` and set `CLEAR_BACKUP_DIR` to that folder's full path. On Windows, `C:\Backups\clear` and `C:/Backups/clear` both work. Two other keys are there: `CLEAR_PORT` (default `8780`) and `CLEAR_VERSION`, the version to run. Settings such as the time zone and backup time are in `clear.toml`; every line shows its default and is commented out.
 
-4. **Make the backup key.** Backups are encrypted, and without this key none can be read.
+4. **Make the backup key.** Backups are encrypted, and without this key none can be read. The key command also prints a `Public key: age1...` line on screen; that is expected, and it is not written into the file.
 
    macOS and Linux:
 
@@ -75,7 +75,7 @@ Commands are for a terminal (PowerShell, Terminal or a Linux shell). Use any fol
 
    The first start downloads the images. When `docker compose ps` shows the services running, continue.
 
-6. **Set your passphrase.** You will be asked twice and nothing is shown as you type:
+6. **Set your passphrase.** Run this in your own terminal window (PowerShell or Terminal), since it needs your keyboard. You will be asked twice and nothing is shown as you type:
 
    ```
    docker compose exec api python -m clear set-passphrase
