@@ -35,7 +35,7 @@ You open Clear from your phone over a private network ([Tailscale](https://tails
 |---|---|
 | 🏠 **Runs on your computer** | Reachable only over your private network. No telemetry, no account, no cloud service required. |
 | 🔒 **Locked means locked** | Locked items are stored apart and are never shown to the parts of Clear that read your material. |
-| 📜 **Everything is recorded** | Every change and every read goes into an append-only log. |
+| 📜 **Everything is recorded** | Every capture, retraction and read through the app goes into an append-only log. |
 | 💾 **Backups you can open** | Encrypted with the standard [`age`](https://github.com/FiloSottile/age) tool, so you can read them without Clear. |
 | 📄 **Open source** | AGPL-3.0. Read the code. |
 
