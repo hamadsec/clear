@@ -28,7 +28,7 @@ def test_health_and_meta_need_no_session(anon: TestClient) -> None:
 def test_not_set_up_is_said_plainly(fresh_anon: TestClient) -> None:
     r = fresh_anon.post("/v1/session", json={"passphrase": "anything at all"})
     assert (r.status_code, r.json()["error"]["code"]) == (503, "not_set_up")
-    assert "python -m clear set-passphrase" in r.json()["error"]["message"]
+    assert "docker compose exec api python -m clear set-passphrase" in r.json()["error"]["message"]
 
 
 def test_cookie_flags(anon: TestClient, passphrase: str) -> None:

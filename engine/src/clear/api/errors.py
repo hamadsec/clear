@@ -12,7 +12,7 @@ _VERSIONED = re.compile(r"^/v(\d+)(/|$)")
 
 NOT_SET_UP_MESSAGE = (
     "Clear has no passphrase yet. On the computer running Clear, run: "
-    "docker compose run --rm api python -m clear set-passphrase"
+    "docker compose exec api python -m clear set-passphrase"
 )
 
 
