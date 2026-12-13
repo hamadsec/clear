@@ -2,20 +2,22 @@
 // No item list, no settings, no navigation.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { sendCapture, signedIn } from "./api/client";
-import Capture, { type NewCapture } from "./Capture";
+import Capture from "./Capture";
+import {
+  enqueue,
+  noStatus,
+  statusAfterDrain,
+  statusAfterEnqueue,
+  type NewCapture,
+} from "./capture-state";
 import { backoffSeconds, drain, indexedDbStore, type Pending } from "./queue";
 import SignIn from "./SignIn";
-
-export const SAVED = "Saved";
-export const WAITING = "Not saved yet. Clear will keep trying.";
-const SAVING = "Saving…";
-const SIGN_IN_TO_SAVE = "Not saved yet. Sign in and Clear will send it.";
 
 const store = indexedDbStore();
 
 export default function App() {
   const [session, setSession] = useState<"checking" | "in" | "out">("checking");
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState(noStatus);
   const [refused, setRefused] = useState("");
   const running = useRef(false);
   const again = useRef(false);
@@ -42,23 +44,23 @@ export default function App() {
         const result = await drain(store, send, setRefused);
         if (result === "waiting") {
           attempt.current += 1;
-          setStatus(WAITING);
+          setStatus((st) => statusAfterDrain(st, result, savedAny));
           timer.current = window.setTimeout(run, backoffSeconds(attempt.current) * 1000);
           return;
         }
         if (result === "sign-in") {
-          setStatus(SIGN_IN_TO_SAVE);
+          setStatus((st) => statusAfterDrain(st, result, savedAny));
           setSession("out");
           return;
         }
         // A capture added while this run was sending: send it too before saying anything.
         if (again.current || (await store.all()).length > 0) continue;
         attempt.current = 0;
-        setStatus(savedAny ? SAVED : "");
+        setStatus((st) => statusAfterDrain(st, result, savedAny));
         return;
       }
     } catch {
-      setStatus(WAITING);
+      setStatus((st) => statusAfterDrain(st, "waiting", savedAny));
       attempt.current += 1;
       timer.current = window.setTimeout(run, backoffSeconds(attempt.current) * 1000);
     } finally {
@@ -84,22 +86,15 @@ export default function App() {
     };
   }, [now]);
 
-  const capture = async (c: NewCapture, locked: boolean): Promise<void> => {
-    const p: Pending = {
-      id: crypto.randomUUID(),
-      ...c,
-      locked,
-      capturedAt: new Date().toISOString(),
-    };
-    try {
-      await store.put(p); // in the queue before it is sent
-    } catch {
-      setStatus("This browser could not keep the capture, so it was not saved.");
-      return;
+  // True when the capture is in the queue; only then may the form let go of it.
+  const capture = async (c: NewCapture, locked: boolean): Promise<boolean> => {
+    const kept = (await enqueue(store, c, locked)) !== null;
+    setStatus(statusAfterEnqueue(kept));
+    if (kept) {
+      setRefused("");
+      now();
     }
-    setRefused("");
-    setStatus(SAVING);
-    now();
+    return kept;
   };
 
   return (
@@ -115,7 +110,7 @@ export default function App() {
       {session === "in" && <Capture onCapture={capture} />}
       {session !== "checking" && (
         <p className="status" role="status" aria-live="polite">
-          {status}
+          {status.text}
         </p>
       )}
       {refused && (

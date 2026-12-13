@@ -1,32 +1,36 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { afterKeep, emptyDraft, nextToSave, type NewCapture } from "./capture-state";
 import { canRecord, NOT_AVAILABLE, startRecording, type Recording } from "./recorder";
-
-export type NewCapture = { text: string } | { file: Blob; mediaType: string };
 
 export default function Capture({
   onCapture,
 }: {
-  onCapture: (c: NewCapture, locked: boolean) => Promise<void>;
+  onCapture: (c: NewCapture, locked: boolean) => Promise<boolean>;
 }) {
-  const [text, setText] = useState("");
-  const [locked, setLocked] = useState(false); // off by default, off again after every capture
+  // The lock is off by default and off again after every kept capture.
+  const [draft, setDraft] = useState(emptyDraft);
   const [recording, setRecording] = useState<Recording | null>(null);
   const [problem, setProblem] = useState("");
   const starting = useRef(false);
+  const saving = useRef(false); // the text stays in the box until kept: no double Save
 
+  // The form lets go of a capture only once the queue holds it.
   const keep = async (c: NewCapture) => {
-    const lock = locked;
-    setLocked(false);
     setProblem("");
-    await onCapture(c, lock);
+    const kept = await onCapture(c, draft.locked);
+    setDraft((d) => afterKeep(d, c, kept));
   };
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    if (text.trim() === "") return;
-    const t = text;
-    setText("");
-    await keep({ text: t });
+    const c = nextToSave(draft);
+    if (!c || saving.current) return;
+    saving.current = true;
+    try {
+      await keep(c);
+    } finally {
+      saving.current = false;
+    }
   };
 
   const photo = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -65,8 +69,11 @@ export default function Capture({
         id="note"
         dir="auto"
         rows={5}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
+        value={draft.text}
+        onChange={(e) => {
+          const text = e.target.value;
+          setDraft((d) => ({ ...d, text }));
+        }}
       />
       <div className="row">
         <label className="button">
@@ -87,14 +94,18 @@ export default function Capture({
         <input
           type="checkbox"
           role="switch"
-          checked={locked}
-          onChange={(e) => setLocked(e.target.checked)}
+          checked={draft.locked}
+          onChange={(e) => {
+            const locked = e.target.checked;
+            setDraft((d) => ({ ...d, locked }));
+          }}
         />
         Lock
       </label>
       <button type="submit" className="primary">
         Save
       </button>
+      {draft.held && <p role="alert">A photo or recording was not kept yet. Press Save to try again.</p>}
       {problem && <p role="alert">{problem}</p>}
     </form>
   );
