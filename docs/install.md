@@ -37,16 +37,33 @@ Commands are for a terminal (PowerShell, Terminal or a Linux shell). Use any fol
    touch <your-backup-folder>/.clear-backup-target
    ```
 
-   (PowerShell: `New-Item -ItemType Directory <your-backup-folder>` then `New-Item <your-backup-folder>\.clear-backup-target -ItemType File`.)
+   (Windows PowerShell has no `touch`: use `New-Item -ItemType Directory <your-backup-folder>` and then `New-Item <your-backup-folder>\.clear-backup-target -ItemType File`.)
 
-   Open `.env` and set `CLEAR_BACKUP_DIR` to that folder's full path. Two other keys are there: `CLEAR_PORT` (default `8780`) and `CLEAR_VERSION`, the version to run. Settings such as the time zone and backup time are in `clear.toml`; every line shows its default and is commented out.
+   Open `.env` and set `CLEAR_BACKUP_DIR` to that folder's full path. On Windows, `C:\Backups\clear` and `C:/Backups/clear` both work. Two other keys are there: `CLEAR_PORT` (default `8780`) and `CLEAR_VERSION`, the version to run. Settings such as the time zone and backup time are in `clear.toml`; every line shows its default and is commented out.
 
 4. **Make the backup key.** Backups are encrypted, and without this key none can be read.
+
+   macOS and Linux:
 
    ```
    mkdir secrets
    docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.1.0 > secrets/backup_identity.txt
    ```
+
+   Windows PowerShell (do not use `>` here: PowerShell 5.1 would save the key in a format the backup cannot read):
+
+   ```
+   mkdir secrets
+   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.1.0 | Set-Content -Encoding ascii secrets\backup_identity.txt
+   ```
+
+   Check the key. This must print a line starting `age1`; an error means the key is bad, so make it again:
+
+   ```
+   docker run --rm -v "${PWD}/secrets:/k:ro" --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.1.0 -y /k/backup_identity.txt
+   ```
+
+   (In a macOS or Linux shell use `"$PWD/secrets:/k:ro"`.)
 
    Save a copy of `secrets/backup_identity.txt` **somewhere off this computer**, such as a password manager. If this computer is lost and the key is only on it, your backups are unreadable.
 
