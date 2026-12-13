@@ -6,6 +6,11 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+# The web front (web/Caddyfile) refuses any request body over 64 MB (64,000,000 bytes). An upload
+# of 60 MiB plus the form's own bytes still fits under that; a larger setting would let Caddy
+# refuse with a bare 413 an upload the setting promised to accept.
+MAX_UPLOAD_MB_CEILING = 60
+
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
@@ -45,6 +50,11 @@ def _check(section: str, key: str, field: str, value: object) -> None:
             raise ConfigError(f"{where} must be a whole number")
         if value < 1:
             raise ConfigError(f"{where} must be at least 1")
+        if field == "max_upload_mb" and value > MAX_UPLOAD_MB_CEILING:
+            raise ConfigError(
+                f"{where} can be at most {MAX_UPLOAD_MB_CEILING}: the web front refuses any "
+                f"upload larger than that, so {value} could not be kept"
+            )
         return
     if not isinstance(value, str):
         raise ConfigError(f"{where} must be text")

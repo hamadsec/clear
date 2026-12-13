@@ -6,7 +6,8 @@
 # timezone = "UTC"
 
 [capture]
-# Largest single upload accepted, in megabytes.
+# Largest single upload accepted, in megabytes. At most 60: the web front refuses
+# anything larger, so Clear refuses to start with a higher value.
 # max_upload_mb = 50
 
 [session]

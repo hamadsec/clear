@@ -5,6 +5,7 @@
 }
 
 :8080 {
+	# Clear's max_upload_mb is capped at 60 to fit under this (engine/src/clear/config.py).
 	request_body {
 		max_size 64MB
 	}

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from clear.config import Config, ConfigError, load_config
+from clear.config import MAX_UPLOAD_MB_CEILING, Config, ConfigError, load_config
 from clear.stores import Store, artifact_root, db_path
 
 
@@ -62,6 +62,13 @@ def test_unknown_section_is_named(tmp_path: Path) -> None:
 def test_bad_values_name_the_key(tmp_path: Path, text: str, key: str) -> None:
     with pytest.raises(ConfigError, match=key):
         load_config(write(tmp_path, text))
+
+
+def test_max_upload_mb_must_fit_under_the_web_front_limit(tmp_path: Path) -> None:
+    ok = load_config(write(tmp_path, f"[capture]\nmax_upload_mb = {MAX_UPLOAD_MB_CEILING}\n"))
+    assert ok.max_upload_mb == MAX_UPLOAD_MB_CEILING == 60
+    with pytest.raises(ConfigError, match=r"\[capture\] max_upload_mb can be at most 60"):
+        load_config(write(tmp_path, "[capture]\nmax_upload_mb = 61\n"))
 
 
 def test_broken_toml_is_a_config_error(tmp_path: Path) -> None:
