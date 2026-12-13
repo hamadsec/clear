@@ -1,9 +1,12 @@
 """The shapes contract v1 sends and receives."""
 
+import sqlite3
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from clear.imports.revert import batch_state
 from clear.items import Item
 
 RunResult = Literal["ok", "failed", "skipped", "nothing", "unfinished"]
@@ -98,6 +101,56 @@ class Status(BaseModel):
     services: list[ServiceOut]
     last_backup: LastRun | None
     last_restore_drill: LastRun | None
+    interrupted_import: str | None
+
+
+class ImportOut(BaseModel):
+    id: str
+    name: str
+    layer: Literal["own", "external"]
+    state: Literal["running", "verifying", "complete", "reverting", "reverted", "interrupted"]
+    started_at: str
+    finished_at: str | None
+    outcome: str | None
+    found: int
+    imported: int
+    skipped: int
+    failed: int
+    attention: int
+    sample_size: int | None
+    sample_mismatches: int | None
+
+    @classmethod
+    def of(cls, row: sqlite3.Row, now: datetime) -> ImportOut:
+        return cls(
+            id=row["id"],
+            name=row["name"],
+            layer=row["layer"],
+            state=batch_state(row, now),
+            started_at=row["started_at"],
+            finished_at=row["finished_at"],
+            outcome=row["outcome"],
+            found=row["found"],
+            imported=row["imported"],
+            skipped=row["skipped"],
+            failed=row["failed"],
+            attention=row["attention"],
+            sample_size=row["sample_size"],
+            sample_mismatches=row["sample_mismatches"],
+        )
+
+
+class ImportWithReport(ImportOut):
+    report: str | None
+
+
+class ImportList(BaseModel):
+    imports: list[ImportOut]
+
+
+class Reverted(BaseModel):
+    items_removed: int
+    artifacts_removed: int
 
 
 class RunOut(BaseModel):

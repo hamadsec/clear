@@ -31,10 +31,14 @@ from clear.api.schemas import (
     Health,
     ItemOut,
     ItemPage,
+    ImportList,
+    ImportOut,
+    ImportWithReport,
     ItemWithText,
     LastRun,
     Meta,
     RunOut,
+    Reverted,
     RunResult,
     Runs,
     ServiceOut,
@@ -66,6 +70,13 @@ from clear.capture import (
 )
 from clear.config import Config
 from clear.db import open_db
+from clear.imports.revert import (
+    ImportRunning,
+    NoSuchImport,
+    RevertRefused,
+    batch_state,
+    revert_batch,
+)
 from clear.items import Item, ItemStore
 from clear.layers import Actor
 from clear.runs import last_run, runs_on_day, status
@@ -476,9 +487,19 @@ async def get_status(db: Db, actor: Owner) -> Status:
             ],
             last_backup=_last(last_run(ops, "backup", "backup")),
             last_restore_drill=_last(last_run(ops, "backup", "restore_drill")),
+            interrupted_import=_interrupted_import(db.conn(Store.HOLDINGS)),
         )
 
     return await db.run(work)
+
+
+def _interrupted_import(conn: sqlite3.Connection) -> str | None:
+    now = datetime.now(UTC)
+    rows = conn.execute(
+        "SELECT * FROM import_batch WHERE status IN ('running', 'verifying', 'reverting') "
+        "ORDER BY started_at DESC, id DESC"
+    ).fetchall()
+    return next((r["id"] for r in rows if batch_state(r, now) == "interrupted"), None)
 
 
 @router.get("/runs", response_model=Runs, responses=_errors(422))
@@ -504,3 +525,68 @@ async def get_runs(request: Request, day: date, db: Db, actor: Owner) -> Runs:
         )
 
     return await db.run(work)
+
+
+@router.get("/imports", response_model=ImportList, responses=_errors())
+async def get_imports(db: Db, actor: Owner) -> ImportList:
+    def work() -> ImportList:
+        rows = db.conn(Store.HOLDINGS).execute(
+            "SELECT * FROM import_batch ORDER BY started_at DESC, id DESC"
+        )
+        now = datetime.now(UTC)
+        out = ImportList(imports=[ImportOut.of(r, now) for r in rows.fetchall()])
+        db.audit().append(actor=actor.name, purpose="view", op="import.list")
+        return out
+
+    return await db.run(work)
+
+
+@router.get("/imports/{import_id}", response_model=ImportWithReport, responses=_errors(404))
+async def get_import(import_id: str, db: Db, actor: Owner) -> ImportWithReport:
+    def work() -> ImportWithReport | None:
+        row = (
+            db.conn(Store.HOLDINGS)
+            .execute("SELECT * FROM import_batch WHERE id = ?", (import_id,))
+            .fetchone()
+        )
+        if row is None:
+            return None
+        db.audit().append(actor=actor.name, purpose="view", op="import.read")
+        base = ImportOut.of(row, datetime.now(UTC))
+        return ImportWithReport(**base.model_dump(), report=row["report"])
+
+    found = await db.run(work)
+    if found is None:
+        raise not_found()
+    return found
+
+
+@router.delete("/imports/{import_id}", response_model=Reverted, responses=_errors(404, 409, 503))
+async def delete_import(import_id: str, db: Db, actor: Owner) -> Reverted:
+    # On the request's own worker thread and connections, so the event loop stays free; the
+    # revert commits in chunks under the write lock, so a capture waits for one chunk at most.
+    def work() -> Reverted:
+        summary = revert_batch(
+            db.conn(Store.HOLDINGS),
+            ArtifactStore(artifact_root(db.cfg, Store.HOLDINGS)),
+            db.audit(),
+            batch_id=import_id,
+            actor=actor,
+            now=datetime.now(UTC),
+        )
+        return Reverted(
+            items_removed=summary.items_removed, artifacts_removed=summary.artifacts_removed
+        )
+
+    try:
+        return await db.run(work)
+    except NoSuchImport:
+        raise not_found() from None
+    except ImportRunning:
+        raise ApiError(
+            409,
+            "import_running",
+            "This import is still running. Wait for it to finish, or stop it first.",
+        ) from None
+    except RevertRefused as e:
+        raise ApiError(409, "revert_refused", str(e)) from None
