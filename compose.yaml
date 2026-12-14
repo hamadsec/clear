@@ -15,7 +15,7 @@ x-hardened: &hardened
 
 x-engine: &engine
   <<: *hardened
-  image: ghcr.io/hamadsec/clear-engine:${CLEAR_VERSION:-0.1.0}
+  image: ghcr.io/hamadsec/clear-engine:${CLEAR_VERSION:-0.2.0}
   build:
     context: .
     dockerfile: engine/Dockerfile
@@ -38,11 +38,11 @@ x-after-api: &after-api
 services:
   web:
     <<: *hardened
-    image: ghcr.io/hamadsec/clear-web:${CLEAR_VERSION:-0.1.0}
+    image: ghcr.io/hamadsec/clear-web:${CLEAR_VERSION:-0.2.0}
     build:
       context: ./web
       args:
-        CLEAR_VERSION: ${CLEAR_VERSION:-0.1.0}
+        CLEAR_VERSION: ${CLEAR_VERSION:-0.2.0}
     tmpfs:
       - /tmp
       - /data

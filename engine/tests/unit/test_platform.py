@@ -18,7 +18,7 @@ def test_strict_tables_and_uuid7_exist() -> None:
 
 
 def test_version_command(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["version"]) == 0 and capsys.readouterr().out.strip() == "0.1.0"
+    assert main(["version"]) == 0 and capsys.readouterr().out.strip() == "0.2.0"
 
 
 def test_unknown_subcommand_exits_nonzero() -> None:

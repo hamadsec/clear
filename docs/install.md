@@ -47,20 +47,20 @@ Commands are for a terminal (PowerShell, Terminal or a Linux shell). Use any fol
 
    ```
    mkdir secrets
-   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.1.0 > secrets/backup_identity.txt
+   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.2.0 > secrets/backup_identity.txt
    ```
 
    Windows PowerShell (do not use `>` here: PowerShell 5.1 would save the key in a format the backup cannot read):
 
    ```
    mkdir secrets
-   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.1.0 | Set-Content -Encoding ascii secrets\backup_identity.txt
+   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.2.0 | Set-Content -Encoding ascii secrets\backup_identity.txt
    ```
 
    Check the key. This must print a line starting `age1`; an error means the key is bad, so make it again:
 
    ```
-   docker run --rm -v "${PWD}/secrets:/k:ro" --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.1.0 -y /k/backup_identity.txt
+   docker run --rm -v "${PWD}/secrets:/k:ro" --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.2.0 -y /k/backup_identity.txt
    ```
 
    (In a macOS or Linux shell use `"$PWD/secrets:/k:ro"`.)
@@ -100,16 +100,82 @@ docker compose exec backup python -m clear restore-drill
 
 Both should finish with a line saying the backup is complete and the drill passed. Clear also does this by itself every night and every week.
 
+## Bring in what you already have
+
+Clear can import a folder you already keep: Markdown notes, PDF and Word files, photos and anything else. The folder is only read, never changed, and it is shared with Clear only for the one command you run.
+
+### One folder, two batches
+
+Each import is one batch, and a batch is wholly `own` (you wrote it) or wholly `external` (someone else did). You say which with `--layer`; Clear never guesses. `--only` picks which files of the folder go in this batch, by group:
+
+| Group | Files |
+|---|---|
+| `notes` | Markdown: `.md`, `.markdown` |
+| `documents` | `.pdf`, `.docx`, `.doc` |
+| `photos` | `.jpg`, `.png`, `.heic` and other pictures |
+| `audio` | `.m4a`, `.mp3`, `.wav`, `.ogg`, `.opus` |
+| `other` | everything else, such as `.txt`, `.csv` or `.html` |
+
+So a mixed folder goes in as two batches: everything that is not a note as `external`, then the notes as `own`. Only Markdown notes are known to be your own writing. Clear cannot tell who wrote any other file, and anything of unknown origin goes in as `external`. Import the other files **first**: notes link to their pictures and PDFs, and a link is recorded only to a file Clear already holds.
+
+### Look before you import
+
+Share the folder read-only and ask for an estimate. It writes nothing. In Windows PowerShell, from your install folder (keep the quotes; they matter when the path has spaces):
+
+```
+docker compose run --rm -v "C:\path\to\folder:/source:ro" import estimate
+```
+
+In a macOS or Linux shell: `docker compose run --rm -v "/path/to/folder:/source:ro" import estimate`.
+
+The estimate lists the folder by group, then for the groups chosen (all five unless you add `--only`): how many notes, documents, pictures and other files, how many are already in Clear, where each note's date comes from, how much space it needs against what is free, and about how long it takes. Files not taken by any batch are listed with the reason.
+
+### Import
+
+Other files first, as `external`:
+
+```
+docker compose run --rm -v "C:\path\to\folder:/source:ro" import run --name "my files" --layer external --only documents,photos,audio,other
+```
+
+Then the notes, as `own`:
+
+```
+docker compose run --rm -v "C:\path\to\folder:/source:ro" import run --name "my notes" --layer own --only notes
+```
+
+Each shows the estimate and asks you to type `yes`. Nothing shows in Clear until the whole batch is copied and checked. At the end it says how many files were imported, skipped or failed, gives the import's id, and says where its report is: a Markdown file in the `import-reports` folder of your install folder.
+
+If an import stops part way (you press Ctrl-C, or the computer restarts), none of it shows in Clear, and the next `import run` undoes what it left before it starts.
+
+### See, read and undo imports
+
+```
+docker compose run --rm import list
+docker compose run --rm import report <id>
+docker compose run --rm import revert <id>
+```
+
+`list` shows every import, newest first, with its id. `report` prints an import's report. `revert` undoes a whole import after you type `yes`; what you captured since is not touched. Undo the notes before the other files: the notes link into them, and Clear refuses to undo files that a kept note points at.
+
 ## Upgrade
 
-Change `CLEAR_VERSION` in `.env` to the new version, then:
+1. Make a backup first:
 
-```
-docker compose pull
-docker compose up -d
-```
+   ```
+   docker compose exec backup python -m clear backup-now
+   ```
 
-Your data lives in Docker volumes and is kept.
+2. Change `CLEAR_VERSION` in `.env` to the new version.
+3. Download the new version's `compose.yaml` from its [release page](https://github.com/hamadsec/clear/releases) over your old one. Keep your `.env` and `clear.toml`.
+4. Then:
+
+   ```
+   docker compose pull
+   docker compose up -d
+   ```
+
+Your data lives in Docker volumes and is kept. If the new version changes how Clear stores items, it first keeps a copy of each database as it was, beside it, named `….db.pre-migration`.
 
 ## Restore on a new machine
 
