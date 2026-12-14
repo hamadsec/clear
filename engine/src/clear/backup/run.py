@@ -33,7 +33,7 @@ from clear.artifacts import ArtifactDamaged, ArtifactMissing, ArtifactStore
 from clear.backup import BackupBusy, NoCompleteBackup, NotABackupTarget, RestoreRefused
 from clear.config import Config
 from clear.db import open_db
-from clear.items import visible_count
+from clear.items import referenced_artifacts, visible_count
 from clear.loops import open_ops
 from clear.runs import record_run
 from clear.stores import Store, artifact_root, db_path
@@ -272,13 +272,7 @@ def _snapshot(cfg: Config, store: Store, scratch: Path) -> _Snapshot:
             digests: list[str] = []
             if store in ARTIFACT_DIRS:
                 items = visible_count(dst)  # a pending import's items are not held yet
-                digests = [
-                    r[0]
-                    for r in dst.execute(
-                        "SELECT DISTINCT artifact_digest FROM original "
-                        "WHERE artifact_digest IS NOT NULL ORDER BY artifact_digest"
-                    )
-                ]
+                digests = referenced_artifacts(dst)
         finally:
             dst.close()
     finally:

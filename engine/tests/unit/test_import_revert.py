@@ -164,12 +164,12 @@ def test_review_focus_5_dependent_batch_blocks_revert(env: Env, tmp_path: Path) 
     make(other / "again/same.png", PNG)  # skipped: the same content as the first batch's
     make(other / "new.png", PNG + b" new")
     second = env.run(other, name="second made-up")
-    started = env.batch(second.batch_id)["started_at"]
     with pytest.raises(RevertRefused) as refused:
         env.revert(first.batch_id)
-    message = str(refused.value)
-    assert message.startswith("Undo the import 'second made-up' of ")
-    assert started[:10] in message and message.endswith("first; it relies on this one.")
+    # The id, as `import list` and the api show it: no clock that could differ from theirs.
+    assert str(refused.value) == (
+        f"Undo the import 'second made-up' ({second.batch_id}) first; it relies on this one."
+    )
     assert env.batch(first.batch_id)["status"] == "complete"
     assert len(env.visible()) == first.imported + second.imported
     assert env.revert(second.batch_id).items_removed == 1
@@ -182,7 +182,7 @@ def test_d3_external_batch_cannot_be_undone_under_the_notes(env: Env) -> None:
     notes = env.run(only=NOTES, name="made-up notes")
     links = env.conn.execute("SELECT count(*) FROM item_link").fetchone()[0]
     assert links >= 1
-    with pytest.raises(RevertRefused, match="Undo the import 'made-up notes' of "):
+    with pytest.raises(RevertRefused, match=r"Undo the import 'made-up notes' \("):
         env.revert(external.batch_id)
     env.revert(notes.batch_id)
     assert env.conn.execute("SELECT count(*) FROM item_link").fetchone()[0] == 0

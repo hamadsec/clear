@@ -96,9 +96,7 @@ def test_unknown_import_is_not_found(client: TestClient) -> None:
 def test_running_import_cannot_be_reverted(client: TestClient, running_batch: str) -> None:
     r = client.delete(f"/v1/imports/{running_batch}")
     assert r.status_code == 409 and r.json()["error"]["code"] == "import_running"
-    assert r.json()["error"]["message"] == (
-        "This import is still running. Wait for it to finish, or stop it first."
-    )
+    assert r.json()["error"]["message"] == "This import is still running; wait for it to finish."
     assert client.get(f"/v1/imports/{running_batch}").json()["state"] == "running"
 
 
@@ -108,6 +106,9 @@ def test_a_second_revert_while_one_runs_is_refused(
     _set(cfg, imported_batch, "reverting", "2099-01-01T00:00:00.000000Z")
     r = client.delete(f"/v1/imports/{imported_batch}")
     assert (r.status_code, r.json()["error"]["code"]) == (409, "import_running")
+    assert r.json()["error"]["message"] == (
+        "This import is being undone right now; wait for that to finish."
+    )
 
 
 def test_revert_refused_names_the_import_to_undo_first(

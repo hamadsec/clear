@@ -51,6 +51,29 @@ _COUNT = "SELECT count(*) FROM item i"
 SWEEP_AGE = timedelta(hours=1)
 
 
+# The one rule for which files in artifacts/ are referenced. Today only an original refers to
+# a file. A table that later stores a file reference (a derived page image, a converted audio
+# file) must be added here with UNION ALL, or the sweep deletes its files within the hour and a
+# retract or revert removes them.
+_REFERENCED = "SELECT artifact_digest AS digest FROM original WHERE artifact_digest IS NOT NULL"
+
+
+def artifact_referenced(conn: sqlite3.Connection, digest: str) -> bool:
+    """Whether any row refers to the file `digest` in artifacts/ (see `_REFERENCED`).
+
+    The only test of "may this file be removed?": retract, recover, sweep and import revert
+    all ask it, under the write lock, before they set a file aside or delete it.
+    """
+    sql = "SELECT 1 FROM (" + _REFERENCED + ") WHERE digest = ? LIMIT 1"  # noqa: S608 - constant
+    return conn.execute(sql, (digest,)).fetchone() is not None
+
+
+def referenced_artifacts(conn: sqlite3.Connection) -> builtins.list[str]:
+    """Every referenced file's digest, sorted, each once (the same rule as artifact_referenced)."""
+    sql = "SELECT DISTINCT digest FROM (" + _REFERENCED + ") ORDER BY digest"  # noqa: S608 - constant
+    return [r[0] for r in conn.execute(sql)]
+
+
 def visible_count(conn: sqlite3.Connection) -> int:
     """How many items readers can see: pending import items are not counted.
 
@@ -128,10 +151,7 @@ class ItemStore:
                     final = self.artifacts.path(digest)
                 except ValueError:
                     continue
-                referenced = self.conn.execute(
-                    "SELECT 1 FROM original WHERE artifact_digest = ? LIMIT 1", (digest,)
-                ).fetchone()
-                if referenced and not final.exists():
+                if artifact_referenced(self.conn, digest) and not final.exists():
                     self.artifacts.restore(digest, aside)
                     restored += 1
                 else:
@@ -158,10 +178,7 @@ class ItemStore:
                 return False
 
         def referenced(digest: str) -> bool:
-            row = self.conn.execute(
-                "SELECT 1 FROM original WHERE artifact_digest = ? LIMIT 1", (digest,)
-            ).fetchone()
-            return row is not None
+            return artifact_referenced(self.conn, digest)
 
         # Candidates first, without the lock: the store can hold many old, referenced files.
         stray = [
@@ -282,12 +299,8 @@ class ItemStore:
                 _change(
                     self.conn, actor=actor.name, op="item.retract", item_id=item_id, digest=digest
                 )
-                if digest is not None:
-                    still = self.conn.execute(
-                        "SELECT 1 FROM original WHERE artifact_digest = ? LIMIT 1", (digest,)
-                    ).fetchone()
-                    if still is None:
-                        aside = self.artifacts.set_aside(digest)
+                if digest is not None and not artifact_referenced(self.conn, digest):
+                    aside = self.artifacts.set_aside(digest)
         except BaseException as exc:
             try:
                 if aside is not None and digest is not None:

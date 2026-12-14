@@ -16,14 +16,15 @@ from clear.config import Config
 from clear.db import open_db
 from clear.imports import run as run_module
 from clear.imports import verify as verify_module
-from clear.imports.batch import ImportOptions, copy_batch
+from clear.imports.batch import DUPLICATE_REMOVED, ImportOptions, copy_batch
 from clear.imports.run import ImportFailed, ImportRefused, run_import
 from clear.imports.source import Group
 from clear.imports.verify import GONE_BEFORE_SAMPLE
 from clear.items import ItemStore
+from clear.layers import Actor
 from clear.runs import last_run
 from clear.stores import Store, artifact_root, db_path
-from tests.unit.backup_helpers import build
+from tests.unit.backup_helpers import Installation, build
 from tests.unit.import_helpers import ALL, PNG, fake_mounts, make, make_corpus
 
 
@@ -420,3 +421,46 @@ def test_fr_14_5_a_folder_gone_before_the_sample_reverts(
     s = run_import(cfg, opts(src), reports_dir=reports, mounts_file=mounts)
     assert s.status == "reverted" and s.outcome.startswith("the sample check failed")
     _no_trace_of(cfg, s.batch_id, set())
+
+
+def test_a_duplicate_of_a_capture_retracted_meanwhile_fails_and_a_rerun_brings_it_in(
+    cfg: Config,
+    src: Path,
+    mounts: Path,
+    reports: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # Both pictures with PNG's bytes are skipped as the same content as this capture. The
+    # owner retracts the capture before the batch completes: they must not end up in no item.
+    capture_id = Installation(cfg, tmp_path, tmp_path).capture(data=PNG).id
+
+    def retract_the_capture(cfg: Config, conn: sqlite3.Connection, a: object, b: str) -> None:
+        other = holdings(cfg)
+        try:
+            store = ItemStore(other, ArtifactStore(artifact_root(cfg, Store.HOLDINGS)))
+            assert store.retract(capture_id, Actor("owner", "owner")) is True
+        finally:
+            other.close()
+
+    after_copy(monkeypatch, retract_the_capture)
+    s = run_import(cfg, opts(src), reports_dir=reports, mounts_file=mounts)
+    assert s.status == "complete"
+    assert (s.found, s.imported, s.skipped, s.failed) == (11, 8, 1, 2)
+    conn = holdings(cfg)
+    try:
+        rows = conn.execute(
+            "SELECT rel_path, outcome, reason, same_as_item FROM import_entry "
+            "WHERE batch_id = ? AND rel_path IN ('pics/p.png', 'pics/copy.png')",
+            (s.batch_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+    assert [(r["outcome"], r["reason"], r["same_as_item"]) for r in rows] == [
+        ("failed", DUPLICATE_REMOVED, None)
+    ] * 2
+    assert DUPLICATE_REMOVED in only_file(reports).read_text(encoding="utf-8")
+
+    monkeypatch.setattr(run_module, "copy_batch", copy_batch)
+    again = run_import(cfg, opts(src), reports_dir=None, mounts_file=mounts)
+    assert again.status == "complete" and again.imported == 1  # p.png; copy.png is its double

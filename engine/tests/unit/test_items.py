@@ -1,4 +1,5 @@
 import io
+import re
 import sqlite3
 import uuid
 from dataclasses import replace
@@ -7,9 +8,10 @@ from typing import Any
 
 import pytest
 
+import clear
 from clear.artifacts import ArtifactMissing, ArtifactStore
 from clear.db import open_db
-from clear.items import Item, ItemStore
+from clear.items import Item, ItemStore, artifact_referenced, referenced_artifacts
 from clear.layers import Actor
 from clear.migrate import migrate
 from clear.stores import Store
@@ -311,3 +313,26 @@ def test_file_names_with_surrogate_escapes_are_stored_as_text(store: ItemStore) 
     )
     row = store.conn.execute("select rel_path from import_entry").fetchone()
     assert row[0] == "notes/caf\\xe9 \\xff.txt"
+
+
+def test_artifact_reference_rule_is_one_helper(store: ItemStore) -> None:
+    digest = _put(store, b"referenced bytes")
+    stray = _put(store, b"stray bytes")
+    store.insert(_image(digest, 16))
+    assert artifact_referenced(store.conn, digest) is True
+    assert artifact_referenced(store.conn, stray) is False
+    assert referenced_artifacts(store.conn) == [digest]
+
+
+def test_no_module_restates_the_artifact_reference_rule() -> None:
+    # Every "is this file referenced?" question goes through clear.items.artifact_referenced
+    # or referenced_artifacts; a copy elsewhere would drift when a new table references files.
+    src = Path(clear.__file__).parent
+    pattern = re.compile(r"FROM\s+original\s+WHERE\s+artifact_digest", re.IGNORECASE)
+    offenders = [
+        str(p.relative_to(src))
+        for p in sorted(src.rglob("*.py"))
+        if p.name != "items.py" and pattern.search(p.read_text(encoding="utf-8"))
+    ]
+    assert offenders == []
+    assert len(pattern.findall((src / "items.py").read_text(encoding="utf-8"))) == 1

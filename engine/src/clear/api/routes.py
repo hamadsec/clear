@@ -582,11 +582,7 @@ async def delete_import(import_id: str, db: Db, actor: Owner) -> Reverted:
         return await db.run(work)
     except NoSuchImport:
         raise not_found() from None
-    except ImportRunning:
-        raise ApiError(
-            409,
-            "import_running",
-            "This import is still running. Wait for it to finish, or stop it first.",
-        ) from None
+    except ImportRunning as e:
+        raise ApiError(409, "import_running", str(e)) from None
     except RevertRefused as e:
         raise ApiError(409, "revert_refused", str(e)) from None

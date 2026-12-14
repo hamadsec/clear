@@ -54,6 +54,13 @@ ACTOR = "owner"
 NOT_SELECTED = "not selected for this batch"
 NOT_UTF8 = "not UTF-8 text; kept as a file"
 GREW = "grew past [import] max_file_mb during the import"
+# A skipped file's reason starts with this when an item already holds its bytes.
+SAME_CONTENT = "same content as an item already held"
+# Such a file's reason once that item was removed before the batch completed (run._complete).
+DUPLICATE_REMOVED = (
+    "the item with the same content was removed during the import; "
+    "run the import again to bring this file in"
+)
 _NOTE_SUFFIXES = (".md", ".markdown")
 _STOP_ERRNOS = (errno.ENOSPC, errno.EDQUOT)
 
@@ -317,15 +324,17 @@ class _Copy:
     # ----- one file -----
 
     def file(self, f: Found) -> None:
+        # One id for every attempt, so a retry repeats the same audit line, not a new item's.
+        item_id = str(uuid.uuid7())
         for attempt in range(ATTEMPTS):
             try:
-                self._file(f)
+                self._file(f, item_id)
                 return
             except ArtifactMissing:
                 if attempt == ATTEMPTS - 1:
                     raise
 
-    def _file(self, f: Found) -> None:
+    def _file(self, f: Found, item_id: str) -> None:
         path = self.opts.source / f.rel_path
         notes = [f.attention] if f.attention else []
         try:
@@ -350,7 +359,6 @@ class _Copy:
             date_note = when.problem
 
         held = self._held(stored.digest)
-        item_id = str(uuid.uuid7())
         if held is None:
             self.audit.append(
                 actor=ACTOR,
@@ -393,7 +401,7 @@ class _Copy:
             self.batch_id,
             f,
             outcome="skipped",
-            reason=f"same content as an item already held ({label})",
+            reason=f"{SAME_CONTENT} ({label})",
             attention=attention,
             same_as=same_as,
             digest=stored.digest,

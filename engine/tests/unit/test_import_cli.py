@@ -9,7 +9,8 @@ import pytest
 
 import clear.__main__ as cli
 from clear.config import Config
-from clear.db import open_db
+from clear.db import StoreBusy, open_db
+from clear.imports.revert import TAKEN_OVER, ImportRunning
 from clear.stores import Store, db_path
 from tests.unit.backup_helpers import build
 from tests.unit.import_helpers import fake_mounts, make_corpus
@@ -232,3 +233,54 @@ def test_f15_sigterm_after_completion_says_the_import_stays(
     ((bid, status),) = batches(cfg)
     assert status == "complete" and visible_items(cfg) == 9
     assert f"Import {bid} is complete and stays" in err and "undone" not in err
+
+
+def test_cli_one_file_is_one_file(
+    src: Path, cfg: Config, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    asked: list[str] = []
+
+    def answer(prompt: str = "") -> str:
+        asked.append(prompt)
+        return "no"
+
+    monkeypatch.setattr("builtins.input", answer)
+    assert cli.main(["import", "run", "--name", "x", "--layer", "own", "--only", "audio"]) == 2
+    assert asked[0].startswith("Import 1 file (")
+    assert "The other 9 files in the folder" in asked[0]
+
+
+def test_cli_report_of_a_complete_import_without_one_says_so(
+    src: Path, cfg: Config, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["import", "run", "--name", "made-up", "--layer", "own", "--yes"]) == 0
+    ((bid, _),) = batches(cfg)
+    conn = open_db(db_path(cfg, Store.HOLDINGS))
+    with conn:
+        conn.execute("UPDATE import_batch SET report = NULL WHERE id = ?", (bid,))
+    conn.close()
+    capsys.readouterr()
+    assert cli.main(["import", "report", bid]) == 1
+    err = capsys.readouterr().err
+    assert f"Import {bid} is complete, but its report could not be made." in err
+    assert "has not finished" not in err
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (StoreBusy("database is locked"), "Clear's database is busy; try again in a minute."),
+        (ImportRunning(TAKEN_OVER), TAKEN_OVER),
+        (ValueError("made-up"), "The import command failed: ValueError."),
+    ],
+)
+def test_cli_any_other_error_is_one_plain_line(
+    src: Path, cfg: Config, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    error: Exception, said: str,
+) -> None:  # fmt: skip
+    def fail() -> int:
+        raise error
+
+    monkeypatch.setattr(cli, "_import_list", fail)
+    assert cli.main(["import", "list"]) == 1
+    assert capsys.readouterr().err == said + "\n"

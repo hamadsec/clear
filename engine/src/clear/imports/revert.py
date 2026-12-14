@@ -21,7 +21,7 @@ from clear.artifacts import ArtifactStore
 from clear.audit import AuditLog
 from clear.db import write_tx
 from clear.imports.batch import ACTOR, STALE_SECONDS, beat_batch
-from clear.items import SWEEP_AGE, ItemStore
+from clear.items import SWEEP_AGE, ItemStore, artifact_referenced
 from clear.layers import Actor
 
 CHUNK = 500
@@ -30,6 +30,10 @@ INTERRUPTED = "Stopped before it finished (interrupted); undone."
 _LIVE = ("running", "verifying", "reverting")
 
 BatchState = Literal["running", "verifying", "complete", "reverting", "reverted", "interrupted"]
+
+
+# Every ImportRunning message is plain and pathless: the api passes it to the caller as is.
+TAKEN_OVER = "Another process took over undoing this import; it finishes the undo."
 
 
 class ImportRunning(Exception):
@@ -80,7 +84,7 @@ def _row(conn: sqlite3.Connection, batch_id: str) -> sqlite3.Row:
 # Another batch, not reverted, with an entry "same content as" one of this batch's items, or
 # an item linked (attachment, revision) to one of them.
 _DEPENDENT = (
-    "SELECT b.name, b.started_at FROM import_batch b "
+    "SELECT b.id, b.name FROM import_batch b "
     "WHERE b.id != :id AND b.status != 'reverted' AND ("
     " EXISTS (SELECT 1 FROM import_entry e JOIN item t ON t.id = e.same_as_item "
     "  WHERE e.batch_id = b.id AND t.import_batch_id = :id)"
@@ -98,9 +102,9 @@ def _refuse(conn: sqlite3.Connection, row: sqlite3.Row, now: datetime, force_liv
         raise ImportRunning("This import is still running; wait for it to finish.")
     dep = conn.execute(_DEPENDENT, {"id": row["id"]}).fetchone()
     if dep is not None:
-        when = _parse(dep["started_at"]).strftime("%Y-%m-%d %H:%M UTC")
+        # The id, not a time: `import list` and the api show times in other clocks.
         raise RevertRefused(
-            f"Undo the import '{dep['name']}' of {when} first; it relies on this one."
+            f"Undo the import '{dep['name']}' ({dep['id']}) first; it relies on this one."
         )
 
 
@@ -133,7 +137,7 @@ def _remove_chunk(
     try:
         with write_tx(conn):
             if not beat_batch(conn, batch_id, status="reverting"):
-                raise ImportRunning(f"import {batch_id} stopped being reverted by this process")
+                raise ImportRunning(TAKEN_OVER)
             digests: list[str] = []
             for item_id, digest in rows:
                 cur = conn.execute(
@@ -150,10 +154,7 @@ def _remove_chunk(
                 if digest is not None and digest not in digests:
                     digests.append(digest)
             for digest in digests:
-                still = conn.execute(
-                    "SELECT 1 FROM original WHERE artifact_digest = ? LIMIT 1", (digest,)
-                ).fetchone()
-                if still is None:
+                if not artifact_referenced(conn, digest):
                     aside = artifacts.set_aside(digest)
                     if aside is not None:
                         asides.append((digest, aside))
@@ -219,7 +220,7 @@ def revert_batch(
             (_now(), _now(), INTERRUPTED, batch_id),
         )
         if cur.rowcount != 1 and _row(conn, batch_id)["status"] != "reverted":
-            raise ImportRunning(f"import {batch_id} stopped being reverted by this process")
+            raise ImportRunning(TAKEN_OVER)
     return RevertSummary(batch_id, items, files)
 
 

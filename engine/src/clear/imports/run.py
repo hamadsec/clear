@@ -26,6 +26,8 @@ from clear.config import Config
 from clear.db import check_filesystem, mount_options, open_db, write_tx
 from clear.imports.batch import (
     ACTOR,
+    DUPLICATE_REMOVED,
+    SAME_CONTENT,
     BatchNotRunning,
     ImportOptions,
     NotEnoughSpace,
@@ -147,8 +149,20 @@ def _batch(conn: sqlite3.Connection, batch_id: str) -> sqlite3.Row:
 
 
 def _complete(conn: sqlite3.Connection, batch_id: str, v: Verification) -> None:
-    """The one update that makes every item of the batch visible."""
+    """The one update that makes every item of the batch visible.
+
+    In the same transaction, a file skipped as the same content as an item that has since
+    been removed (the owner retracted the capture while this batch ran: `same_as_item` went
+    NULL) becomes a failed file whose reason says to run the import again. Its bytes are in
+    no item, so calling it held would be false; the re-run finds no duplicate and brings it in.
+    Under the write lock, a retract is either already seen here or comes after completion.
+    """
     with write_tx(conn):
+        conn.execute(
+            "UPDATE import_entry SET outcome = 'failed', reason = ? WHERE batch_id = ? "
+            "AND outcome = 'skipped' AND same_as_item IS NULL AND substr(reason, 1, ?) = ?",
+            (DUPLICATE_REMOVED, batch_id, len(SAME_CONTENT), SAME_CONTENT),
+        )
         n = conn.execute(
             "SELECT count(*), coalesce(sum(outcome = 'imported'), 0), "
             "coalesce(sum(outcome = 'skipped'), 0), coalesce(sum(outcome = 'failed'), 0), "

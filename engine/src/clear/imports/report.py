@@ -10,11 +10,10 @@ from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
-from clear.imports.batch import NOT_SELECTED
+from clear.imports.batch import NOT_SELECTED, SAME_CONTENT
 from clear.imports.source import group_of
 from clear.imports.verify import DAMAGED, MISSING, NOT_COMPARED, TEXT_DAMAGED
 
-SAME_CONTENT = "same content as an item already held"
 _FAILED = re.compile(r"([A-Za-z_][A-Za-z0-9_]*): (.*)", re.DOTALL)
 _KINDS = {
     "note": ("note", "notes"),

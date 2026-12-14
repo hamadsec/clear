@@ -405,9 +405,12 @@ def _import_run(name: str, layer: str | None, only: frozenset[Group], yes: bool)
         raise _Refused(f"{e.space_problem} Nothing was imported.")
     if files == 0:
         raise _Refused(f"There is nothing to import in {', '.join(_in_order(only))}.")
-    prompt = f"Import {files} files ({_gb(size)}) from {', '.join(_in_order(only))} as {layer}? "
+    prompt = (
+        f"Import {_count(files, 'file')} ({_gb(size)}) from {', '.join(_in_order(only))} "
+        f"as {layer}? "
+    )
     if left:
-        prompt += f"The other {left} files in the folder are left for another batch. "
+        prompt += f"The other {_count(left, 'file')} in the folder are left for another batch. "
     prompt += "Type yes: "
     if not yes and not _confirm(prompt):
         print("Nothing was imported.")
@@ -493,6 +496,11 @@ def _import_report(batch_id: str) -> int:
     if row["report"] is None:
         if row["status"] == "reverted":
             print(f"Import {batch_id} was undone; Clear keeps no report of it.", file=sys.stderr)
+        elif row["status"] == "complete":
+            print(
+                f"Import {batch_id} is complete, but its report could not be made.",
+                file=sys.stderr,
+            )
         else:
             print(f"Import {batch_id} has not finished; it has no report yet.", file=sys.stderr)
         return 1
@@ -552,6 +560,10 @@ def _import_revert(batch_id: str, yes: bool) -> int:
 
 
 def _import(args: argparse.Namespace) -> int:
+    import sqlite3
+
+    from clear.db import StoreBusy, is_busy
+    from clear.imports.revert import ImportRunning
     from clear.imports.run import ImportRefused
 
     try:
@@ -567,6 +579,18 @@ def _import(args: argparse.Namespace) -> int:
     except (_Refused, ImportRefused, SchemaMismatch, UnsafeFilesystem) as err:
         print(" ".join(str(err).split()), file=sys.stderr)
         return 2
+    except ImportRunning as err:  # e.g. from the recovery a run starts with
+        print(" ".join(str(err).split()), file=sys.stderr)
+        return 1
+    except sqlite3.OperationalError as err:
+        busy = isinstance(err, StoreBusy) or is_busy(err)
+        said = "Clear's database is busy; try again in a minute." if busy else None
+        print(said or f"The import command failed: {type(err).__name__}.", file=sys.stderr)
+        return 1
+    except Exception as err:
+        # The class only: a message may hold a path, and this line may be pasted somewhere.
+        print(f"The import command failed: {type(err).__name__}.", file=sys.stderr)
+        return 1
 
 
 def _import_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:

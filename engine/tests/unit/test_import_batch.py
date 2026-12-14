@@ -8,12 +8,12 @@ import sqlite3
 import stat
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 
 from clear import imports
-from clear.artifacts import ArtifactStore, ArtifactWriter
+from clear.artifacts import ArtifactMissing, ArtifactStore, ArtifactWriter
 from clear.audit import AuditLog
 from clear.config import Config
 from clear.db import open_db
@@ -28,7 +28,14 @@ from clear.imports.batch import (
     require_space,
     start_batch,
 )
-from clear.imports.source import OVER_TEXT_CAP, TEXT_CAP_BYTES, Group, select, walk_source
+from clear.imports.source import (
+    OVER_TEXT_CAP,
+    TEXT_CAP_BYTES,
+    Found,
+    Group,
+    select,
+    walk_source,
+)
 from clear.items import Item, ItemStore
 from clear.stores import Store, artifact_root, db_path
 from tests.unit.backup_helpers import build
@@ -548,3 +555,26 @@ def test_beat_batch_beats_only_a_batch_with_the_given_status(imported: Imported)
     env, b = imported.env, imported.bid  # 'verifying' after the copy
     assert beat_batch(env.conn, b) is False
     assert beat_batch(env.conn, b, status="verifying") is True
+
+
+def test_a_retried_file_repeats_its_audit_line_with_one_item_id(
+    data: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = batch._Copy._create
+    failed: list[str] = []
+
+    def fail_once(self: batch._Copy, f: Found, *args: Any) -> None:
+        if f.rel_path == "data.csv" and not failed:
+            failed.append(f.rel_path)
+            raise ArtifactMissing("made-up: gone meanwhile")
+        real(self, f, *args)
+
+    monkeypatch.setattr(batch._Copy, "_create", fail_once)
+    b = run(data)
+    assert failed == ["data.csv"]
+    item_id = entries(data, b)["data.csv"]["item_id"]
+    digest = entries(data, b)["data.csv"]["digest"]
+    lines = data.audit.conn.execute(
+        "SELECT item_id FROM audit WHERE op = 'import.create' AND digest = ?", (digest,)
+    ).fetchall()
+    assert [r[0] for r in lines] == [item_id, item_id]
