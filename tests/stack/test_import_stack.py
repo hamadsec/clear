@@ -9,6 +9,7 @@ import json
 import math
 import os
 import random
+import shutil
 import subprocess
 import threading
 import time
@@ -245,13 +246,14 @@ def test_f26_a_fresh_install_gets_its_report_folder(imp: Stack, tmp_path: Path) 
 
 LOAD_NOTES, LOAD_FILES = 2000, 300  # about 500 MB, made on the host disk
 # The kill runs use a smaller folder: 500 MB through the share made Docker's VM borrow about
-# 0.9 GB of host memory, more than this PC had spare (owner's ruling, Task 8). Still over
-# 1,500 files, so the copy lasts long enough for a kill to land well inside it.
-KILL_NOTES, KILL_FILES = 1500, 60  # about 100 MB
-# The batch itself (started_at to finished_at) took 34.0 s of the estimate's 48.7 s in the
-# load test (Task 8): the rest is the run's own estimate, the walk and the report. The kill
-# lands at 20 to 80 % of that part, counted from when the run prints its estimate.
-COPY_SHARE = 0.7
+# 0.9 GB of host memory, more than this PC had spare (controller's rulings, Task 8). Still over
+# 1,000 files, so a kill at 30 to 70 % of them lands well inside the copy.
+KILL_NOTES, KILL_FILES = 1000, 30  # about 50 MB
+# The kill is timed by the copy's progress, not by the clock: once a random 30 to 70 % of the
+# files are in. In the backup run, backup-now starts about 15 % of the files earlier, so it
+# is reading when the kill lands.
+KILL_AT = (0.3, 0.7)
+BACKUP_LEAD = 0.15
 WARM_UP_S = 5
 AFTER_IMPORT_S = 30
 MEMORY_WAIT_S = 900
@@ -286,6 +288,25 @@ row = c.execute(
     "FROM import_batch b WHERE b.name = ?", (sys.argv[1],)
 ).fetchone()
 print(json.dumps(row))
+"""
+
+# Inside the api container, read-only: one line `[status, files in]` about every 0.2 s for the
+# batch named argv[1], until argv[2] files are in, the batch leaves 'running', or 10 minutes
+# pass. It exits on its own, so nothing is left running in the container.
+_PROGRESS = """
+import json, sqlite3, sys, time
+name, target = sys.argv[1], int(sys.argv[2])
+c = sqlite3.connect('file:/data/holdings/holdings.db?mode=ro', uri=True)
+deadline = time.monotonic() + 600
+while time.monotonic() < deadline:
+    row = c.execute(
+        "SELECT b.status, (SELECT count(*) FROM import_entry e WHERE e.batch_id = b.id "
+        "AND e.outcome = 'imported') FROM import_batch b WHERE b.name = ?", (name,)
+    ).fetchone()
+    print(json.dumps(row), flush=True)
+    if row is not None and (row[0] != 'running' or row[1] >= target):
+        break
+    time.sleep(0.2)
 """
 
 # Runs in a one-off container of the engine image; opens the holdings read-only.
@@ -334,9 +355,10 @@ class Corpus:
 
 
 @pytest.fixture
-def corpus(request: pytest.FixtureRequest, tmp_path: Path) -> Corpus:
+def corpus(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Corpus]:
     """The made-up folder, written to the host disk before the stack starts, so the memory
-    Windows spends writing it is back before anything heavy runs. Deleted with tmp_path."""
+    Windows spends writing it is back before anything heavy runs. Deleted afterwards: pytest
+    keeps its last temporary folders, and these are hundreds of MB."""
     run = getattr(request, "param", 0)
     seed = (seed_from_env() + run) % 2**32
     src = tmp_path / "src"
@@ -344,7 +366,8 @@ def corpus(request: pytest.FixtureRequest, tmp_path: Path) -> Corpus:
     facts = make_corpus(src, notes=notes, files=files, seed=seed)
     size = corpus_bytes(src, facts)
     print(f"corpus: {facts.files} files, {size / 2**20:.0f} MB, seed {seed}", flush=True)
-    return Corpus(src, facts, seed, size, run)
+    yield Corpus(src, facts, seed, size, run)
+    shutil.rmtree(src, ignore_errors=True)
 
 
 @pytest.fixture
@@ -689,14 +712,15 @@ def test_fr_14_7_killed_import_leaves_nothing(corpus: Corpus, busy: Stack, tmp_p
     seed, src, facts = corpus.seed, corpus.src, corpus.facts
     rng = random.Random(seed)  # noqa: S311 - test schedule, not security
     during_backup = run == BACKUP_RUN
-    expected = predicted(busy, src)["seconds"] * COPY_SHARE
-    kill_after = rng.uniform(0.2, 0.8) * expected
+    total = facts.notes + facts.others
+    target = round(rng.uniform(*KILL_AT) * total)
+    backup_from = max(1, target - round(BACKUP_LEAD * total))
     tag = uuid.uuid4().hex[:6]
     killed_name, again_name = f"killed {tag}", f"again {tag}"
     evidence = tmp_path / "load"
     evidence.mkdir()
     print(
-        f"run {run}, seed {seed}: kill {kill_after:.1f} s into an expected copy of {expected:.1f} s"
+        f"run {run}, seed {seed}: kill once {target} of {total} files are in"
         f"{' during a backup-now' if during_backup else ''}; evidence folder: {tmp_path}",
         flush=True,
     )
@@ -708,22 +732,49 @@ def test_fr_14_7_killed_import_leaves_nothing(corpus: Corpus, busy: Stack, tmp_p
     backup: dict[str, Any] = {}
     worker: threading.Thread | None = None
     backup_running_at_kill: bool | None = None
+    progress: list[list[Any] | None] = []
     try:
         pause(WARM_UP_S, load)
         first = start_import(busy, src, killed_name)
-        deadline = time.monotonic() + 600
-        while first.estimated_at is None:
-            assert first.proc.poll() is None, first.output
-            assert time.monotonic() < deadline, "the import printed no estimate"
-            time.sleep(0.2)
-        kill_at = first.estimated_at + kill_after
-        if during_backup:
-            lead = min(2.0, kill_after / 2)
-            pause(max(0.0, kill_at - lead - time.monotonic()), load)
-            # Started before the kill, so the backup is reading when the kill lands.
-            worker = threading.Thread(target=run_backup, args=(busy, backup))
-            worker.start()
-        pause(max(0.0, kill_at - time.monotonic()), load)
+        watcher = subprocess.Popen(  # noqa: S603
+            [  # noqa: S607
+                "docker",
+                "compose",
+                "-p",
+                busy.name,
+                *busy.files,
+                "exec",
+                "-T",
+                "api",
+                "python",
+                "-c",
+                _PROGRESS,
+                killed_name,
+                str(target),
+            ],  # fmt: skip
+            cwd=ROOT,
+            env=busy.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        assert watcher.stdout is not None
+        for line in watcher.stdout:
+            row = json.loads(line)
+            progress.append(row)
+            if row is None:
+                continue
+            if during_backup and worker is None and row[1] >= backup_from:
+                # Started before the kill, so the backup is reading when the kill lands.
+                worker = threading.Thread(target=run_backup, args=(busy, backup))
+                worker.start()
+            if row[0] != "running" or row[1] >= target:
+                break
+        watcher.wait(timeout=60)
+        last = progress[-1] if progress else None
+        assert last is not None and last[0] == "running" and last[1] >= target, (
+            f"the copy never reached {target} files while running: {last}\n" + first.output
+        )
         assert first.proc.poll() is None, "the import ended before the kill:\n" + first.output
         if worker is not None:
             backup_running_at_kill = worker.is_alive()
@@ -770,8 +821,11 @@ def test_fr_14_7_killed_import_leaves_nothing(corpus: Corpus, busy: Stack, tmp_p
         "seed": seed,
         "host_free_gib_before": round(free_before, 2),
         "lowest_host_free_mb": round(watch.lowest_free / 2**20),
-        "expected_s": round(expected, 1),
-        "kill_after_s": round(kill_after, 1),
+        "files_to_import": total,
+        "kill_target": target,
+        "backup_from": backup_from if during_backup else None,
+        "progress_polls": len(progress),
+        "last_poll_before_kill": progress[-1] if progress else None,
         "corpus": {"files": facts.files, "bytes": corpus.size},
         "first_exit": first_code,
         "at_kill": killed,
@@ -804,11 +858,14 @@ def test_fr_14_7_killed_import_leaves_nothing(corpus: Corpus, busy: Stack, tmp_p
     write_summary(tmp_path, summary)
 
     assert first_code == 137, first.output
-    assert killed["status"] in ("running", "verifying"), killed
+    # Killed while copying: still running, with some files in and some not.
+    assert killed["status"] == "running", killed
+    assert 0 < killed["entries_imported"] < total, killed
     assert not imported_visible, f"imported items showed after the kill: {imported_visible[:5]}"
     assert shown == killed["id"], f"status never showed the interrupted import: {shown}"
     if during_backup:
-        # The backup's own exit is not asserted (pre-flight F22): the revert may overlap it.
+        # The backup's own exit is not asserted (pre-flight F22): a backup taken while a
+        # batch is pending may be marked damaged once that batch is reverted.
         assert backup_running_at_kill, "the backup ended before the kill"
         assert "error" not in backup, backup["error"]
     assert second_code == 0, second.output
@@ -820,9 +877,10 @@ def test_fr_14_7_killed_import_leaves_nothing(corpus: Corpus, busy: Stack, tmp_p
     )  # fmt: skip
     assert again_row["failed"] == 0
     assert status_after is None
-    too_old = [a for a in strays["stray_ages_s"] + strays["tmp_ages_s"]
-               if a >= strays["sweep_age_s"]]  # fmt: skip
-    assert not too_old, strays
+    # Every artifact file is referenced: the revert removed what the killed batch stored.
+    assert not strays["stray_ages_s"], strays
+    # A temporary file the kill cut short may stay until the sweep takes it, at SWEEP_AGE.
+    assert all(a < strays["sweep_age_s"] for a in strays["tmp_ages_s"]), strays
     assert not missing, missing
     assert not wrong, wrong
     assert not any(locks.values()), locks

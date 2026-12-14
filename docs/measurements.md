@@ -10,7 +10,7 @@ This is how Clear behaved under load on one home PC. It is the "real workload" c
 - **Two writers: import and capture only.** Phase 2 tests an import writing the holdings while the api takes captures (below). The worker does not write the holdings yet; that pair is first tested in Phase 3.
 - **The corpus is synthetic.** The import tests use made-up folders: random bytes behind real file signatures, and notes of made-up words. A real folder may hold larger files or many more files.
 - **One PC, one client.** All numbers come from a single Windows PC running Docker Desktop, with one client sending captures one after another.
-- **Other containers were stopped.** Other containers on the same PC were stopped while these measurements ran, so Clear had the PC's spare memory to itself.
+- **Other containers were stopped (Phase 1 only).** For the Phase 1 numbers, other containers on the same PC were stopped, so Clear had the PC's spare memory to itself. For the Phase 2 import numbers, the owner's own Clear install was running alongside.
 
 ## The PC
 
@@ -98,7 +98,7 @@ Tests: `tests/stack/test_import_stack.py::test_fr_14_11_capture_unblocked_while_
 | | |
 |---|---|
 | Date | 2026-12-14 |
-| Host memory free before each import | 1.84 GiB and 1.71 GiB (load test); 1.59, 1.76 and 1.85 GiB (kill runs) |
+| Host memory free before each import | 1.84 GiB and 1.71 GiB (load test); 1.64, 1.69 and 1.53 GiB (kill runs) |
 | Other containers | The owner's own Clear install was running; Immich was stopped |
 
 ### Capture is not blocked by an import (FR-14.11, NFR-1.1)
@@ -129,33 +129,38 @@ NFR-1.1 asks for a capture's 95th percentile under 2 seconds. While the import r
 
 ### A killed import leaves nothing (FR-14.7)
 
-Each run's folder held 1,500 notes and 70 other files, 1,570 files of about 100 MB (see "Memory on this PC" below for why it is smaller). The import container was killed with `docker kill` at a random moment between 20 % and 80 % of the expected copy time, with the load running. The kill time is counted from when the run prints its estimate. The expected copy time is the estimate × 0.7, because the batch took 34.0 of the estimate's 48.7 s above. After the kill, the test waited until the status page reported the interrupted import, then ran `import run --yes` again.
+Each run's folder held 1,000 notes and 40 other files: 1,040 files of 40 to 46 MB. The reason it is smaller is under "Memory on this PC" below. The load ran throughout.
 
-| Run (seed) | Killed at | Batch state at the kill | Exit | Imported items shown | `interrupted_import` shown after | Second run | Captures (missing) |
+The kill is timed by the copy's progress, not by the clock. A read-only poller in the api container watches the batch, and the import container is killed with `docker kill` once a random 30 to 70 % of the files are in. In run 3, `backup-now` starts when the copy is about 15 % of the files short of the kill, so the backup is reading when the kill lands. After the kill, the test waits until the status page reports the interrupted import, then runs `import run --yes` again.
+
+| Run (seed) | Kill aimed at | Batch at the kill | Exit | Imported items shown | `interrupted_import` shown after | Second run | Captures (missing) |
 |---|---|---|---|---|---|---|---|
-| 1 (702383377) | 4.8 s of 24.0 s | running, 442 files in | 137 | 0 | 56.5 s | exit 0 in 25.8 s; first reverted, then complete (1,569) | 4,242 (0) |
-| 2 (2034142197) | 9.3 s of 22.4 s | running, 33 files in | 137 | 0 | 52.4 s | exit 0 in 24.7 s; first reverted, then complete (1,569) | 3,411 (0) |
-| 3 (1778265912), during `backup-now` | 10.5 s of 22.3 s | verifying, all 1,569 copied | 137 | 0 | 63.6 s | exit 0 in 31.2 s; first reverted, then complete (1,569) | 4,361 (0) |
+| 1 (3951734429) | 353 of 1,039 files | running, 407 files in | 137 | 0 | 58.8 s | exit 0 in 19.2 s; first reverted, then complete (1,039) | 4,091 (0) |
+| 2 (938954744) | 324 of 1,039 | running, 373 files in | 137 | 0 | 56.7 s | exit 0 in 19.0 s; the same | 3,977 (0) |
+| 3 (2010173166), during `backup-now` | 675 of 1,039 | running, 712 files in | 137 | 0 | 56.8 s | exit 0 in 18.8 s; the same | 3,694 (0) |
 
-In every run:
+The test requires every kill to land while the batch is still `running`, with some files in and some not. In every run:
 
 - The killed batch was `reverted` with no items left, and its revert finished before the second batch started.
+- No artifact file was left unreferenced. The test requires none at all; only a temporary file cut short by the kill may stay until the hourly sweep. None did.
 - The status page showed no interrupted import afterwards.
-- No artifact file was left unreferenced. Run 2 left one temporary file (84 s old) from the write the kill cut short; the hourly sweep takes such files.
 - `database is locked` appeared 0 times, and `integrity_check` was `ok` on the api's four databases.
-- The import peaked at 28.6 to 29.9 MB, the api at 78.7 to 104.1 MB.
+- The import peaked at 25.1 to 26.0 MB, the api at 80.6 to 110.5 MB.
 
-In run 3 a `backup-now` was running when the kill landed. It exited 0. Pre-flight F22 is a known carry, so the test does not require that exit code: a revert during a backup marks that night's set damaged, and the restore drill fails until the next backup. The backup and drill are checked only in the load test, with nothing running alongside.
+In run 3 the `backup-now` was running when the kill landed, and it exited 0. Pre-flight F22 is a known carry, so the test does not require that exit code: a backup taken while a batch is pending may be marked damaged once that batch is reverted, and the restore drill fails until the next backup. The backup and drill are checked only in the load test, with nothing running alongside.
+
+An earlier round of these runs, with 1,570-file folders, timed the kill by the clock. It passed, but one kill landed after the copy had finished. That is why the kill is now timed by progress.
 
 ### Memory on this PC, and the import limit
 
 | | |
 |---|---|
-| Import peak, 1,570 files (three runs) | 28.6 to 29.9 MB |
+| Import peak, 1,040 files (three runs) | 25.1 to 26.0 MB |
+| Import peak, 1,570 files (three runs, earlier round) | 28.6 to 29.9 MB |
 | Import peak, 2,310 files (two runs) | 28.6 to 28.8 MB |
 | Import `mem_limit` set | **64 MB** (was 128 MB) |
 
-The limit is twice the highest peak (29.9 MB), rounded up to the next 32 MB, and never below 64 MB. Between 1,570 and 2,310 files the peak did not grow by a measurable amount: the import streams each file in chunks, and the memory it keeps per file is small. A folder of a few thousand files should stay well under 64 MB. A folder of tens of thousands of files is not measured. If the limit ever stops an import, the import is interrupted, and the next `import run` reverts it first, as the kill runs above show.
+The limit is twice the highest peak (29.9 MB), rounded up to the next 32 MB, and never below 64 MB. From 1,040 to 2,310 files the peak stayed between 25 and 30 MB, with no clear growth: the import streams each file in chunks, and the memory it keeps per file is small. A folder of a few thousand files should stay well under 64 MB. A folder of tens of thousands of files is not measured. If the limit ever stops an import, the import is interrupted, and the next `import run` reverts it first, as the kill runs above show.
 
-**Docker's VM borrows host memory during an import.** The containers stay small, but while 500 MB passes through the Windows share into the volumes, Docker Desktop's VM (`vmmemWSL`) grows by about 0.8 to 0.9 GB on the host. That is its file cache, and WSL gives it back about two minutes later. On this PC, with 1.5 to 1.9 GiB free, the first kill runs at 500 MB went under the tests' 700 MB floor and were stopped. So the kill test runs with a 100 MB folder, which drew free memory down by at most about 0.6 GB. The full-size load test stands as the load proof. On a PC this tight, import large folders while little else is running.
+**Docker's VM borrows host memory during an import.** The containers stay small, but while 500 MB passes through the Windows share into the volumes, Docker Desktop's VM (`vmmemWSL`) grows by about 0.8 to 0.9 GB on the host. That is its file cache, and WSL gives it back about two minutes later. On this PC, with 1.5 to 1.9 GiB free, the first kill runs at 500 MB went under the tests' 700 MB floor and were stopped. So the kill runs moved first to 100 MB, then, with even less memory free, to about 50 MB in many small files. In the last run free memory still fell to 749 MB, just above the floor. The full-size load test stands as the load proof. On a PC this tight, import large folders while little else is running.
 
