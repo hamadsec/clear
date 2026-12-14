@@ -11,8 +11,9 @@ the log and flushed: the capture is acknowledged. On a connection error or a 5xx
 capture is sent again, with the same `client_capture_id`, until it gets 201 or 200. Any other
 answer stops the load with exit code 2.
 
-Every attempt that got an answer is appended to the times file: `kind status seconds`, the
-time from sending the capture to receiving the answer.
+Every attempt that got an answer is appended to the times file: `kind status seconds sent`,
+the time from sending the capture to receiving the answer, and the wall-clock time (Unix
+seconds) it was sent, so a test can pick the captures made while something else ran.
 
 The load stops between captures once the stop file exists, so it never leaves a capture
 half-sent: every capture it began is either acknowledged or still being re-sent.
@@ -74,6 +75,7 @@ def send(
     attempts = 0
     while True:
         attempts += 1
+        sent_at = time.time()
         started = time.perf_counter()
         try:
             if kind == "text":
@@ -89,7 +91,7 @@ def send(
             r = None
         if r is not None:
             seconds = time.perf_counter() - started
-            times.write(f"{kind}\t{r.status_code}\t{seconds:.4f}\n")
+            times.write(f"{kind}\t{r.status_code}\t{seconds:.4f}\t{sent_at:.3f}\n")
             times.flush()
             if r.status_code in (200, 201):
                 return r.json(), r.status_code, attempts

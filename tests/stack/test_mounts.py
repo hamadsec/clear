@@ -139,7 +139,7 @@ def test_import_runs_only_by_hand_and_sees_no_source_of_its_own(cfg: dict) -> No
     assert imp.get("profiles") == ["import"]
     assert imp["entrypoint"] == ["python", "-m", "clear", "import"]
     assert imp.get("restart") == "no"
-    assert _bytes(imp["mem_limit"]) == _bytes("128m")
+    assert _bytes(imp["mem_limit"]) == _bytes("64m")  # twice the Task 8 peak, rounded up
     assert imp["depends_on"]["api"]["condition"] == "service_healthy"
     assert imp.get("stop_grace_period") == "30s"  # time to revert on SIGTERM (pre-flight F15)
     assert not imp.get("secrets")

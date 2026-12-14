@@ -175,7 +175,8 @@ services:
     network_mode: none
     # Time to undo a stopped import (SIGTERM stops it like Ctrl-C); longer is undone next run.
     stop_grace_period: 30s
-    mem_limit: 128m
+    # Twice the measured peak (29.9 MB, docs/measurements.md), rounded up to 32 MB steps.
+    mem_limit: 64m
 
 networks:
   edge: {}

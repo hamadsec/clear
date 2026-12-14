@@ -304,24 +304,29 @@ def wait_for_first_backup(stack: Stack, deadline_s: float = 120) -> None:
     raise AssertionError("the first backup did not finish: " + stack.logs("backup"))
 
 
+def bring_up(s: Stack) -> None:
+    """The whole stack up, the passphrase set, signed in, and the first backup done."""
+    up = s.compose("up", "-d", "--wait", "--wait-timeout", "180")
+    assert up.returncode == 0, up.stderr + s.logs()
+    s.wait_healthy()
+    done = s.clear(
+        "api",
+        "set-passphrase",
+        input_text=f"{PASSPHRASE}\n{PASSPHRASE}\n",
+        extra_env={"CLEAR_PASSPHRASE_STDIN": "1"},
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    s.sign_in()
+    wait_for_first_backup(s)
+    report_memory("with the stack up")
+
+
 @pytest.fixture(scope="session")
 def stack(built: None, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stack]:
     require_memory()
     s = make_project(tmp_path_factory.mktemp("stack"))
     try:
-        up = s.compose("up", "-d", "--wait", "--wait-timeout", "180")
-        assert up.returncode == 0, up.stderr + s.logs()
-        s.wait_healthy()
-        done = s.clear(
-            "api",
-            "set-passphrase",
-            input_text=f"{PASSPHRASE}\n{PASSPHRASE}\n",
-            extra_env={"CLEAR_PASSPHRASE_STDIN": "1"},
-        )
-        assert done.returncode == 0, done.stdout + done.stderr
-        s.sign_in()
-        wait_for_first_backup(s)
-        report_memory("with the stack up")
+        bring_up(s)
         yield s
     finally:
         s.down()

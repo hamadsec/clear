@@ -69,6 +69,12 @@ def test_fr_14_12_estimate_counts_and_fits(src: Path, cfg: Config) -> None:
     assert e.free_bytes > 0
 
 
+def test_fr_14_12_per_file_cost_is_the_measured_one_rounded_up() -> None:
+    # Task 8 measured 0.0144 and 0.0175 s a file on the owner's PC (docs/measurements.md).
+    # Rounded up: the estimate came out 13 % and 36 % over the real time, the side to err on.
+    assert PER_FILE_SECONDS == 0.02
+
+
 def test_d3_estimate_for_one_group_still_shows_the_whole_folder(src: Path, cfg: Config) -> None:
     e = estimate(cfg, src, frozenset({"notes"}))
     assert set(e.by_kind) == {"note"}

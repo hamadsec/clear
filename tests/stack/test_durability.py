@@ -409,7 +409,7 @@ def test_nfr_1_1_capture_answers_within_two_seconds(stack: Stack, tmp_path: Path
         load.kill()
     times: dict[str, list[float]] = {"text": [], "file": []}
     for line in load.times.read_text(encoding="utf-8").splitlines():
-        kind, status, seconds = line.split("\t")
+        kind, status, seconds = line.split("\t")[:3]
         if status == "201":
             times[kind].append(float(seconds))
     services = sorted(k for k in {*idle, *busy} if not k.startswith("_"))

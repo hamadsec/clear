@@ -29,7 +29,9 @@ from clear.items import storable_name
 from clear.migrate import require_schema
 from clear.stores import Store, db_path
 
-# Seconds each file costs beyond reading its bytes (rows, fsync, the check). Task 8 measures it.
+# Seconds each file costs beyond reading its bytes: rows, fsync, the checks, the walk and the
+# report. Task 8 measured 0.0144 and 0.0175 s on this PC, with captures running alongside
+# (docs/measurements.md); rounded up, so the estimate errs long rather than short.
 PER_FILE_SECONDS = 0.02
 # At most this much of the folder is read to measure how fast it reads.
 READ_SAMPLE_BYTES = 64 * 1024 * 1024
