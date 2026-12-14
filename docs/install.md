@@ -146,7 +146,7 @@ docker compose run --rm -v "C:\path\to\folder:/source:ro" import run --name "my 
 
 Each shows the estimate and asks you to type `yes`. Nothing shows in Clear until the whole batch is copied and checked. At the end it says how many files were imported, skipped or failed, gives the import's id, and says where its report is: a Markdown file in the `import-reports` folder of your install folder.
 
-If an import stops part way (you press Ctrl-C, or the computer restarts), none of it shows in Clear, and the next `import run` undoes what it left before it starts.
+If an import stops part way (you press Ctrl-C, or the computer restarts), none of it shows in Clear, and the next `import run` undoes what it left before it starts. Straight after such a stop, `import run` can still say another import is running: if nothing is, wait a minute and run it again.
 
 ### See, read and undo imports
 

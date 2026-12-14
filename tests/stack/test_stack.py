@@ -16,6 +16,7 @@ import pytest
 from tests.stack.conftest import (
     COMPOSE_FILE,
     PASSPHRASE,
+    TEST_TAG,
     Stack,
     make_project,
     report_memory,
@@ -167,7 +168,7 @@ def test_security_headers_and_unknown_version(stack: Stack) -> None:
     page = c.get("/")
     assert page.status_code == 200
     assert "Clear is running" in page.text
-    assert "0.1.0" in page.text
+    assert TEST_TAG in page.text
     for r in (page, c.get("/v1/meta"), c.get("/some/page/the/app/routes")):
         assert r.headers["content-security-policy"] == "default-src 'self'"
         assert r.headers["x-content-type-options"] == "nosniff"

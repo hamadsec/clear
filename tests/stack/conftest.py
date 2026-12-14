@@ -24,7 +24,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_FILE = ROOT / "compose.yaml"
-ENGINE_IMAGE = "ghcr.io/hamadsec/clear-engine:0.1.0"
+# The tag every stack test builds. Never a released version: a test build under a release tag
+# would replace the real image for any `docker compose run` on this PC (run does not pull).
+TEST_TAG = "0.0.0-test"
+ENGINE_IMAGE = f"ghcr.io/hamadsec/clear-engine:{TEST_TAG}"
 PASSPHRASE = "made-up stack test passphrase"  # noqa: S105 - made up, throwaway stack
 MIN_FREE_BYTES = 1536 * 1024 * 1024
 # Short cycles so heartbeats and the status page settle within seconds.
@@ -61,7 +64,7 @@ def docker(
 def compose_env(**values: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLEAR_")}
     env["MSYS_NO_PATHCONV"] = "1"
-    env["CLEAR_VERSION"] = "0.1.0"  # the tag the tests build, whatever a local .env says
+    env["CLEAR_VERSION"] = TEST_TAG  # the tag the tests build, whatever a local .env says
     env.update(values)
     return env
 

@@ -99,7 +99,7 @@ Tests: `tests/stack/test_import_stack.py::test_fr_14_11_capture_unblocked_while_
 |---|---|
 | Date | 2026-12-14 |
 | Host memory free before each import | 1.84 GiB and 1.71 GiB (load test); 1.64, 1.69 and 1.53 GiB (kill runs) |
-| Other containers | The owner's own Clear install was running; Immich was stopped |
+| Other containers | The owner's own Clear install was running; other apps' containers were stopped |
 
 ### Capture is not blocked by an import (FR-14.11, NFR-1.1)
 
