@@ -869,7 +869,10 @@ def _interpret_show(item_id: str) -> int:
 
     conns = _api_stores(load_config())
     try:
-        audit = AuditLog(conns[Store.AUDIT], SERVICE_API)
+        # The attempt is recorded before the read, found or not (Task 9 M3).
+        AuditLog(conns[Store.AUDIT], SERVICE_API).append(
+            actor=OWNER_ACTOR, purpose="view", op="interpret.read", item_id=item_id
+        )
         locked = (
             conns[Store.LOCKED].execute("SELECT 1 FROM item WHERE id = ?", (item_id,)).fetchone()
         )
@@ -877,8 +880,6 @@ def _interpret_show(item_id: str) -> int:
             shown: dict[str, Any] | None = overview.locked_view(item_id)
         else:
             shown = overview.item_interpretation(conns[Store.HOLDINGS], item_id)
-        if shown is not None:
-            audit.append(actor=OWNER_ACTOR, purpose="view", op="interpret.read", item_id=item_id)
     finally:
         for c in conns.values():
             c.close()

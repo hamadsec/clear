@@ -366,6 +366,9 @@ def test_locked_item_interpretation_says_never_sent(
     assert client.post(f"/v1/items/{item}/reinterpret").status_code == 409
     reads = [a for a in audit_rows() if a["op"] == "interpret.read"]
     assert [(a["purpose"], a["item_id"]) for a in reads] == [("view", item)]
+    # The refused attempt is recorded too (Task 9 M4).
+    queued = [a for a in audit_rows() if a["op"] == "interpret.queue"]
+    assert [(a["purpose"], a["item_id"]) for a in queued] == [("owner", item)]
 
 
 def test_flags_are_shown_without_their_quotes(client: TestClient, worker_once: WorkerOnce) -> None:

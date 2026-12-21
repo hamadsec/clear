@@ -242,7 +242,8 @@ def test_queue_and_show(
         ops = [r["op"] for r in audit.execute("SELECT op FROM audit WHERE service = 'api'")]
     finally:
         audit.close()
-    assert ops.count("interpret.read") == 2 and ops.count("interpret.queue") == 1
+    # Every attempt is recorded before the read, the one for a missing item too (Task 9 M3).
+    assert ops.count("interpret.read") == 3 and ops.count("interpret.queue") == 1
 
 
 # --- settings --------------------------------------------------------------------------------

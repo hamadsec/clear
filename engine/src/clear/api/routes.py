@@ -686,6 +686,10 @@ async def post_reinterpret(item_id: str, db: Db, actor: Owner) -> Reinterpreting
     def work() -> bool:
         stores = db.item_stores()
         if stores[Store.LOCKED].get(item_id) is not None:
+            # A refused attempt is an attempt all the same (Task 9 M4).
+            db.audit().append(
+                actor=actor.name, purpose="owner", op="interpret.queue", item_id=item_id
+            )
             raise locked_item()
         if stores[Store.HOLDINGS].get(item_id) is None:
             return False
