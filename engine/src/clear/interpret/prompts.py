@@ -40,14 +40,14 @@ DERIVE_PROMPT = (
 )
 
 READ_VERSION = "read-2026-12-21"
-# Phase 0's reading prompt, verbatim (clear-spikes/models/run.py).
+# Phase 0's reading prompt, verbatim.
 READ_PROMPT = (
     "Transcribe all text in this document exactly as written, in its original language. "
     "Do not translate, summarise or add anything."
 )
 
 TRANSCRIBE_VERSION = "transcribe-2026-12-21"
-# Phase 0's transcription prompt, verbatim (clear-spikes/models/run.py).
+# Phase 0's transcription prompt, verbatim.
 TRANSCRIBE_PROMPT = (
     "Transcribe this recording word for word. Write each language in its own script "
     "(Urdu in Urdu script). Do not translate, summarise or add anything."
