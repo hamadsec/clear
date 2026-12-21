@@ -1,47 +1,45 @@
 """Reading by code: what each item has to read, and the text of PDF and Word files.
 
 `plan_for` is a fixed table (no plugin mechanism, SRS 14). Text items are data: they are never
-run, rendered or parsed as HTML (STATE item 7). PDF text is read by pypdf in a child process with
-its own memory, time and output caps (`_pdf_child.py`), so a hostile PDF ends the child and never
-the worker. Word text is read here with the standard library only, as a stream, with every size
-bounded before it is read. No content goes to a log or into an error's text: a `NotReadable`
-carries only one of the fixed sentences below.
+run, rendered or parsed as HTML (STATE item 7). PDF and Word text are read in a child process
+(`_read_child.py`) with its own memory, time and output caps, sealed against opening any file or
+socket once the file is open, so a hostile file ends the child and never the worker: no PDF or
+Word content is parsed inside the worker (review C-A). No content goes to a log or into an
+error's text: a `NotReadable` carries only one of the fixed sentences below.
 """
 
 import json
-import struct
 import subprocess
 import sys
 import tempfile
-import time
-import xml.etree.ElementTree as ET
-import zipfile
-import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, Literal
+from typing import Any, Literal
 
 from clear.interpret.points import IMAGE_TYPES, PHOTO_TYPE
 from clear.items import Item
 
 Plan = Literal["derive_text", "read_image", "transcribe", "pdf", "docx", "nothing"]
+ChildKind = Literal["pdf", "docx"]
 
 PDF_MAX_PAGES = 300
 TEXT_MAX_CHARS = 1_000_000
 DOCX_XML_MAX_BYTES = 30 * 1024 * 1024
 PDF_CHILD_MEMORY = 256 * 1024 * 1024
 PDF_CHILD_SECONDS = 60
-# A Word file's directory: a real one has tens of entries. Checked before zipfile lists it, so a
-# hostile directory of millions of entries is never held in memory.
+# The Word child's address space. It starts at about 24 MB (Python with zipfile and
+# ElementTree, measured in the engine image) and a streamed parse of a real document needs a few
+# MB more, plus the text kept (at most TEXT_MAX_CHARS). 96 MiB is half the worker's 192 MB, so a
+# hostile file that fills it cannot take the worker's container past its limit.
+DOCX_CHILD_MEMORY = 96 * 1024 * 1024
+DOCX_CHILD_SECONDS = 30
+# A Word file's directory: a real one has tens of entries. Checked before zipfile lists it.
 DOCX_MAX_ENTRIES = 10_000
 DOCX_DIR_MAX_BYTES = 1024 * 1024
-# Element nesting in word/document.xml. Word's own is far under 100 (tables in text boxes);
-# past this, expat's open-tag stack would grow with the input inside the worker (review C1).
+# Element nesting in word/document.xml. Word's own is far under 100 (tables in text boxes).
 DOCX_MAX_DEPTH = 256
-# Wall time for the in-process Word parse, checked between 64 KiB chunks.
-DOCX_PARSE_SECONDS = 30
 
-PDF_CHILD = Path(__file__).with_name("_pdf_child.py")
+READ_CHILD = Path(__file__).with_name("_read_child.py")
 WORD = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 NO_FILE = "a file Clear cannot read"
@@ -55,7 +53,6 @@ TOO_LARGE = "too large or too complex to read"
 PAGES_CUT = f"only the first {PDF_MAX_PAGES} pages were read"
 
 _CHILD_EXIT_TOO_LARGE = 3
-_READ_CHUNK = 64 * 1024
 
 
 class NotReadable(Exception):
@@ -105,25 +102,37 @@ def plan_for(item: Item) -> tuple[Plan, str | None]:
     return "nothing", NO_READER
 
 
-# --- PDF --------------------------------------------------------------------------------------
+# --- the child -------------------------------------------------------------------------------
 
 
-def child_command(path: Path) -> list[str]:
+def _limits(kind: ChildKind) -> dict[str, int]:
+    if kind == "pdf":
+        return {
+            "memory": PDF_CHILD_MEMORY,
+            "seconds": PDF_CHILD_SECONDS,
+            "max_chars": TEXT_MAX_CHARS,
+            "max_pages": PDF_MAX_PAGES,
+        }
+    return {
+        "memory": DOCX_CHILD_MEMORY,
+        "seconds": DOCX_CHILD_SECONDS,
+        "max_chars": TEXT_MAX_CHARS,
+        "xml_max_bytes": DOCX_XML_MAX_BYTES,
+        "max_depth": DOCX_MAX_DEPTH,
+        "max_entries": DOCX_MAX_ENTRIES,
+        "max_dir_bytes": DOCX_DIR_MAX_BYTES,
+    }
+
+
+def child_command(kind: ChildKind, path: Path) -> list[str]:
     """The child, by file path under -I (pre-flight F3). Only the path crosses, never bytes."""
-    return [
-        sys.executable,
-        "-I",
-        str(PDF_CHILD),
-        str(path),
-        str(PDF_CHILD_MEMORY),
-        str(PDF_MAX_PAGES),
-        str(TEXT_MAX_CHARS),
-        str(PDF_CHILD_SECONDS),
-    ]
+    limits = json.dumps(_limits(kind))
+    return [sys.executable, "-I", str(READ_CHILD), kind, str(path), limits]
 
 
-def pdf_text(path: Path) -> PdfText:
-    """The text of a PDF, read by pypdf in a child process. Raises NotReadable."""
+def _run_child(kind: ChildKind, path: Path, unreadable: str) -> dict[str, Any]:
+    """The child's reply. Raises NotReadable, always outside a handler."""
+    seconds = PDF_CHILD_SECONDS if kind == "pdf" else DOCX_CHILD_SECONDS
     out_cap = TEXT_MAX_CHARS * 6 + 65536  # JSON escaping: at worst 6 bytes a character
     # Output goes to an unnamed temporary file, not a pipe: the child's RLIMIT_FSIZE bounds it,
     # and the parent reads at most out_cap + 1 bytes. stderr (pypdf's warnings) is discarded.
@@ -131,13 +140,13 @@ def pdf_text(path: Path) -> PdfText:
         returncode: int | None = None
         try:
             returncode = subprocess.run(  # noqa: S603  our own script, by path, no shell
-                child_command(path),
+                child_command(kind, path),
                 # No environment from the worker (review M3); C.UTF-8 pins stdout's encoding.
                 env={"LANG": "C.UTF-8"},
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=subprocess.DEVNULL,
-                timeout=PDF_CHILD_SECONDS,
+                timeout=seconds,
                 check=False,
             ).returncode
         except subprocess.TimeoutExpired:
@@ -151,20 +160,34 @@ def pdf_text(path: Path) -> PdfText:
     if len(raw) > out_cap:
         raise NotReadable(TOO_LARGE)
     if returncode != 0:
-        raise NotReadable(NOT_PDF)
-    return _parse_child(raw)
+        raise NotReadable(unreadable)
+    return _reply(raw, unreadable)
 
 
-def _parse_child(raw: bytes) -> PdfText:
+def _reply(raw: bytes, unreadable: str) -> dict[str, Any]:
     reply: object = None
     try:
         reply = json.loads(raw)
     except ValueError:
         pass  # raised below, outside the handler: JSONDecodeError.doc holds the output
     if not isinstance(reply, dict):
-        raise NotReadable(NOT_PDF)
+        raise NotReadable(unreadable)
     if reply.get("error") == "encrypted":
         raise NotReadable(PROTECTED)
+    if "error" in reply:
+        raise NotReadable(unreadable)
+    return reply
+
+
+# --- PDF --------------------------------------------------------------------------------------
+
+
+def pdf_text(path: Path) -> PdfText:
+    """The text of a PDF, read by pypdf in the child. Raises NotReadable."""
+    return _parse_child(_run_child("pdf", path, NOT_PDF))
+
+
+def _parse_child(reply: dict[str, Any]) -> PdfText:
     text, pages, scanned = reply.get("text"), reply.get("pages"), reply.get("scanned")
     truncated = reply.get("truncated")
     if not (
@@ -185,180 +208,11 @@ def _parse_child(raw: bytes) -> PdfText:
 
 # --- Word -------------------------------------------------------------------------------------
 
-_W_NAMESPACES = (
-    "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
-    "http://purl.oclc.org/ooxml/wordprocessingml/main",  # Strict Open XML
-)
-_P = frozenset(f"{{{ns}}}p" for ns in _W_NAMESPACES)
-_T = frozenset(f"{{{ns}}}t" for ns in _W_NAMESPACES)
-_TAB = frozenset(f"{{{ns}}}tab" for ns in _W_NAMESPACES)
-_BR = frozenset(f"{{{ns}}}br" for ns in _W_NAMESPACES)
-# Alternate content repeats a text box in its fallback; only the first choice is read.
-_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
-
-_EOCD = struct.Struct("<4s4H2LH")
-_EOCD_SIG = b"PK\x05\x06"
-_ZIP64_LOCATOR_SIG = b"PK\x06\x07"
-
-
-class _Refused(Exception):
-    pass
-
-
-class _TooDeep(Exception):
-    pass
-
-
-class _WordText:
-    """An ElementTree parser target that keeps only paragraph text. Nothing else is built, so
-    memory follows the text kept (at most about `max_chars`), not the size of the XML."""
-
-    def __init__(self, max_chars: int) -> None:
-        self.max_chars = max_chars
-        self.size = 0
-        self.out: list[str] = []
-        self.open: list[list[str]] = []
-        self.paragraphs = 0
-        self.in_t = 0
-        self.skip = 0
-        self.done = False  # past the cap: nothing more is kept
-        self.depth = 0
-
-    def _add(self, s: str) -> None:
-        if self.open and not self.skip and self.size <= self.max_chars:
-            self.open[-1].append(s)
-            self.size += len(s)
-
-    def start(self, tag: str, attrib: dict[str, str]) -> None:
-        self.depth += 1
-        if self.depth > DOCX_MAX_DEPTH:
-            raise _TooDeep
-        if tag == _FALLBACK:
-            self.skip += 1
-        elif tag in _P:
-            self.open.append([])
-        elif tag in _T:
-            self.in_t += 1
-        elif tag in _TAB:
-            self._add("\t")
-        elif tag in _BR:
-            self._add("\n")
-
-    def end(self, tag: str) -> None:
-        self.depth -= 1
-        if tag == _FALLBACK:
-            self.skip -= 1
-        elif tag in _P and self.open:
-            text = "".join(self.open.pop())
-            if self.skip or self.done:
-                return
-            if self.paragraphs:
-                self.out.append("\n")
-                self.size += 1
-            self.out.append(text)
-            self.paragraphs += 1
-            self.done = self.size > self.max_chars
-        elif tag in _T:
-            self.in_t -= 1
-
-    def data(self, data: str) -> None:
-        if self.in_t:
-            self._add(data)
-
-    def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
-        # A Word part never has a DOCTYPE. Refusing it refuses every entity declaration, so
-        # neither entity expansion ("billion laughs") nor an external entity is ever reached.
-        raise _Refused
-
-    def close(self) -> None:
-        pass
-
-    def text(self) -> str:
-        return "".join(self.out)[: self.max_chars]
-
-
-def _check_directory(f: BinaryIO) -> None:
-    """Bound the zip directory before zipfile reads it, finding the end record the way zipfile
-    does (no comment first, else the last signature in the final 64 KiB)."""
-    f.seek(0, 2)
-    size = f.tell()
-    if size < _EOCD.size:
-        raise NotReadable(NOT_WORD)
-    f.seek(size - _EOCD.size)
-    tail = f.read(_EOCD.size)
-    base = size - _EOCD.size
-    if not (tail[:4] == _EOCD_SIG and tail[-2:] == b"\x00\x00"):
-        start = max(size - (1 << 16) - _EOCD.size, 0)
-        f.seek(start)
-        tail = f.read()
-        at = tail.rfind(_EOCD_SIG)
-        if at < 0 or len(tail) - at < _EOCD.size:
-            raise NotReadable(NOT_WORD)
-        tail, base = tail[at:], start + at
-    _, _, _, _, entries, dir_size, dir_offset, _ = _EOCD.unpack_from(tail)
-    if base >= 20:
-        f.seek(base - 20)
-        if f.read(4) == _ZIP64_LOCATOR_SIG:
-            raise NotReadable(TOO_LARGE)  # zipfile would take the zip64 sizes instead
-    if entries == 0xFFFF or dir_size == 0xFFFFFFFF or dir_offset == 0xFFFFFFFF:
-        raise NotReadable(TOO_LARGE)
-    if entries > DOCX_MAX_ENTRIES or dir_size > DOCX_DIR_MAX_BYTES:
-        raise NotReadable(TOO_LARGE)
-    f.seek(0)
-
 
 def docx_text(path: Path) -> str:
-    """The text of a Word (.docx) file: paragraphs joined by newlines. Raises NotReadable.
-
-    The NotReadable is raised after every handler has ended, so no parser or zip error (whose
-    text or attributes can hold part of the file) rides along on its context."""
-    reason: str
-    try:
-        return _docx_text(path)
-    except NotReadable as e:
-        reason = e.reason
-    except MemoryError, _TooDeep:
-        reason = TOO_LARGE
-    except (
-        _Refused,
-        ET.ParseError,
-        zipfile.BadZipFile,
-        zipfile.LargeZipFile,
-        zlib.error,
-        NotImplementedError,
-        RuntimeError,
-        EOFError,
-        OSError,
-        ValueError,
-        UnicodeError,
-        struct.error,
-    ):
-        reason = NOT_WORD
-    raise NotReadable(reason)
-
-
-def _docx_text(path: Path) -> str:
-    with path.open("rb") as f:
-        _check_directory(f)
-        with zipfile.ZipFile(f) as z:
-            if "word/document.xml" not in z.namelist():
-                raise NotReadable(NOT_WORD)
-            info = z.getinfo("word/document.xml")
-            if info.file_size > DOCX_XML_MAX_BYTES:
-                raise NotReadable(TOO_LARGE)
-            if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-                raise NotReadable(NOT_WORD)
-            target = _WordText(TEXT_MAX_CHARS)
-            # Safe here (S314): the target builds no tree, any DOCTYPE is refused, and the
-            # engine image's expat is at least 2.7.2 (test_expat_is_safe_version).
-            parser = ET.XMLParser(target=target)  # noqa: S314
-            read = 0
-            deadline = time.monotonic() + DOCX_PARSE_SECONDS
-            with z.open(info) as part:
-                while chunk := part.read(_READ_CHUNK):
-                    read += len(chunk)
-                    if read > DOCX_XML_MAX_BYTES or time.monotonic() >= deadline:
-                        raise NotReadable(TOO_LARGE)
-                    parser.feed(chunk)
-            parser.close()
-            return target.text()
+    """The text of a Word (.docx) file, paragraphs joined by newlines, read by the standard
+    library in the child. Raises NotReadable."""
+    text = _run_child("docx", path, NOT_WORD).get("text")
+    if not isinstance(text, str):
+        raise NotReadable(NOT_WORD)
+    return text[:TEXT_MAX_CHARS]

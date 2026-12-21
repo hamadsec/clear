@@ -291,7 +291,7 @@ def test_no_pdf_text_reaches_a_log(tmp_path: Path, capfd: pytest.CaptureFixture[
 def fake_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
     script = tmp_path / "fake_child.py"
     script.write_text(body, encoding="utf-8")
-    monkeypatch.setattr(readers, "PDF_CHILD", script)
+    monkeypatch.setattr(readers, "READ_CHILD", script)
 
 
 def test_review_focus_2_pdf_child_is_killed_on_time(
@@ -397,17 +397,32 @@ def test_limits_are_the_planned_values() -> None:
     assert readers.PDF_CHILD_SECONDS == 60
 
 
-def test_pdf_child_runs_isolated_by_file_path(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kind", ["pdf", "docx"])
+def test_read_child_runs_isolated_by_file_path(tmp_path: Path, kind: Any) -> None:
     # Pre-flight F3: by path under -I, so PYTHONPATH and the working folder play no part, and
     # the parent passes a path, never the file's bytes.
-    command = readers.child_command(tmp_path / "x.pdf")
-    assert command[:3] == [sys.executable, "-I", str(INTERPRET / "_pdf_child.py")]
+    command = readers.child_command(kind, tmp_path / "x")
+    assert command[:3] == [sys.executable, "-I", str(INTERPRET / "_read_child.py")]
     assert "-m" not in command
-    assert command[3] == str(tmp_path / "x.pdf")
+    assert command[3:5] == [kind, str(tmp_path / "x")]
+    assert json.loads(command[5])["memory"] in (256 << 20, 96 << 20)
 
 
-def test_pdf_child_imports_only_the_standard_library_and_pypdf() -> None:
-    names = imported(INTERPRET / "_pdf_child.py")
+def test_word_child_memory_cap_sits_well_under_the_worker() -> None:
+    # Review C-A: the worker's mem_limit is 192 MB (compose.yaml); the Word child gets half.
+    assert readers.DOCX_CHILD_MEMORY == 96 * 1024 * 1024
+    assert readers.DOCX_CHILD_SECONDS == 30
+
+
+def test_no_word_parsing_in_the_worker() -> None:
+    # Review C-A: the parent module has no Word path left to call by mistake.
+    names = imported(INTERPRET / "readers.py")
+    assert not names & {"zipfile", "xml.etree.ElementTree", "xml.parsers.expat", "pyexpat"}
+    assert not hasattr(readers, "_docx_text") and not hasattr(readers, "_WordText")
+
+
+def test_read_child_imports_only_the_standard_library_and_pypdf() -> None:
+    names = imported(INTERPRET / "_read_child.py")
     assert not any(n == "clear" or n.startswith("clear.") for n in names)
     assert {n.split(".")[0] for n in names} <= {
         "json",
@@ -419,13 +434,16 @@ def test_pdf_child_imports_only_the_standard_library_and_pypdf() -> None:
         "typing",
         "codecs",
         "importlib",
+        "struct",
+        "xml",
+        "zipfile",
     }
 
 
 def test_pdf_child_sets_its_limits_before_pypdf_is_imported() -> None:
     # Pre-flight F17: oom_score_adj 1000 and RLIMIT_AS come first, so the kernel kills the child,
     # never the worker, and pypdf never runs unbounded.
-    source = (INTERPRET / "_pdf_child.py").read_text(encoding="utf-8")
+    source = (INTERPRET / "_read_child.py").read_text(encoding="utf-8")
     first_pypdf = source.index("import pypdf") if "import pypdf" in source else None
     first_pypdf = source.index("from pypdf") if first_pypdf is None else first_pypdf
     for limit in ("oom_score_adj", "RLIMIT_AS", "RLIMIT_CPU", "RLIMIT_FSIZE"):
@@ -441,7 +459,7 @@ def test_pdf_child_is_first_for_the_oom_killer(tmp_path: Path) -> None:
     pdf = write_pdf(tmp_path / "x.pdf", w)
     script = tmp_path / "peek.py"
     # Run the real child's set-up, then report what the kernel sees.
-    child = (INTERPRET / "_pdf_child.py").read_text(encoding="utf-8")
+    child = (INTERPRET / "_read_child.py").read_text(encoding="utf-8")
     script.write_text(
         child.replace(
             "        import pypdf\n",
@@ -452,7 +470,7 @@ def test_pdf_child_is_first_for_the_oom_killer(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     done = subprocess.run(  # noqa: S603
-        [sys.executable, "-I", str(script), str(pdf), str(256 << 20), "300", "100"],
+        [sys.executable, "-I", str(script), *readers.child_command("pdf", pdf)[3:]],
         capture_output=True,
         timeout=60,
         check=False,
@@ -651,7 +669,7 @@ def test_expat_is_safe_version() -> None:
 
 
 def test_readers_never_name_the_locked_store() -> None:
-    for name in ("readers.py", "_pdf_child.py"):
+    for name in ("readers.py", "_read_child.py"):
         source = (INTERPRET / name).read_text(encoding="utf-8")
         assert "/data/locked" not in source
         assert "locked_root" not in source
@@ -713,63 +731,101 @@ def test_docx_at_a_real_depth_is_read(tmp_path: Path) -> None:
 
 
 def test_docx_parse_time_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(readers, "DOCX_PARSE_SECONDS", 0)
-    path = write_docx(tmp_path / "t.docx", document_xml("<w:p/>" * 20_000))
+    fake_child(tmp_path, monkeypatch, "import time\ntime.sleep(60)\n")
+    monkeypatch.setattr(readers, "DOCX_CHILD_SECONDS", 1)
+    started = time.monotonic()
     with pytest.raises(NotReadable) as e:
-        docx_text(path)
+        docx_text(tmp_path / "any.docx")
     assert e.value.reason == "too large or too complex to read"
+    assert time.monotonic() - started < 10
 
 
-def test_pdf_child_gets_no_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def measure_worker(call: Any) -> tuple[NotReadable, int, float]:
+    """Run a reader; return its NotReadable, the worker's own traced peak and the time."""
+    tracemalloc.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(NotReadable) as e:
+            call()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    return e.value, peak, time.monotonic() - started
+
+
+def test_review_ca_one_element_with_a_million_attributes(tmp_path: Path) -> None:
+    """11 MB of XML in a few KB of zip, all inside one element: in the worker this peaked at
+    315 MB. In the child it hits the 96 MiB cap; the worker's own memory does not move."""
+    attrs = " ".join(f'a{n}=""' for n in range(1_000_000))
+    path = write_docx(tmp_path / "attrs.docx", document_xml(f"<w:p {attrs}/>"))
+    del attrs
+    assert path.stat().st_size < 3_000_000
+    error, peak, seconds = measure_worker(lambda: docx_text(path))
+    assert error.reason == "too large or too complex to read"
+    assert peak < 4 * 1024 * 1024, peak
+    assert seconds < 35
+
+
+def test_review_ca_a_huge_tag_name(tmp_path: Path) -> None:
+    """A 29 MB tag name (228 MB in the worker before): the child's cap ends it."""
+    name = "w" * 29_000_000
+    path = write_docx(tmp_path / "tag.docx", document_xml(f"<{name}/>"))
+    del name
+    error, peak, seconds = measure_worker(lambda: docx_text(path))
+    assert error.reason == "too large or too complex to read"
+    assert peak < 4 * 1024 * 1024, peak
+    assert seconds < 35
+
+
+def test_read_child_gets_no_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Review M3: nothing of the worker's environment reaches the child.
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-made-up")
     monkeypatch.setenv("CLEAR_MADE_UP_SECRET", "made-up")
     fake_child(
         tmp_path,
         monkeypatch,
-        "import json, os\nprint(json.dumps({'error': 'unreadable', 'env': sorted(os.environ)}))\n",
+        "import json, os\nprint(json.dumps({'text': json.dumps(sorted(os.environ))}))\n",
     )
-    seen = tmp_path / "seen.json"
-    real_parse = readers._parse_child
-
-    def keep(raw: bytes) -> PdfText:
-        seen.write_bytes(raw)
-        return real_parse(raw)
-
-    monkeypatch.setattr(readers, "_parse_child", keep)
-    with pytest.raises(NotReadable):
-        pdf_text(tmp_path / "any.pdf")
-    env = json.loads(seen.read_bytes())["env"]
+    env = json.loads(docx_text(tmp_path / "any.docx"))
     assert set(env) <= {"LANG", "LC_CTYPE"}, env
 
 
-def test_pdf_child_cannot_open_a_file_or_socket_once_the_pdf_is_loaded(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kind", ["pdf", "docx"])
+def test_read_child_cannot_open_a_file_or_socket_once_the_file_is_open(
+    tmp_path: Path, kind: Any
+) -> None:
     """Review M3: the child runs as the worker's user, so it could read the key file. Once the
-    PDF is loaded it seals itself (RLIMIT_NOFILE at its lowest free descriptor): pypdf then
-    cannot open any file, the key file included, nor a socket."""
+    file is open it seals itself (RLIMIT_NOFILE at its lowest free descriptor): then no file,
+    the key file included, and no socket can be opened."""
     secret = tmp_path / "made_up_key_file"
     secret.write_text("sk-or-made-up", encoding="ascii")
-    w = PdfWriter()
-    text_page(w, "Made-up text long enough to count as a typed page")
-    pdf = write_pdf(tmp_path / "x.pdf", w)
-    child = (INTERPRET / "_pdf_child.py").read_text(encoding="utf-8")
+    if kind == "pdf":
+        w = PdfWriter()
+        text_page(w, "Made-up text long enough to count as a typed page")
+        path = write_pdf(tmp_path / "x.pdf", w)
+    else:
+        body = "<w:p><w:r><w:t>Made-up text in a Word file</w:t></w:r></w:p>"
+        path = write_docx(tmp_path / "x.docx", document_xml(body))
+    child = (INTERPRET / "_read_child.py").read_text(encoding="utf-8")
+    sealed = "    resource.setrlimit(resource.RLIMIT_NOFILE, (fd, fd))\n"
     probe = (
-        "        import socket\n"
-        "        _seal()\n"
-        "        for _try in (lambda: open(" + repr(str(secret)) + ").read(),\n"
-        "                     lambda: socket.socket()):\n"
-        "            try:\n"
-        "                _try()\n"
-        "                sys.stderr.write('open;')\n"
-        "            except OSError:\n"
-        "                sys.stderr.write('sealed;')\n"
-        "        sys.stderr.flush()\n"
+        "    import socket\n"
+        + sealed
+        + "    for _try in (lambda: open("
+        + repr(str(secret))
+        + ").read(), lambda: socket.socket()):\n"
+        "        try:\n"
+        "            _try()\n"
+        "            sys.stderr.write('open;')\n"
+        "        except OSError:\n"
+        "            sys.stderr.write('sealed;')\n"
+        "    sys.stderr.flush()\n"
     )
-    assert child.count("        _seal()\n") == 1
+    assert child.count(sealed) == 1
     script = tmp_path / "probe.py"
-    script.write_text(child.replace("        _seal()\n", probe), encoding="utf-8")
+    script.write_text(child.replace(sealed, probe), encoding="utf-8")
     done = subprocess.run(  # noqa: S603
-        [sys.executable, "-I", str(script), str(pdf), str(256 << 20), "300", "100", "60"],
+        [sys.executable, "-I", str(script), *readers.child_command(kind, path)[3:]],
         capture_output=True,
         timeout=60,
         check=False,
@@ -778,6 +834,7 @@ def test_pdf_child_cannot_open_a_file_or_socket_once_the_pdf_is_loaded(tmp_path:
     assert json.loads(done.stdout)["text"].startswith("Made-up text")
 
 
-def test_pdf_child_seals_before_reading_pages() -> None:
-    source = (INTERPRET / "_pdf_child.py").read_text(encoding="utf-8")
-    assert source.index("_seal()\n") < source.index(".extract_text(")
+def test_read_child_seals_before_reading() -> None:
+    source = (INTERPRET / "_read_child.py").read_text(encoding="utf-8")
+    assert source.index("_seal(_PDF_MODULES)") < source.index(".extract_text(")
+    assert source.index("_seal(_WORD_MODULES)") < source.index("zipfile.ZipFile(f)")
