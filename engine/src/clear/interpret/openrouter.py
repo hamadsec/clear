@@ -188,19 +188,29 @@ class _Got:
 
 
 def _json(raw: bytes | str) -> Any:
-    """Parse JSON; a malformed or deeply nested text is `not_json` (never RecursionError)."""
+    """Parse JSON; a malformed or deeply nested text is `not_json` (never RecursionError).
+    Raised outside the handler, so the parser's error (which holds the text) is not chained."""
     try:
         return json.loads(raw)
     except ValueError, RecursionError:
-        raise _Bad("not_json") from None
+        pass
+    raise _Bad("not_json")
 
 
 class _Bad(Exception):
-    """A 200 reply that is not usable. `partial` is the reply's text when it had some."""
+    """A 200 reply that is not usable. `partial` is the reply's text when it had some: an
+    attribute only, never in `args`, and taken off before any other error is raised."""
 
-    def __init__(self, kind: ErrorKind, partial: str | None = None) -> None:
+    def __init__(self, kind: ErrorKind) -> None:
+        super().__init__(kind)
         self.kind: ErrorKind = kind
-        self.partial = partial
+        self.partial: str | None = None
+
+
+def _bad_with_text(kind: ErrorKind, text: str) -> _Bad:
+    bad = _Bad(kind)
+    bad.partial = text
+    return bad
 
 
 @dataclass
@@ -570,16 +580,22 @@ class OpenRouter:
             err.partial = partial
             raise err
 
+        # Every failure below is raised after its handler has ended, so no error is chained to
+        # a ModelError: nothing a reply or the transport held can ride along (pre-flight F4).
+        sent_fail: tuple[ErrorKind, str, float, str] | None = None
+        got: _Got | None = None
         try:
             got = self._fetch("POST", path, key, limit, body)
         except _NOT_SENT:
-            fail("unavailable", "not_sent", 0.0, "none")
+            sent_fail = ("unavailable", "not_sent", 0.0, "none")
         except httpx.TransportError:
             # A timeout or a lost connection after the body was sent: it may have been billed.
-            fail("unavailable", "failed", estimate, "estimated")
+            sent_fail = ("unavailable", "failed", estimate, "estimated")
         except _Overrun as o:
             # Past the deadline or the size ceiling: sent, so it may have been billed.
-            fail(o.kind, "failed", estimate, "estimated")
+            sent_fail = (o.kind, "failed", estimate, "estimated")
+        if sent_fail is not None or got is None:
+            fail(*(sent_fail or ("unavailable", "failed", estimate, "estimated")))
         # 5. The outcome. An error status is not billed (pre-flight F14).
         if got.status != 200:
             kind = _kind_for_status(got.status)
@@ -598,10 +614,11 @@ class OpenRouter:
                 status=got.status,
             )
         # 6. A 200: the reported cost, or the estimate when none is reported.
+        reply: Any = None
         try:
             reply = _json(got.body)
         except _Bad:
-            fail("not_json", "failed", estimate, "estimated")
+            reply = None
         if not isinstance(reply, dict):
             fail("not_json", "failed", estimate, "estimated")
         usage = reply.get("usage")
@@ -611,18 +628,22 @@ class OpenRouter:
         raw_provider = reply.get("provider")
         provider = redact(raw_provider)[:100] if isinstance(raw_provider, str) else None
         prompt, completion = _tokens(usage, "prompt_tokens"), _tokens(usage, "completion_tokens")
+        bad_kind: ErrorKind | None = None
+        partial: str | None = None
         try:
             parsed = parse(reply)
         except _Bad as bad:
+            bad_kind, partial, bad.partial = bad.kind, bad.partial, None
+        if bad_kind is not None:
             fail(
-                bad.kind,
+                bad_kind,
                 "failed",
                 cost,
                 basis,
                 provider=provider,
                 prompt=prompt,
                 completion=completion,
-                partial=bad.partial if keep_partial else None,
+                partial=partial if keep_partial else None,
             )
         seconds = time.monotonic() - started
         self._finish(
@@ -651,13 +672,14 @@ def _chat_data(reply: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(content, str) or not content:
         raise _Bad("cut_short")
     if choice.get("finish_reason") != "stop":
-        raise _Bad("cut_short", content)
+        raise _bad_with_text("cut_short", content)
+    data: Any = None
     try:
         data = _json(content)
     except _Bad:
-        raise _Bad("not_json", content) from None
+        data = None
     if not isinstance(data, dict):
-        raise _Bad("not_json", content)
+        raise _bad_with_text("not_json", content)
     return data
 
 

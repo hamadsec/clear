@@ -94,6 +94,11 @@ RISK_SCAN_MAX_CHARS = 512 * 1024
 # Everything else (numbers, true, null, white space) is skipped by the search itself.
 _TOKEN = re.compile(r'"(?:[^"\\]|\\.)*(?:"|\\?\Z)|[{}\[\]:,]', re.DOTALL)
 _QUOTE_TOKEN_MAX = RISK_QUOTE_MAX * 6 + 2  # 600 characters, each up to a six-character escape
+# A second signal that does not depend on the quote marks before it being in step: an object
+# that opens with "op": "flag_risk". It cannot occur unescaped inside a valid JSON string.
+_RISK_OPENING = re.compile(r'\{\s*"op"\s*:\s*"flag_risk"')
+_QUOTE_KEY = re.compile(r'"quote"\s*:\s*"')
+_QUOTE_AFTER_WINDOW = 400  # characters after the op in which the flag's quote is looked for
 
 
 def _risk_of(op: object) -> str | None:
@@ -160,14 +165,17 @@ def risk_in_text(text: str) -> tuple[str, ...]:
         if frame is not None and frame.risk and len(found) < RISK_MAX:
             found.append(frame.quote or "")
 
-    for m in _TOKEN.finditer(text, 0, RISK_SCAN_MAX_CHARS):
+    end = min(len(text), RISK_SCAN_MAX_CHARS)
+    for m in _TOKEN.finditer(text, 0, end):
         tok = m.group()
         top = stack[-1] if stack else None
         if tok[0] == '"':
             if top is None:
                 continue
             if top.value:
-                if top.key == '"op"' and tok == '"flag_risk"':
+                # A value cut off at the end is enough once all of "flag_risk" has arrived.
+                cut_risk = tok == '"flag_risk' and m.end() == end
+                if top.key == '"op"' and (tok == '"flag_risk"' or cut_risk):
                     top.risk = True
                 elif top.key == '"quote"':
                     top.quote = _string(tok)
@@ -188,7 +196,29 @@ def risk_in_text(text: str) -> tuple[str, ...]:
             close(stack.pop())
     while stack:  # cut off: the innermost open object first
         close(stack.pop())
-    return tuple(found)
+    # The second signal. If it sees more flags than the pass above (a stray quote mark threw
+    # the pass out of step), its own findings are used: a flag is never missed for that.
+    openings = _risk_openings(text, end)
+    return tuple(openings if len(openings) > len(found) else found)
+
+
+def _risk_openings(text: str, end: int) -> list[str]:
+    """One linear regex search: every `{"op": "flag_risk"` in the first `end` characters, with
+    the quote that follows it in the next few hundred characters, or "". A malformed reply
+    might make this find a flag in what was meant as another field's text; that errs toward
+    showing the help route, which FR-16.8 prefers to missing a disclosure."""
+    out: list[str] = []
+    for m in _RISK_OPENING.finditer(text, 0, end):
+        if len(out) >= RISK_MAX:
+            break
+        key = _QUOTE_KEY.search(text, m.end(), min(end, m.end() + _QUOTE_AFTER_WINDOW))
+        if key is None:
+            out.append("")
+            continue
+        start = key.end() - 1  # the quote's opening mark
+        value = _TOKEN.match(text, start, min(end, start + _QUOTE_TOKEN_MAX))
+        out.append(_string(value.group()) if value else "")
+    return out
 
 
 def _media_type(media_type: str) -> str:
@@ -297,15 +327,16 @@ def derive(
         if partial is not None:
             e.risk_quotes = risk_in_text(partial)
         raise
+    # Errors are raised after their handler ends, so a ValidationError (which holds the reply)
+    # is never chained to what leaves a point (pre-flight F4).
     try:
         return DeriveProposal.model_validate(from_wire(reply.data)), reply
     except ValidationError as e:
         first = e.errors(include_url=False, include_context=False, include_input=False)[0]
-        raise BadProposal(
-            reply,
-            f"the reply did not match {VOCABULARY} at {_path(tuple(first['loc']))}",
-            risk_in_data(reply.data),
-        ) from None
+        where = _path(tuple(first["loc"]))
+    raise BadProposal(
+        reply, f"the reply did not match {VOCABULARY} at {where}", risk_in_data(reply.data)
+    )
 
 
 # --- points 3 and 4: read and transcribe -----------------------------------------------------
@@ -348,7 +379,8 @@ def _reading(
     try:
         return ReadingOut.model_validate(reply.data), reply
     except ValidationError:
-        raise ModelError("not_json") from None  # counted and retried with backoff (F4)
+        pass
+    raise ModelError("not_json")  # counted and retried with backoff (F4)
 
 
 def read_image(
@@ -463,10 +495,13 @@ def choose(or_: OpenRouter, *, question: str, excerpts: list[str]) -> list[int]:
         ),
         max_tokens=CHOOSE_MAX_TOKENS,
     )
+    chosen: list[int] | None = None
     try:
         chosen = ChooseOut.model_validate(reply.data).chosen
     except ValidationError:
-        raise ModelError("not_json") from None
+        chosen = None
+    if chosen is None:
+        raise ModelError("not_json")
     if len(set(chosen)) != len(chosen) or any(not 0 <= i < len(excerpts) for i in chosen):
         return []
     return chosen

@@ -4,6 +4,7 @@ framed as data, and nothing from a reply in ops or audit but class names. Mock t
 import base64
 import json
 import time
+import traceback
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -248,6 +249,22 @@ CUT_FLAGS: list[tuple[str, str, str]] = [
         "ab",
     ),
     (
+        "a stray quote mark in prose before the JSON",
+        'It is a 5" screen.\n' + json.dumps(proposal(flag("flag_risk", RISK), fact())),
+        RISK,
+    ),
+    (
+        "an unescaped quote mark in an earlier fact",
+        '{"operations": [{"op": "add_fact", "quote": "a 5" screen", "confidence": 1}, '
+        '{"op": "flag_risk", "quote": "' + RISK + '"}]}',
+        RISK,
+    ),
+    (
+        "cut right before the op's closing mark",
+        _WHOLE_FLAG.split('"flag_risk"')[0] + '"flag_risk',
+        "",
+    ),
+    (
         "quote before op",
         '{"operations": [{"quote": "a {{{{{{{{{{ b", "op": "flag_risk", "ty',
         "a {{{{{{{{{{ b",
@@ -271,6 +288,10 @@ PATHOLOGICAL: list[tuple[str, str]] = [
     ("one string never closed", '{"quote":"' + "x" * 4_000_000),
     ("escapes", '{"quote":"' + "\\u0041" * 600_000),
     ("commas and colons", ":," * 2_000_000),
+    ("braces and spaces", "{ " * 2_000_000),
+    ("op openings with no quote", '{"op": "flag_risk", ' * 200_000),
+    ("op keys never finished", '{"op" : ' * 500_000),
+    ("one brace then white space", "{" + " " * 4_000_000),
 ]
 
 
@@ -282,26 +303,56 @@ def test_finding_risk_is_linear_on_a_hostile_reply(case: str, text: str) -> None
     assert len(got) <= points.RISK_MAX
 
 
-@pytest.mark.parametrize("point", ["read_image", "read_scan", "transcribe", "choose"])
-def test_no_other_point_carries_reply_text_on_its_error(env: Env, point: str) -> None:
-    for finish, content in (("length", '{"text": "' + MARKER), ("stop", MARKER + " not json")):
+def _chain(exc: BaseException) -> list[BaseException]:
+    out: list[BaseException] = []
+    seen: BaseException | None = exc
+    while seen is not None and seen not in out:
+        out.append(seen)
+        seen = seen.__cause__ or seen.__context__
+    return out
+
+
+def _call_point(env: Env, point: str, rec: Recorder) -> None:
+    client = env.client(rec)
+    if point == "derive":
+        points.derive(
+            client, item_id=ITEM, digest=DIGEST, text="a note", captured_at=CAPTURED, chunk=0
+        )
+    elif point == "read_image":
+        points.read_image(client, item_id=ITEM, digest=DIGEST, data=b"x", media_type="image/png")
+    elif point == "read_scan":
+        points.read_scan(client, item_id=ITEM, digest=DIGEST, pdf=b"%PDF", pages=1)
+    elif point == "transcribe":
+        points.transcribe(client, item_id=ITEM, digest=DIGEST, audio=b"x", audio_format="m4a")
+    else:
+        points.choose(client, question="q", excerpts=["a"])
+
+
+REPLY_FAILURES: list[tuple[str, str]] = [
+    ("length", '{"text": "' + MARKER),  # cut short
+    ("stop", MARKER + " not json"),  # not JSON
+    ("stop", json.dumps({"text": MARKER, "language": "fi", "confidence": 9, "zz": MARKER})),
+    ("stop", json.dumps({"chosen": MARKER, "vocabulary": MARKER})),  # outside the schema
+]
+
+
+@pytest.mark.parametrize("point", ["derive", "read_image", "read_scan", "transcribe", "choose"])
+def test_no_reply_text_rides_along_an_error(env: Env, point: str) -> None:
+    """Pre-flight F4: nothing a reply said is on the error, its chain or its traceback. The one
+    designed carrier is BadProposal.reply (the raw reply, for holdings only)."""
+    for finish, content in REPLY_FAILURES:
         rec = Recorder(lambda r: chat_reply(content=content, finish=finish))  # noqa: B023
-        client = env.client(rec)
-        with pytest.raises(ModelError) as e:
-            if point == "read_image":
-                points.read_image(
-                    client, item_id=ITEM, digest=DIGEST, data=b"x", media_type="image/png"
-                )
-            elif point == "read_scan":
-                points.read_scan(client, item_id=ITEM, digest=DIGEST, pdf=b"%PDF", pages=1)
-            elif point == "transcribe":
-                points.transcribe(
-                    client, item_id=ITEM, digest=DIGEST, audio=b"x", audio_format="m4a"
-                )
-            else:
-                points.choose(client, question="q", excerpts=["a"])
-        assert e.value.partial is None and e.value.risk_quotes == ()
-        assert MARKER not in repr(vars(e.value)) and MARKER not in str(e.value)
+        with pytest.raises((ModelError, BadProposal)) as e:
+            _call_point(env, point, rec)
+        err = e.value
+        assert len(_chain(err)) == 1  # no __cause__, no __context__
+        assert MARKER not in "".join(traceback.format_exception(err))
+        assert MARKER not in repr(err.args) and MARKER not in str(err)
+        if isinstance(err, ModelError):
+            assert err.partial is None and err.risk_quotes == ()
+            assert MARKER not in repr(vars(err))
+        else:
+            assert MARKER not in repr({k: v for k, v in vars(err).items() if k != "reply"})
 
 
 def test_fr_16_8_risk_survives_text_that_is_not_json(env: Env) -> None:
@@ -687,3 +738,13 @@ def test_settings_scan_model_unset_uses_read_model(env: Env) -> None:
         env.client(rec, replace(s, points=pts)), item_id=ITEM, digest=DIGEST, pdf=b"%PDF", pages=1
     )
     assert rec.bodies[0]["model"] == SCAN_MODEL
+
+
+def test_malformed_text_that_opens_a_risk_flag_errs_toward_risk() -> None:
+    """Decided: in a reply that is not JSON, an unescaped `{"op": "flag_risk"` counts even when
+    it sits inside what was meant as another field's text. A false positive only shows the help
+    route (FR-16.8); in valid JSON the marks are escaped and it never counts."""
+    malformed = '{"operations": [{"op": "add_fact", "quote": "he wrote {"op": "flag_risk"} there"'
+    assert points.risk_in_text(malformed) == ("",)
+    valid = json.dumps(proposal(fact(quote='he wrote {"op": "flag_risk"} there')))
+    assert points.risk_in_text(valid[:-3]) == ()
