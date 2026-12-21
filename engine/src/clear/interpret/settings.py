@@ -10,6 +10,7 @@ import re
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, cast, get_args
 
@@ -268,6 +269,20 @@ def _parse[T](parse: Callable[[str | None], T], raw: str | None) -> T:
         raise _Damaged from e
 
 
+_MOMENT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z")
+
+
+def is_moment(value: object) -> bool:
+    """A UTC timestamp in the one form Clear stores: 2026-12-21T10:00:00.000000Z."""
+    if not isinstance(value, str) or not _MOMENT.fullmatch(value):
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ")  # noqa: DTZ007 - the Z is literal
+    except ValueError:
+        return False
+    return True
+
+
 def load_settings(ops: sqlite3.Connection) -> InterpretSettings:
     """The settings as stored, with the defaults where unset.
 
@@ -280,9 +295,13 @@ def load_settings(ops: sqlite3.Connection) -> InterpretSettings:
         start = _parse(_decode, stored.get(K_FROM))
     except _Damaged:
         start = None
-    if not isinstance(start, str):
+    if K_FROM not in stored:
         # Written by ops migration 0002 (pre-flight F10); a default here would move each load.
         raise RuntimeError("the ops store has not been migrated: interpret.from is missing")
+    if not is_moment(start):
+        # "" would make every item newer than it, so the held backlog would be read without
+        # being queued (Task 7 M3): any value but a UTC timestamp reads nothing.
+        raise RuntimeError("interpret.from is damaged: it is not a UTC timestamp")
     damaged: list[str] = []
     all_off = False
     try:

@@ -956,14 +956,18 @@ def test_carry_2_damaged_settings_and_key_problems_are_in_the_status(run: Run) -
     assert any("permitted layers are damaged" in p for p in problems)
 
 
-def test_carry_3_a_damaged_start_moment_reads_nothing_and_does_not_crash(run: Run) -> None:
-    run.add()
-    run.ops.execute("UPDATE setting SET value = '42' WHERE key = 'interpret.from'")
+@pytest.mark.parametrize("raw", ["42", '""', '"zzz"'])
+def test_carry_3_a_damaged_start_moment_reads_nothing_and_does_not_crash(
+    run: Run, raw: str
+) -> None:
+    item = run.add()
+    run.ops.execute("UPDATE setting SET value = ? WHERE key = 'interpret.from'", (raw,))
     run.worker().cycle(threading.Event())
     row = last_run(run.ops, "worker", "interpret")
     assert row is not None and row["result"] == "skipped"
     assert json.loads(row["detail"])["status"] == loop.SETTINGS_UNREADABLE
     assert run.rec.requests == []
+    assert run.state(item) is None  # nothing marked, so nothing read (Task 7 M3)
 
 
 def test_carry_4_calls_left_in_flight_are_settled_at_their_estimate(run: Run) -> None:

@@ -179,6 +179,29 @@ def test_pre_flight_f10_an_unmigrated_store_is_an_error_not_a_default(
         load_settings(ops)
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '""',
+        '"zzz"',
+        '"2026-12-21"',
+        '"2026-12-21T10:00:00Z"',
+        '"2026-13-45T99:99:99.000000Z"',
+        '" 2026-12-21T10:00:00.000000Z"',
+        '"2026-12-21T10:00:00.000000Z\\n"',
+        '"2026-12-21T10:00:00.000000+00:00"',
+        "42",
+        "null",
+    ],
+)
+def test_m3_a_start_moment_that_is_not_a_utc_timestamp_fails_closed(
+    ops: sqlite3.Connection, raw: str
+) -> None:
+    ops.execute("UPDATE setting SET value = ? WHERE key = 'interpret.from'", (raw,))
+    with pytest.raises(RuntimeError, match="interpret.from"):
+        load_settings(ops)
+
+
 def _with(s: InterpretSettings, **point: object) -> InterpretSettings:
     points = dict(s.points)
     points["read"] = replace(points["read"], **point)  # type: ignore[arg-type]
