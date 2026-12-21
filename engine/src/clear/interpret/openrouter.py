@@ -18,7 +18,7 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, NoReturn
@@ -86,12 +86,18 @@ def redact(text: str) -> str:
 
 class ModelError(Exception):
     """A call that did not give a usable reply. The message is a fixed plain sentence, never
-    provider text, so it can never carry a key or content."""
+    provider text, so it can never carry a key or content. `reason` is a fixed sentence from
+    Clear's own code (a model point's refusal before sending), used instead of the kind's."""
 
     def __init__(
-        self, kind: ErrorKind, retry_after_s: float | None = None, status: int | None = None
+        self,
+        kind: ErrorKind,
+        retry_after_s: float | None = None,
+        status: int | None = None,
+        *,
+        reason: str | None = None,
     ) -> None:
-        message = SENTENCES[kind] + (f" (HTTP {status})" if status is not None else "")
+        message = reason or SENTENCES[kind] + (f" (HTTP {status})" if status is not None else "")
         super().__init__(redact(message)[:ERROR_TEXT_MAX])
         self.kind: ErrorKind = kind
         self.retry_after_s = retry_after_s
@@ -314,8 +320,12 @@ class OpenRouter:
         estimate_usd: float,
         plugins: list[dict[str, Any]] | None = None,
         max_tokens: int,
+        scan: bool = False,
     ) -> Reply:
-        """Chat completions, with the reply parsed as one JSON object."""
+        """Chat completions, with the reply parsed as one JSON object.
+
+        `scan`: the read point's model for scanned PDFs (`scan_model`, pre-flight F2), or its
+        own model when none is set. Metered, checked and recorded as point `read`."""
         if point == "embed":
             raise ValueError("the embed point is called through embed()")
         if plugins and self.settings.policy.zdr:
@@ -323,6 +333,10 @@ class OpenRouter:
             # (OpenRouter docs, checked 2026-12-21). Refused before anything is held or sent.
             raise ModelError("bad_request")
         ps = self.settings.points[point]
+        if scan:
+            if point != "read":
+                raise ValueError("only the read point has a model for scanned PDFs")
+            ps = replace(ps, model=ps.scan_model or ps.model)
         body: dict[str, Any] = {
             "model": ps.model,
             "messages": messages,
