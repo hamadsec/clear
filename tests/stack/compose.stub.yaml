@@ -35,7 +35,8 @@ services:
         - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).status==200 else 1)"
       interval: 2s
       retries: 15
-    mem_limit: 64m
+    # Room to parse one request at the 20 MiB send cap (base64 in JSON, Task 11).
+    mem_limit: 192m
 
   worker:
     depends_on:

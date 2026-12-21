@@ -25,9 +25,9 @@ EXPECTED = {  # service -> {volume: "rw" | "ro"}
     "import": {"holdings": "rw", "audit": "rw", "ops": "rw"},
 }
 
-# Twice the peak measured under load (docs/measurements.md, Task 13). The worker's 192m is
-# provisional until Phase 3 Task 11 measures it reading.
-MEMORY = {"web": "64m", "api": "224m", "worker": "192m", "connector-gmail": "64m", "backup": "64m"}
+# Twice the peak measured under load (docs/measurements.md, Task 13; the worker's reading in
+# Phase 3 Task 11).
+MEMORY = {"web": "64m", "api": "224m", "worker": "448m", "connector-gmail": "64m", "backup": "64m"}
 
 
 def _bytes(limit: str | int) -> int:

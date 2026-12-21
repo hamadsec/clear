@@ -10,6 +10,8 @@ $STUB_DIR/requests.jsonl, and replies as $STUB_DIR/scenario.json says, read at e
   {"delay": 0.2}           any mode, answered after that many seconds (slow)
   {"status": 503}          every request answered with that status (401, 402, 404, 429, 5xx)
   {"mode": "cut_short"}    finish_reason "length";  {"mode": "not_json"}: content not JSON
+  {"record_bodies": false} any mode, each request still recorded, its body as "" (Task 11:
+                           thousands of photos would otherwise fill the folder with base64)
 
 GET /health is the healthcheck and is not recorded. No real key, model or provider is involved.
 """
@@ -117,15 +119,17 @@ class Handler(BaseHTTPRequestHandler):
     def answer(self, raw: bytes) -> None:
         if self.path == "/health":
             return self.send(200, {"ok": True})
+        sc = scenario()
+        body_kept = raw if sc.get("record_bodies", True) else b""
         line = {
             "method": self.command,
             "path": self.path,
             "headers": dict(self.headers.items()),
-            "body": base64.b64encode(raw).decode("ascii"),
+            "body": base64.b64encode(body_kept).decode("ascii"),
         }
+        del body_kept
         with LOCK, (DIR / "requests.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(line) + "\n")
-        sc = scenario()
         time.sleep(float(sc.get("delay", 0)))
         if sc.get("status"):
             return self.send(int(sc["status"]), {"error": {"message": "stub error"}})

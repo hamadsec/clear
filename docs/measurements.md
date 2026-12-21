@@ -2,12 +2,14 @@
 
 This is how Clear behaved under load on one home PC. It is the "real workload" check left to Phase 1 by Architecture 8.2, item 1.
 
-**Since Phase 2 (2026-12-14):** two writers on the real schema are now tested: an import and phone captures writing the holdings at the same time. The Phase 3 worker as a second writer is not tested yet. A power cut is still untested. Every corpus here is synthetic, made-up files and notes, not a real folder.
+**Since Phase 3 (2026-12-21):** the worker is now measured as a writer alongside capture and an import: three writers on the holdings at once, and the worker killed five times mid-backlog. The model was a stub on the test's own network, so real model call times and costs are not measured here. A power cut is still untested. The material is synthetic: made-up files and notes, not a real folder. The Phase 3 corpus was a quarter of the planned size, because this PC's free memory cannot hold more (see below).
+
+**Since Phase 2 (2026-12-14):** two writers on the real schema are tested: an import and phone captures writing the holdings at the same time.
 
 ## What this does not prove
 
 - **A power cut is still untested** (Architecture 8.2). These tests kill the api process. They do not cut power to the disk. They show that SQLite and Clear keep what they acknowledged when a process dies. They do not show what the disk does when power is lost.
-- **Two writers: import and capture only.** Phase 2 tests an import writing the holdings while the api takes captures (below). The worker does not write the holdings yet; that pair is first tested in Phase 3.
+- **Three writers, against a stub.** Phase 2 tests an import alongside capture; Phase 3 adds the worker applying proposals. The worker's provider was a made-up OpenRouter answering in 0.2 s, so a real model's slower replies, its costs and its failures are not measured here.
 - **The corpus is synthetic.** The import tests use made-up folders: random bytes behind real file signatures, and notes of made-up words. A real folder may hold larger files or many more files.
 - **One PC, one client.** All numbers come from a single Windows PC running Docker Desktop, with one client sending captures one after another.
 - **Other containers were stopped (Phase 1 only).** For the Phase 1 numbers, other containers on the same PC were stopped, so Clear had the PC's spare memory to itself. For the Phase 2 import numbers, the owner's own Clear install was running alongside.
@@ -64,6 +66,8 @@ These are the peak values from `docker stats`, sampled about every three seconds
 | backup | 19 MB | 19 MB | 64 MB |
 | web (Caddy) | 12 MB | 17 MB | 64 MB |
 | **Total** | **130 MB** | **181 MB** | **480 MB** |
+
+(The worker's 64 MB was Phase 1's, before it read anything. Phase 3 measures it reading and sets 448 MB: see "The worker as a writer" below.)
 
 Each limit is twice the observed peak, rounded up to the next 32 MB, and never below 48 MB. The backup peak above was measured between backups. The rerun below shows that backups also fit within 64 MB. The `restore` service runs only by hand with the stack stopped, so this test did not measure it; it keeps its 256 MB.
 
@@ -164,3 +168,91 @@ The limit is twice the highest peak (29.9 MB), rounded up to the next 32 MB, and
 
 **Docker's VM borrows host memory during an import.** The containers stay small, but while 500 MB passes through the Windows share into the volumes, Docker Desktop's VM (`vmmemWSL`) grows by about 0.8 to 0.9 GB on the host. That is its file cache, and WSL gives it back about two minutes later. On this PC, with 1.5 to 1.9 GiB free, the first kill runs at 500 MB went under the tests' 700 MB floor and were stopped. So the kill runs moved first to 100 MB, then, with even less memory free, to about 50 MB in many small files. In the last run free memory still fell to 749 MB, just above the floor. The full-size load test stands as the load proof. On a PC this tight, import large folders while little else is running.
 
+## The worker as a writer (Phase 3, NFR-1.1)
+
+Tests: `tests/stack/test_interpret_stack.py::test_nfr_1_1_capture_unblocked_while_the_worker_applies`, `::test_killed_worker_loses_nothing` and `::test_worker_memory_at_the_caps` (all marked `pc`). Each had a throwaway stack of its own. The worker's provider was the stub of `tests/stack/openrouter_stub.py`, answering every call in 0.2 s with proposals of up to 20 facts (it quotes words of the content it was sent; a short note has fewer different words, so fewer facts).
+
+| | |
+|---|---|
+| Date | 2026-12-21 |
+| Host memory free | 2.01 to 2.25 GiB before each run (the tests now wait for 2.0 GiB); 1.66 to 1.97 GiB once the stack was up |
+| Other containers | The owner's own Clear install was running; other apps' containers were stopped |
+
+**The corpus is a quarter of the plan.** The plan was 1,000 notes and 100 PDFs and photos, then 300 more files. A first run at that size was stopped: with Docker's VM borrowing memory for the import, free memory on this PC fell too low. So each run imported 250 made-up notes (with the corpus's ten awkward files) and 25 made-up media files: 12 text PDFs, the first of 30 pages, and 13 photos, the first of 12 MB. The third writer was a further import of 75 files. The worker ran alongside the load for 1 minute before that import, not 3.
+
+### Capture while the worker applies, and an import runs too
+
+`tests/stack/load.py` sent captures without pause, as above. The backlog was imported first (285 files in 5.7 s) and `interpret queue --all` run (it queued none: imported items come after the install's start and were waiting already). Then the load started; after 60 s a further import of 75 files ran (exit 0, 3.4 s); the load went on 30 s after it. Seed 2957544384, worker limit 448 MB.
+
+| | Two writers: capture and worker (60 s) | Three writers: and an import (33 s) | Whole load |
+|---|---|---|---|
+| Text: captures, p50 / p95 / max | 1,976; 0.010 / 0.018 / 0.155 s | 853; 0.011 / 0.021 / 0.176 s | 2,829; 0.010 / 0.019 / 0.176 s |
+| File: captures, p50 / p95 / max | 1,013; 0.027 / 0.058 / 0.152 s | 434; 0.039 / 0.070 / 0.210 s | 1,447; 0.029 / 0.065 / 0.210 s |
+| Proposals applied by the worker (facts) | 107 (2,132) | 53 (1,057) | 160 (3,189) |
+
+NFR-1.1 asks for a capture's 95th percentile under 2 seconds. With the worker applying a proposal about every 0.6 s, and an import alongside, it stayed under 0.1 s for both kinds.
+
+| | |
+|---|---|
+| Captures acknowledged; missing or with other bytes | 4,276; 0 |
+| `database is locked` or `SQLITE_BUSY` (api, worker, backup, import) | 0 |
+| `integrity_check` (all five) / audit chain | `ok` / holds |
+| Applied proposals whose facts are not all present; facts of a missing item or proposal | 0; 0 |
+| `backup-now`, then `restore-drill` | both exit 0 (4,626 items, 1,481 files read back) |
+| Lowest host memory free during the run | 1,103 MB |
+| Peak memory (`docker stats`): api / worker / stub | 80.5 / 61.5 / 32.4 MB |
+
+The worker reads the newest item first (NFR-1.4), so while the load ran it read the load's own captures before the imported backlog. It wrote all the same: 163 proposals, 158 of them with 20 facts.
+
+### A killed worker loses nothing
+
+The same backlog (284 items to read) was imported, and the worker was killed with `docker kill` five times, 10 to 40 s apart, then started again. Seed 1310996879. No load ran.
+
+| | |
+|---|---|
+| Kills | 5, each exit 137, when 24, 83, 139, 216 and 252 items were done |
+| Items the kills left waiting mid-read | 2; each was read again once its 10-minute wait was over |
+| At the end | 281 done, 3 with nothing to read (made-up files with no text), 0 waiting |
+| Proposals | 287 applied, each with all its facts (2,941 facts); no fact without its proposal or item |
+| Model calls recorded | 302: 289 derive (2 cut off by a kill, recorded as interrupted), 13 read. At least one call for every proposal |
+| `database is locked`; integrity (api's four); audit chain | 0; `ok`; holds |
+
+### The worker's memory, and the reading children at their caps (pre-flight F17)
+
+The worker read made-up files one at a time while its container's own cgroup was sampled every 0.1 s (`memory.current`). `docker stats`, sampled about once a second, misses short peaks: it showed 36 MB where the cgroup showed 68 MB on the PDF. Each reading child was also run alone in the worker's container with the worker's own command and caps, and its peak resident memory read from `getrusage`.
+
+Measured with the worker's limit lifted to 512 MB for that run only, so no peak was cut off (host free 1.53 GiB):
+
+| The worker reads | Worker container peak | Result |
+|---|---|---|
+| idle | 12 MB | |
+| a 30-page PDF (2.1 MB) | 68 MB | done, 80 facts |
+| a 12 MB photo | 112 MB | done |
+| a 20 MiB image (the send cap) | 186 MB | done |
+| a 20 MiB voice note (the send cap) | **212 MB** | done |
+| a PDF that inflates to 350 MB | 413 MB (212 kept from before, plus the child) | nothing to read |
+| a Word file of 1,000,000 characters | 227 MB | done, text cut at the cap |
+| a hostile Word file (2.4 million attributes) | 100 MB | "too large or too complex to read" |
+
+| The child alone | Peak resident | Exit | Output it left in `/tmp` |
+|---|---|---|---|
+| PDF, 30 pages | 72 MB | 0 | 100 KB |
+| PDF bomb | 174 to 220 MB | 0 (pypdf's own inflate limits stop it first) | 58 to 70 B |
+| Word, 1,000,000 characters | 46 MB | 0 | **1.47 MB**, the largest measured |
+| Word, hostile | 59 MB | 3, "too large" | 0 |
+
+The child's output goes to a temporary file in the worker's `/tmp`, which is memory (tmpfs). It is at most about 5.8 MiB (the child's own output cap), and the worker then reads it once into memory.
+
+**The worker keeps what it used.** Sending a 20 MiB file, the worker holds about 9 times the file in memory (base64, the JSON body and the HTTP client's copies), and afterwards it keeps about 200 MB of it: the next reads started from there. So a reading child must fit beside about 212 MB of the worker's own.
+
+**At the cap, the kernel kills the child, not the worker.** In a first run with the old 192 MB limit, the worker reached the limit sending the 20 MiB image and voice note and still finished both. Then, reading the PDF bomb with that memory still held, the kernel's OOM killer killed one process in the worker's container. The child is marked first to go (`oom_score_adj` 1000). The worker was not restarted, its start time did not change, it marked the PDF "too large or too complex to read", and it went on to read the next file.
+
+**The limits set.**
+
+- **Worker `mem_limit` 448 MB** (was 192 MB): twice the worker's own peak of 212 MB, rounded up to the next 32 MB, never below 96 MB.
+- **PDF child cap lowered to 224 MiB** (was 256 MiB), so it fits beside the worker's 212 MB under 448 MB. The 30-page PDF needs 72 MB.
+- **Word child cap stays 96 MiB.**
+
+The capture and kill runs above ran with these limits.
+
+This raises the stack's allowed total by 256 MB, for one reason: the worker holds a sent file many times over and does not give the memory back. That is carried as an engine fix to the end of Phase 3. Once a send streams the file, or the memory is given back, this limit should come back down.
