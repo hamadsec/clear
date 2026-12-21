@@ -16,7 +16,9 @@ import pytest
 import clear.help
 from clear.db import open_db
 from clear.help.route import (
+    CHUNK,
     Contact,
+    compile_phrases,
     contacts_state,
     help_route,
     mark_seen,
@@ -356,3 +358,57 @@ def test_no_notification_about_risk() -> None:
             for name in names:
                 assert not name.startswith(banned), (path.name, name)
                 assert "push" not in name and "notif" not in name, (path.name, name)
+
+
+# --- round 3: bounded memory, Finnish stems, possessives (re-review N1, N2) ----------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "itsemurhalle ei ole selitystä",
+        "itsemurhana se kirjattiin",
+        "itsemurhani suunnitelma",
+        "itsemurhayrityksiä kaksi",
+        "itsetuho",
+        "pelkään itsetuhoa",
+        "itsetuhoisuus on palannut",
+        "itsetuhoisen olon takia",
+        "itsetuhoiset ajatukset",
+        "käyttäydyn itsetuhoisesti",
+        "the suicide's aftermath",
+        "the suicide’s aftermath",
+    ],
+)
+def test_more_finnish_forms_and_possessives_match(text: str) -> None:
+    assert matches_risk(text)
+
+
+def test_a_stem_marker_is_only_for_a_single_word() -> None:
+    with pytest.raises(ValueError):
+        compile_phrases({"xx": {"phrases": ["made up*"]}})
+    phrases = compile_phrases({"xx": {"phrases": ["madeup*", "made up"]}})
+    assert phrases.stems == ("madeup",)
+
+
+@pytest.mark.parametrize("char", ["\ufdfa", "\ufdfb"])  # expand to 18 and 8 characters
+def test_expanding_characters_are_checked_in_bounded_memory(char: str) -> None:
+    import tracemalloc
+
+    matches_risk("warm up")  # the fold table and the list are built once, outside the count
+    text = char * 1_000_000 + " i want to die"  # 3 MB of UTF-8
+    tracemalloc.start()
+    try:
+        assert matches_risk(text)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 8 * 1024 * 1024, peak
+
+
+def test_a_phrase_across_a_piece_boundary_still_matches() -> None:
+    filler = "a " * ((CHUNK - 6) // 2)
+    text = filler + "want to die"
+    assert text.index("want") < CHUNK < text.index("die")
+    assert matches_risk(text)
+    assert not matches_risk(filler + "want to dine")

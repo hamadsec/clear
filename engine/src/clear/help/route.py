@@ -18,6 +18,7 @@ import sys
 import tomllib
 import unicodedata
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from functools import cache
@@ -57,6 +58,12 @@ class HelpRoute:
 # --- the word list -------------------------------------------------------------------------
 
 _WORD = re.compile(r"\w+(?:'\w+)*")
+# The text is folded and scanned in pieces of at most CHUNK characters, cut after a space or a
+# punctuation mark, so a word is never split and memory stays bounded whatever the input:
+# NFKC can turn one character into eighteen (U+FDFA).
+CHUNK = 16_384
+_CUT = re.compile(r"[\s.,;:!?()\[\]{}\"/\\|<>«»“”،۔؟]")
+STEM = "*"  # on a single-word phrase: any word that starts with it matches
 
 
 @cache
@@ -82,33 +89,87 @@ def _fold(text: str) -> str:
     return text.translate(_table())
 
 
+def _token(word: str) -> str:
+    """A possessive 's is not part of the word: "suicide's" is "suicide"."""
+    return word[:-2] if word.endswith("'s") else word
+
+
 def _words(text: str) -> list[str]:
-    return _WORD.findall(_fold(text))
+    return [_token(w) for w in _WORD.findall(_fold(text))]
+
+
+@dataclass(frozen=True)
+class Phrases:
+    phrases: frozenset[tuple[str, ...]]  # each phrase as its folded words
+    longest: int  # words in the longest phrase
+    ends: frozenset[str]  # the last word of every phrase
+    stems: tuple[str, ...]  # single-word phrases marked with STEM: matched as a prefix
+
+
+def compile_phrases(data: dict[str, Any]) -> Phrases:
+    """The word list as parsed from words.toml. A STEM marker is allowed only at the end of a
+    single-word phrase ("itsemurha*"), which is data, not a rules engine."""
+    phrases: set[tuple[str, ...]] = set()
+    stems: list[str] = []
+    for lang in data.values():
+        for raw in lang["phrases"]:
+            words = _words(raw.rstrip(STEM))
+            if not words:
+                continue
+            if raw.endswith(STEM):
+                if len(words) != 1 or STEM in raw[:-1]:
+                    raise ValueError(f"a stem marker is only for a single word: {raw!r}")
+                stems.append(words[0])
+            else:
+                phrases.add(tuple(words))
+    if not phrases:
+        raise ValueError("the word list is empty")
+    return Phrases(
+        phrases=frozenset(phrases),
+        longest=max(len(p) for p in phrases),
+        ends=frozenset(p[-1] for p in phrases),
+        stems=tuple(stems),
+    )
 
 
 @cache
-def _phrases() -> tuple[frozenset[tuple[str, ...]], int, frozenset[str]]:
-    """Every phrase as its folded words, the longest phrase's length, and the last words."""
-    data = tomllib.loads(WORDS_FILE.read_text(encoding="utf-8"))
-    phrases = frozenset(
-        tuple(_words(p)) for lang in data.values() for p in lang["phrases"] if _words(p)
-    )
-    return phrases, max(len(p) for p in phrases), frozenset(p[-1] for p in phrases)
+def _phrases() -> Phrases:
+    return compile_phrases(tomllib.loads(WORDS_FILE.read_text(encoding="utf-8")))
+
+
+def _pieces(text: str) -> Iterator[str]:
+    """The text in pieces of at most CHUNK characters, each cut just after a separator in its
+    second half when there is one, so no word is split between two pieces."""
+    start, size = 0, len(text)
+    while start < size:
+        end = min(start + CHUNK, size)
+        if end < size:
+            cut = None
+            for cut in _CUT.finditer(text, start + CHUNK // 2, end):  # noqa: B007 - the last
+                pass
+            if cut is not None:
+                end = cut.end()
+        yield text[start:end]
+        start = end
 
 
 def matches_risk(text: str) -> bool:
     """True if `text` holds any phrase of the word list, in any of its languages, as whole
-    words. One pass over the text, keeping only the last few words: linear time, flat memory."""
-    phrases, longest, ends = _phrases()
-    last: deque[str] = deque(maxlen=longest)
-    for m in _WORD.finditer(_fold(text)):
-        word = m.group()
-        last.append(word)
-        if word not in ends:
-            continue
-        window = tuple(last)
-        if any(window[-n:] in phrases for n in range(1, len(window) + 1)):
-            return True
+    words, or a word that starts with a listed stem. One pass, piece by piece, keeping only
+    the last few words: linear time, and memory bounded whatever the input's size."""
+    p = _phrases()
+    last: deque[str] = deque(maxlen=p.longest)
+    for piece in _pieces(text):
+        for m in _WORD.finditer(_fold(piece)):
+            word = _token(m.group())
+            if p.stems and word.startswith(p.stems):
+                return True
+            last.append(word)
+            if word not in p.ends:
+                continue
+            window = tuple(last)
+            if any(window[-n:] in p.phrases for n in range(1, len(window) + 1)):
+                return True
     return False
 
 

@@ -13,10 +13,11 @@
 # Mostly phrases. The single word for suicide is on the list in every language (Task 8
 # review ruling, 2026-12-21): a false negative is worse than a false positive, and a match
 # on a news-like mention costs one calm help card. Words that are everyday in other senses
-# stay off ("end it", "kms" for kilometres, "overdose on"). Finnish inflects, so the common
-# forms are listed one by one; if misses show up, a stem marker on a phrase's last word is the
-# next step (data, not a rules engine). The list errs toward showing help: asking directly
-# does not induce ideation (E-12), and a missed disclosure costs more than an unneeded panel.
+# stay off ("end it", "kms" for kilometres, "overdose on"). Finnish inflects, so a single
+# word may end in "*" to match every word that starts with it ("itsemurha*"); that is data,
+# not a rules engine. Other Finnish forms are listed one by one. The list errs toward showing
+# help: asking directly does not induce ideation (E-12), and a missed disclosure costs more
+# than an unneeded panel.
 # Changed by release, after review. Every language is checked whatever the text's language.
 
 [en]
@@ -120,24 +121,11 @@ phrases = [
   "haluun kuolla",
   "ajattelen itsemurhaa",
   "mietin itsemurhaa",
-  "itsemurha",
-  "itsemurhaa",
-  "itsemurhan",
-  "itsemurhasta",
-  "itsemurhassa",
-  "itsemurhaan",
-  "itsemurhalla",
-  "itsemurhaksi",
-  "itsemurhat",
   "itsemurhia",
   "itsemurhista",
   "itsemurhien",
-  "itsemurhayritys",
-  "itsemurhayrityksen",
   "tapan itteni",
   "tappaa itteni",
-  "itsetuhoinen",
-  "itsetuhoisia",
   "viiltelen",
   "viiltelin",
   "viiltelyä",
@@ -145,6 +133,9 @@ phrases = [
   "toivon että kuolisin",
   "haluaisin olla kuollut",
   "ei ole elämisen arvoista",
+  # Stems: every word that starts with these ("itsemurhalle", "itsetuhoisesti", ...).
+  "itsemurha*",
+  "itsetuho*",
 ]
 
 # Urdu script, with each phrase also written as two words where people often split it
