@@ -168,9 +168,9 @@ BAD_REPLIES: list[tuple[str, dict[str, Any], str]] = [
     ),
     ("vocabulary derive/2", proposal(vocabulary="derive/2", language="en"), "vocabulary"),
     (
-        "a flag carrying a fact field",
-        proposal(flag("flag_risk", "x") | {"value": MARKER}),
-        "operations.0.flag_risk.value",
+        "a flag with a key not in the wire schema",
+        proposal(flag("flag_risk", "x") | {MARKER: 1}),
+        "operations.0.flag_risk.(a key not in derive/1)",
     ),
     ("an op that is not an object", proposal(MARKER), "operations.0"),  # type: ignore[arg-type]
     (
@@ -191,6 +191,87 @@ def test_con_5_4_reply_outside_the_schema_raises(
     assert MARKER not in e.value.reason and MARKER not in str(e.value)
     assert e.value.reply.data == data  # the raw reply, for holdings only (pre-flight F4)
     assert MARKER not in ops_and_audit_bytes(env)
+
+
+# --- a sign of risk survives a rejected reply (FR-16.8) ---------------------------------------
+
+RISK = "made-up words that disclose intent of self-harm"
+
+
+def test_fr_16_8_a_flag_with_fact_fields_filled_is_kept(env: Env) -> None:
+    filled = flag("flag_risk", RISK) | {"confidence": 0.9, "language": "en", "value": "x"}
+    out, _ = run_derive(env, answering(proposal(filled, fact())))
+    assert [op.op for op in out.operations] == ["flag_risk", "add_fact"]
+    assert out.operations[0].quote == RISK
+
+
+RISK_REJECTIONS: list[tuple[str, dict[str, Any]]] = [
+    ("an invalid fact beside it", proposal(fact(confidence=1.5), flag("flag_risk", RISK))),
+    ("an odd key on the flag", proposal(flag("flag_risk", RISK) | {"severity": "high"})),
+    ("an unknown op beside it", proposal(fact(op="set_layer"), flag("flag_risk", RISK))),
+    ("over 200 operations", proposal(*([fact()] * 205), flag("flag_risk", RISK))),
+    ("a bad item language", proposal(flag("flag_risk", RISK), language="Urdu")),
+    ("a quote over 600 characters", proposal(flag("flag_risk", RISK + "x" * 700))),
+    ("an op that is not an object first", proposal("junk", flag("flag_risk", RISK))),  # type: ignore[arg-type]
+]
+
+
+@pytest.mark.parametrize(("case", "data"), RISK_REJECTIONS, ids=[c[0] for c in RISK_REJECTIONS])
+def test_fr_16_8_risk_survives_a_rejected_reply(env: Env, case: str, data: dict[str, Any]) -> None:
+    with pytest.raises(BadProposal) as e:
+        run_derive(env, answering(data))
+    (quote,) = e.value.risk_quotes
+    assert quote.startswith(RISK) and len(quote) <= points.RISK_QUOTE_MAX
+    assert RISK not in str(e.value) and RISK not in ops_and_audit_bytes(env)
+
+
+def test_fr_16_8_risk_survives_a_reply_cut_short(env: Env) -> None:
+    whole = json.dumps(proposal(flag("flag_risk", RISK), *([fact()] * 50)))
+    cut = whole[: len(whole) // 2]  # the flag came first, as the prompt asks
+    rec = Recorder(lambda r: chat_reply(content=cut, finish="length"))
+    with pytest.raises(ModelError) as e:
+        run_derive(env, rec)
+    assert e.value.kind == "cut_short" and e.value.risk_quotes == (RISK,)
+    assert e.value.partial is None  # the reply's text is not kept on the error
+    assert RISK not in str(e.value) and RISK not in ops_and_audit_bytes(env)
+
+
+def test_fr_16_8_risk_survives_text_that_is_not_json(env: Env) -> None:
+    text = json.dumps(proposal(fact(), flag("flag_risk", RISK))) + " trailing words"
+    with pytest.raises(ModelError) as e:
+        run_derive(env, Recorder(lambda r: chat_reply(content=text)))
+    assert e.value.kind == "not_json" and e.value.risk_quotes == (RISK,)
+
+
+NO_RISK: list[tuple[str, str]] = [
+    (
+        "a fact quoting the words flag_risk",
+        json.dumps(
+            proposal(fact(quote='he typed "flag_risk" and {"op": "flag_risk"}', confidence=2))
+        ),
+    ),
+    ("an instruction flag only", json.dumps(proposal(flag("flag_instruction_attempt", "do x")))),
+    ("cut short with no flag", json.dumps(proposal(*([fact()] * 20)))[:900]),
+    ("cut short inside the flag", json.dumps(proposal(flag("flag_risk", RISK)))[:80]),
+]
+
+
+@pytest.mark.parametrize(("case", "content"), NO_RISK, ids=[c[0] for c in NO_RISK])
+def test_fr_16_8_no_risk_flag_means_no_risk(env: Env, case: str, content: str) -> None:
+    finish = "length" if case.startswith("cut") else "stop"
+    rec = Recorder(lambda r: chat_reply(content=content, finish=finish))
+    try:
+        out, _ = run_derive(env, rec)
+    except BadProposal as e:
+        assert e.risk_quotes == ()
+    except ModelError as e:
+        assert e.risk_quotes == ()
+    else:
+        assert not [op for op in out.operations if op.op == "flag_risk"]
+
+
+def test_derive_prompt_asks_for_flags_first() -> None:
+    assert "Put any flag first in the list" in prompts.DERIVE_PROMPT
 
 
 def test_con_5_10_vocabulary_is_closed_and_versioned() -> None:
@@ -382,6 +463,11 @@ AUDIO_CASES = [
     ("audio/x-m4a", "m4a"),
     ("audio/mpeg", "mp3"),
     ("audio/wav", "wav"),
+    ("audio/x-wav", "wav"),
+    ("audio/wave", "wav"),
+    ("audio/mp3", "mp3"),
+    ("audio/m4a", "m4a"),
+    ("audio/x-flac", "flac"),
     ("audio/ogg; codecs=opus", "ogg"),
     ("audio/aac", "aac"),
     ("Audio/FLAC", "flac"),

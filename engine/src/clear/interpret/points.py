@@ -54,23 +54,84 @@ IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp", "image/gif"})
 AUDIO_FORMATS: dict[str, str] = {
     "audio/mp4": "m4a",  # what iPhone Safari records
     "audio/x-m4a": "m4a",
+    "audio/m4a": "m4a",
     "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
     "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/wave": "wav",
+    "audio/vnd.wave": "wav",
     "audio/ogg": "ogg",
     "audio/aac": "aac",
     "audio/flac": "flac",
+    "audio/x-flac": "flac",
 }
 _SENDABLE_AUDIO = frozenset(AUDIO_FORMATS.values())
 
 
 class BadProposal(Exception):
     """A derive reply outside 'derive/1' (pre-flight F4). `reply` holds the raw reply, for the
-    rejected proposal in holdings only. `reason` names a field path, never a value."""
+    rejected proposal in holdings only. `reason` names a field path, never a value.
+    `risk_quotes`: every `flag_risk` found in the reply all the same (FR-16.8)."""
 
-    def __init__(self, reply: Reply, reason: str) -> None:
+    def __init__(self, reply: Reply, reason: str, risk_quotes: tuple[str, ...] = ()) -> None:
         super().__init__(reason)
         self.reply = reply
         self.reason = reason
+        self.risk_quotes = risk_quotes
+
+
+# --- a sign of risk, found whatever else the reply got wrong (FR-16.8) ------------------------
+
+RISK_QUOTE_MAX = 600
+RISK_MAX = 20
+_RISK_OP = '"flag_risk"'
+_BACKTRACK = 8  # opening braces tried before each "flag_risk" in a reply's text
+
+
+def _risk_of(op: object) -> str | None:
+    """The quote of one operation when it is a `flag_risk`, cut to RISK_QUOTE_MAX; else None.
+    Any other field, odd or missing, is ignored: only `op` decides."""
+    if not isinstance(op, dict) or op.get("op") != "flag_risk":
+        return None
+    quote = op.get("quote")
+    return quote[:RISK_QUOTE_MAX] if isinstance(quote, str) else ""
+
+
+def risk_in_data(data: object) -> tuple[str, ...]:
+    """Every `flag_risk` in a parsed reply's operations, at any position, valid or not."""
+    ops = data.get("operations") if isinstance(data, dict) else None
+    if not isinstance(ops, list):
+        return ()
+    found = (_risk_of(op) for op in ops)
+    return tuple(q for q in found if q is not None)[:RISK_MAX]
+
+
+def risk_in_text(text: str) -> tuple[str, ...]:
+    """Every complete `flag_risk` object in a reply's text that is not JSON as a whole, such
+    as one cut short at the token limit. Only an object that parses on its own and has
+    `"op": "flag_risk"` counts, so text inside another operation's quote never does (there,
+    the quote marks would be escaped)."""
+    decoder = json.JSONDecoder()
+    found: list[str] = []
+    at = text.find(_RISK_OP)
+    while at != -1 and len(found) < RISK_MAX:
+        start = at
+        for _ in range(_BACKTRACK):
+            start = text.rfind("{", 0, start)
+            if start == -1:
+                break
+            try:
+                obj, end = decoder.raw_decode(text, start)
+            except ValueError, RecursionError:
+                continue
+            if end > at:
+                quote = _risk_of(obj)
+                if quote is not None:
+                    found.append(quote)
+                break
+        at = text.find(_RISK_OP, at + len(_RISK_OP))
+    return tuple(found)
 
 
 def _media_type(media_type: str) -> str:
@@ -143,7 +204,11 @@ def derive(
     or_: OpenRouter, *, item_id: str, digest: str | None, text: str, captured_at: str, chunk: int
 ) -> tuple[DeriveProposal, Reply]:
     """Facts and flags proposed for one chunk of text. Raises ModelError, or BadProposal for a
-    reply outside 'derive/1'."""
+    reply outside 'derive/1'.
+
+    A sign of risk is never lost with the rest of a reply (FR-16.8): on success it is a
+    `FlagRisk` operation; on BadProposal, `risk_quotes`; on a ModelError that is cut_short or
+    not_json, `ModelError.risk_quotes`. The caller raises the item's risk flag from any of them."""
     if not text or len(text) > DERIVE_CHUNK_CHARS:
         raise ValueError(f"a derive chunk holds 1 to {DERIVE_CHUNK_CHARS} characters")
     if not 0 <= chunk < DERIVE_MAX_CHUNKS:
@@ -155,27 +220,33 @@ def derive(
         {"role": "user", "content": prompts.derive_user(text, captured_at)},
     ]
     ps = or_.settings.points["derive"]
-    reply = or_.call(
-        "derive",
-        item_id=item_id,
-        digest=digest,
-        messages=messages,
-        schema=derive_wire_schema(),
-        estimate_usd=_estimate(
-            or_.ops,
-            ps.key_slot,
-            ps.model,
-            input_chars=_chars(messages),
-            max_tokens=DERIVE_MAX_TOKENS,
-        ),
-        max_tokens=DERIVE_MAX_TOKENS,
+    estimate = _estimate(
+        or_.ops, ps.key_slot, ps.model, input_chars=_chars(messages), max_tokens=DERIVE_MAX_TOKENS
     )
+    try:
+        reply = or_.call(
+            "derive",
+            item_id=item_id,
+            digest=digest,
+            messages=messages,
+            schema=derive_wire_schema(),
+            estimate_usd=estimate,
+            max_tokens=DERIVE_MAX_TOKENS,
+        )
+    except ModelError as e:
+        # Cut short or not JSON: look for a sign of risk in what did come back, then drop it.
+        partial, e.partial = e.partial, None
+        if partial is not None:
+            e.risk_quotes = risk_in_text(partial)
+        raise
     try:
         return DeriveProposal.model_validate(from_wire(reply.data)), reply
     except ValidationError as e:
         first = e.errors(include_url=False, include_context=False, include_input=False)[0]
         raise BadProposal(
-            reply, f"the reply did not match {VOCABULARY} at {_path(tuple(first['loc']))}"
+            reply,
+            f"the reply did not match {VOCABULARY} at {_path(tuple(first['loc']))}",
+            risk_in_data(reply.data),
         ) from None
 
 

@@ -101,6 +101,11 @@ class ModelError(Exception):
         super().__init__(redact(message)[:ERROR_TEXT_MAX])
         self.kind: ErrorKind = kind
         self.retry_after_s = retry_after_s
+        # A reply cut short or not JSON: its text, for a model point to look in for a sign of
+        # risk (FR-16.8) before dropping it. Content: never put in a message, row or log.
+        self.partial: str | None = None
+        # Set by the derive point: the quotes of every `flag_risk` found in `partial`.
+        self.risk_quotes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -191,10 +196,11 @@ def _json(raw: bytes | str) -> Any:
 
 
 class _Bad(Exception):
-    """A 200 reply that is not usable."""
+    """A 200 reply that is not usable. `partial` is the reply's text when it had some."""
 
-    def __init__(self, kind: ErrorKind) -> None:
+    def __init__(self, kind: ErrorKind, partial: str | None = None) -> None:
         self.kind: ErrorKind = kind
+        self.partial = partial
 
 
 @dataclass
@@ -539,6 +545,7 @@ class OpenRouter:
             provider: str | None = None,
             prompt: int | None = None,
             completion: int | None = None,
+            partial: str | None = None,
         ) -> NoReturn:
             self._finish(
                 call_id,
@@ -552,7 +559,9 @@ class OpenRouter:
                 prompt_tokens=prompt,
                 completion_tokens=completion,
             )
-            raise ModelError(kind, retry_after, status)
+            err = ModelError(kind, retry_after, status)
+            err.partial = partial
+            raise err
 
         try:
             got = self._fetch("POST", path, key, limit, body)
@@ -606,6 +615,7 @@ class OpenRouter:
                 provider=provider,
                 prompt=prompt,
                 completion=completion,
+                partial=bad.partial,
             )
         seconds = time.monotonic() - started
         self._finish(
@@ -631,11 +641,16 @@ def _chat_data(reply: dict[str, Any]) -> dict[str, Any]:
     choice = choices[0]
     message = choice.get("message")
     content = message.get("content") if isinstance(message, dict) else None
-    if choice.get("finish_reason") != "stop" or not isinstance(content, str) or not content:
+    if not isinstance(content, str) or not content:
         raise _Bad("cut_short")
-    data = _json(content)
+    if choice.get("finish_reason") != "stop":
+        raise _Bad("cut_short", content)
+    try:
+        data = _json(content)
+    except _Bad:
+        raise _Bad("not_json", content) from None
     if not isinstance(data, dict):
-        raise _Bad("not_json")
+        raise _Bad("not_json", content)
     return data
 
 

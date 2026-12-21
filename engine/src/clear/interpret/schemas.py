@@ -171,16 +171,24 @@ def derive_wire_schema() -> dict[str, Any]:
 
 
 def from_wire(data: dict[str, Any]) -> dict[str, Any]:
-    """The reply with the null fields of each operation dropped, ready to validate into
-    `DeriveProposal`. Nothing else is changed: a non-null field an operation does not take
-    stays, and is refused as an extra key."""
+    """The reply ready to validate into `DeriveProposal`: the null fields of each operation
+    dropped, and on the two flags every fact field dropped whatever its value (a flag is never
+    refused because the model filled in a confidence or a language). A key that is not in the
+    wire schema at all stays, and is refused as an extra key."""
     ops = data.get("operations")
     if not isinstance(ops, list):
         return data
-    cleaned = [
-        {k: v for k, v in op.items() if v is not None} if isinstance(op, dict) else op for op in ops
-    ]
+    cleaned = [_clean(op) if isinstance(op, dict) else op for op in ops]
     return data | {"operations": cleaned}
+
+
+_FACT_ONLY = frozenset(_WireOperation.model_fields) - {"op", "quote"}
+_FLAGS = frozenset({"flag_instruction_attempt", "flag_risk"})
+
+
+def _clean(op: dict[str, Any]) -> dict[str, Any]:
+    is_flag = op.get("op") in _FLAGS
+    return {k: v for k, v in op.items() if v is not None and not (is_flag and k in _FACT_ONLY)}
 
 
 # Every name a validation error's location may hold; anything else (a key the model made up)
