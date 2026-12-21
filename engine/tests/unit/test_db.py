@@ -3,6 +3,7 @@ import sqlite3
 import time
 from multiprocessing.synchronize import Event
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -37,6 +38,30 @@ def test_readonly_does_not_create(tmp_path: Path) -> None:
     with pytest.raises(sqlite3.OperationalError):
         open_db(tmp_path / "nope" / "t.db", readonly=True)
     assert not (tmp_path / "nope").exists()
+
+
+def test_secure_delete_on_for_base_stores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Retracted content must not linger in free pages of holdings or locked (Phase 1 carry).
+    # Some SQLite builds already default to on; start from off so the test sees open_db act.
+    real = sqlite3.connect
+
+    def connect_off(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        c: sqlite3.Connection = real(*args, **kwargs)
+        c.execute("PRAGMA secure_delete = OFF")
+        return c
+
+    monkeypatch.setattr(sqlite3, "connect", connect_off)
+    for name in ("holdings", "locked"):
+        c = open_db(tmp_path / name / f"{name}.db")
+        assert c.execute("pragma secure_delete").fetchone()[0] == 1, name
+        c.close()
+        r = open_db(tmp_path / name / f"{name}.db", readonly=True)
+        assert r.execute("pragma secure_delete").fetchone()[0] == 0, name  # untouched
+        r.close()
+    for name in ("ops", "audit"):
+        c = open_db(tmp_path / name / f"{name}.db")
+        assert c.execute("pragma secure_delete").fetchone()[0] == 0, name
+        c.close()
 
 
 def test_rows_are_named(tmp_path: Path) -> None:

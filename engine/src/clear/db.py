@@ -12,6 +12,9 @@ WRITE_LOCK_DEADLINE_S = 30.0
 _SQLITE_BUSY = 5
 _SQLITE_LOCKED = 6
 
+# Stores whose freed pages are overwritten with zeros, so retracted content does not linger.
+_SECURE_DELETE_DIRS = {"holdings", "locked"}
+
 _REFUSED_TYPES = {"9p", "drvfs", "virtiofs", "cifs", "smb3", "nfs", "nfs4", "vboxsf"}
 
 
@@ -34,6 +37,8 @@ def open_db(path: Path, *, readonly: bool = False) -> sqlite3.Connection:
         if not readonly:
             raise
     conn.execute("PRAGMA synchronous = FULL")
+    if not readonly and path.parent.name in _SECURE_DELETE_DIRS:
+        conn.execute("PRAGMA secure_delete = ON")
     return conn
 
 

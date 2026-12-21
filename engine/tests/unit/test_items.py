@@ -198,6 +198,7 @@ def test_recover_restores_a_file_set_aside_by_a_crashed_retract(store: ItemStore
     aside = store.artifacts.set_aside(digest)  # the process dies here; the db rolled back
     assert aside is not None
     reopened = ItemStore(store.conn, store.artifacts)
+    reopened.recover()  # as the api does once at start
     assert store.artifacts.path(digest).exists()
     store.artifacts.verify(digest)
     assert not aside.exists()
@@ -216,7 +217,7 @@ def test_recover_deletes_a_set_aside_file_nothing_references(store: ItemStore) -
     digest = _put(store, b"orphan")
     aside = store.artifacts.set_aside(digest)
     assert aside is not None
-    ItemStore(store.conn, store.artifacts)
+    ItemStore(store.conn, store.artifacts).recover()
     assert not aside.exists()
     assert not store.artifacts.path(digest).exists()
 
@@ -336,3 +337,74 @@ def test_no_module_restates_the_artifact_reference_rule() -> None:
     ]
     assert offenders == []
     assert len(pattern.findall((src / "items.py").read_text(encoding="utf-8"))) == 1
+
+
+DERIVED = ("fact", "reading", "proposal", "item_flag", "interpret_state")
+
+
+def add_derived(conn: sqlite3.Connection, item_id: str) -> None:
+    """One made-up row in every interpretation table for `item_id`."""
+    t = "2026-12-21T10:00:00.000000Z"
+    rid, pid = str(uuid.uuid7()), str(uuid.uuid7())
+    conn.execute(
+        "insert into reading (id, item_id, kind, mechanism, text, created_at) "
+        "values (?, ?, 'pdf-text', 'code', 'made-up reading', ?)",
+        (rid, item_id, t),
+    )
+    conn.execute(
+        "insert into proposal (id, item_id, vocabulary, reading_id, model, created_at, status, "
+        "language, body) values (?, ?, 'derive/1', ?, 'made-up/model', ?, 'applied', 'en', '{}')",
+        (pid, item_id, rid, t),
+    )
+    conn.execute(
+        "insert into fact (id, item_id, proposal_id, reading_id, type, value, span_start, "
+        "span_end, confidence, model, derived_at) "
+        "values (?, ?, ?, ?, 'person', 'made-up', 0, 7, 0.9, 'made-up/model', ?)",
+        (str(uuid.uuid7()), item_id, pid, rid, t),
+    )
+    conn.execute(
+        "insert into item_flag (item_id, kind, source, proposal_id, at) "
+        "values (?, 'risk', 'derive', ?, ?)",
+        (item_id, pid, t),
+    )
+    conn.execute(
+        "insert into interpret_state (item_id, status, step, updated_at) "
+        "values (?, 'done', 'derive', ?)",
+        (item_id, t),
+    )
+
+
+def derived_count(conn: sqlite3.Connection, table: str, item_id: str) -> int:
+    sql = f"select count(*) from {table} where item_id = ?"  # noqa: S608 - constant names
+    return int(conn.execute(sql, (item_id,)).fetchone()[0])
+
+
+@pytest.fixture
+def store_with_facts(store: ItemStore) -> ItemStore:
+    store.insert(make_item(text="made-up note"))
+    add_derived(store.conn, ID)
+    return store
+
+
+def test_fr_8_3_retract_removes_every_derived_row(store_with_facts: ItemStore) -> None:
+    store = store_with_facts
+    assert all(derived_count(store.conn, t, ID) == 1 for t in DERIVED)
+    assert store.retract(ID, OWNER) is True
+    for t in DERIVED:
+        assert derived_count(store.conn, t, ID) == 0, t
+
+
+def test_item_store_does_not_recover_unless_asked(tmp_path: Path) -> None:
+    # Constructing a store writes nothing and settles nothing: recovery runs once, at api start.
+    conn = open_db(tmp_path / "holdings.db")
+    migrate(conn, Store.HOLDINGS)
+    conn.close()
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+    digest, _ = artifacts.put(io.BytesIO(b"made-up, mid-retract"), max_bytes=10**6)
+    aside = artifacts.set_aside(digest)
+    assert aside is not None
+    ro = open_db(tmp_path / "holdings.db", readonly=True)
+    store = ItemStore(ro, artifacts)  # a read-only connection: must not raise
+    assert aside.exists()
+    assert store.get(ID) is None
+    ro.close()

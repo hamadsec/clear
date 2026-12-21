@@ -54,7 +54,10 @@ SWEEP_AGE = timedelta(hours=1)
 # The one rule for which files in artifacts/ are referenced. Today only an original refers to
 # a file. A table that later stores a file reference (a derived page image, a converted audio
 # file) must be added here with UNION ALL, or the sweep deletes its files within the hour and a
-# retract or revert removes them.
+# retract or revert removes them. Interpretation (readings, proposals, facts) adds none: a
+# reading is a text row, not a file. test_con_6_no_table_names_an_artifact_outside_the_rule
+# fails on any new column named *digest*, with "a new artifact reference must be added to
+# _REFERENCED in items.py".
 _REFERENCED = "SELECT artifact_digest AS digest FROM original WHERE artifact_digest IS NOT NULL"
 
 
@@ -127,10 +130,11 @@ def _change(
 
 class ItemStore:
     def __init__(
-        self, conn: sqlite3.Connection, artifacts: ArtifactStore, *, recover: bool = True
+        self, conn: sqlite3.Connection, artifacts: ArtifactStore, *, recover: bool = False
     ) -> None:
-        """`recover=False` is for a store opened per request: recovery ran once at start, and
-        running it again could put back a file another request's retract has just set aside."""
+        """Constructing a store writes nothing. Recovery runs once, where the api starts
+        (`start_stores` calls `recover()`); a per-request store must not run it, as it could put
+        back a file another request's retract has just set aside."""
         self.conn = conn
         self.artifacts = artifacts
         if recover:

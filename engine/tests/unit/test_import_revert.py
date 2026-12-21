@@ -33,6 +33,7 @@ from clear.layers import Actor
 from clear.stores import Store, artifact_root, db_path
 from tests.unit.backup_helpers import Installation, build
 from tests.unit.import_helpers import ALL, PNG, fake_mounts, make, make_corpus
+from tests.unit.test_items import DERIVED, add_derived, derived_count
 
 OWNER = Actor("owner", "owner")
 NOTES: frozenset[Group] = frozenset({"notes"})
@@ -144,6 +145,18 @@ def test_fr_14_8_revert_removes_only_the_batch(env: Env) -> None:
     assert sorted(env.visible()) == sorted([before, later])
     assert env.items_of(s.batch_id) == [] and env.digests() == set()
     assert env.batch(s.batch_id)["status"] == "reverted"
+
+
+def test_fr_14_8_revert_removes_derived_rows(env: Env) -> None:
+    s = env.run()
+    ids = env.items_of(s.batch_id)
+    assert ids
+    for i in ids:
+        add_derived(env.conn, i)
+    env.revert(s.batch_id)
+    for i in ids:
+        for t in DERIVED:
+            assert derived_count(env.conn, t, i) == 0, t
 
 
 def test_con_6_5_shared_bytes_survive_revert(env: Env) -> None:

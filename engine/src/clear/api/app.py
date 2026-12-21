@@ -41,7 +41,8 @@ def start_stores(cfg: Config) -> None:
         try:
             migrate(conn, store)
             if store in (Store.HOLDINGS, Store.LOCKED):
-                items = ItemStore(conn, ArtifactStore(artifact_root(cfg, store)))  # recover()
+                items = ItemStore(conn, ArtifactStore(artifact_root(cfg, store)))
+                items.recover()
                 items.sweep(older_than=SWEEP_AGE, now=datetime.now(UTC))
         finally:
             conn.close()
