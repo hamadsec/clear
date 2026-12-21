@@ -152,6 +152,11 @@ def test_defaults_follow_d1_b(ops: sqlite3.Connection) -> None:
             "streamlake",
             "moonshotai",
             "minimax",
+            # Headquartered in China on OpenRouter's live provider list, 2026-12-21.
+            "deepseek",
+            "nex-agi",
+            "novita",
+            "xiaomi",
         ),
     )
     assert s.layers == frozenset({"own", "external"})  # pre-flight F30

@@ -85,6 +85,8 @@ DEFAULTS: dict[Point, PointSetting] = {
 }
 # The ignore slugs are OpenRouter provider slugs; re-checked against the live list before
 # each release (pre-flight F33). Zero data retention is the first fence, this list the second.
+# Checked 2026-12-21 against https://openrouter.ai/api/v1/providers: every slug exists; the
+# last four were added because that list gives their headquarters as China.
 DEFAULT_POLICY = ProviderPolicy(
     zdr=True,
     data_collection="deny",
@@ -97,6 +99,10 @@ DEFAULT_POLICY = ProviderPolicy(
         "streamlake",
         "moonshotai",
         "minimax",
+        "deepseek",
+        "nex-agi",
+        "novita",
+        "xiaomi",
     ),
 )
 DEFAULT_LAYERS: frozenset[Layer] = READABLE_LAYERS  # pre-flight F30, Architecture 6.4
