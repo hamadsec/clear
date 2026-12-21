@@ -393,7 +393,7 @@ def test_limits_are_the_planned_values() -> None:
     assert readers.PDF_MAX_PAGES == 300
     assert readers.TEXT_MAX_CHARS == 1_000_000
     assert readers.DOCX_XML_MAX_BYTES == 30 * 1024 * 1024
-    assert readers.PDF_CHILD_MEMORY == 128 * 1024 * 1024  # the fix wave, measured
+    assert readers.PDF_CHILD_MEMORY == 192 * 1024 * 1024  # raised before 0.3.0 (ruling I-1)
     assert readers.PDF_CHILD_SECONDS == 60
 
 
@@ -405,12 +405,12 @@ def test_read_child_runs_isolated_by_file_path(tmp_path: Path, kind: Any) -> Non
     assert command[:3] == [sys.executable, "-I", str(INTERPRET / "_read_child.py")]
     assert "-m" not in command
     assert command[3:5] == [kind, str(tmp_path / "x")]
-    assert json.loads(command[5])["memory"] in (128 << 20, 96 << 20)
+    assert json.loads(command[5])["memory"] in (192 << 20, 96 << 20)
 
 
 def test_word_child_memory_cap_sits_well_under_the_worker() -> None:
     # Review C-A, Task 11: the Word child fits beside what the worker keeps (about 60 MB)
-    # under its 192 MB mem_limit (compose.yaml).
+    # under its 256 MB mem_limit (compose.yaml).
     assert readers.DOCX_CHILD_MEMORY == 96 * 1024 * 1024
     assert readers.DOCX_CHILD_SECONDS == 30
 

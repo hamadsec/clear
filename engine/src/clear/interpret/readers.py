@@ -27,15 +27,16 @@ TEXT_MAX_CHARS = 1_000_000
 DOCX_XML_MAX_BYTES = 30 * 1024 * 1024
 # The PDF child's address space. Measured in the Phase 3 fix wave (docs/measurements.md): with a
 # sent file streamed, the worker peaks at about 94 MB (a voice note at the 20 MiB send cap) and
-# keeps about 60 MB, so a child must fit beside that under the worker's 192 MB limit: 192 - 60
-# leaves 132; 128 MiB, a multiple of 32 below it. A made-up 30-page PDF needs about 72 MiB
-# resident. Past the cap the child alone fails ("too large or too complex to read").
-PDF_CHILD_MEMORY = 128 * 1024 * 1024
+# keeps about 60 MB, so a child must fit beside that under the worker's limit. The limit was
+# raised to 256 MB before release 0.3.0 so a real PDF heavier than the made-up ones still reads:
+# 256 - 60 leaves 196; 192 MiB, a multiple of 32 below it. A made-up 30-page PDF needs about
+# 72 MiB resident. Past the cap the child alone fails ("too large or too complex to read").
+PDF_CHILD_MEMORY = 192 * 1024 * 1024
 PDF_CHILD_SECONDS = 60
 # The Word child's address space. It starts at about 24 MB (Python with zipfile and
 # ElementTree, measured in the engine image) and a streamed parse of a real document needs a few
 # MB more, plus the text kept (at most TEXT_MAX_CHARS). 96 MiB fits beside the about 60 MB the
-# worker keeps under its 192 MB limit, so a hostile file that fills it cannot take the worker's
+# worker keeps under its 256 MB limit, so a hostile file that fills it cannot take the worker's
 # container past its limit.
 DOCX_CHILD_MEMORY = 96 * 1024 * 1024
 DOCX_CHILD_SECONDS = 30

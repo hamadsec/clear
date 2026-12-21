@@ -92,9 +92,9 @@ services:
     # The OpenRouter keys: the worker alone holds them. An empty file means "no key".
     secrets: [openrouter_key, openrouter_key_2]
     # Twice its own peak (a voice note at the 20 MiB send cap, 94 MB, once a sent file is
-    # streamed), rounded up to 32 MB; the PDF reading child's 128 MiB cap fits beside the
-    # about 60 MB the worker keeps (docs/measurements.md).
-    mem_limit: 192m
+    # streamed) would be 192 MB; raised to 256 MB so the PDF reading child's 192 MiB cap fits
+    # beside the about 60 MB the worker keeps, for heavier real PDFs (docs/measurements.md).
+    mem_limit: 256m
 
   connector-gmail:
     <<: [*engine, *after-api]
