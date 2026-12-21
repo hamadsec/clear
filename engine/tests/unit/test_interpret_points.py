@@ -280,6 +280,37 @@ def test_fr_16_8_a_flag_cut_off_still_counts(env: Env, case: str, content: str, 
     assert e.value.risk_quotes == (quote,)
 
 
+_STRAY_FACT = '{"op": "add_fact", "quote": "a 5" screen", "confidence": 1}'
+MERGED: list[tuple[str, str, tuple[str, ...]]] = [
+    (
+        "the regex finds more",
+        '{"operations": [{"quote": "AAA", "op": "flag_risk"}, '
+        + _STRAY_FACT
+        + ', {"op": "flag_risk", "quote": "BBB"}, {"op": "flag_risk", "quote": "CCC"}]}',
+        ("AAA", "BBB", "CCC"),
+    ),
+    (
+        "equal counts",
+        '{"operations": [{"quote": "AAA", "op": "flag_risk"}, '
+        + _STRAY_FACT
+        + ', {"op": "flag_risk", "quote": "BBB"}]}',
+        ("AAA", "BBB"),
+    ),
+    (
+        "both find the same flag once",
+        json.dumps(proposal(flag("flag_risk", "AAA"), fact(), flag("flag_risk", "BBB")))[:-3],
+        ("AAA", "BBB"),
+    ),
+]
+
+
+@pytest.mark.parametrize(("case", "text", "quotes"), MERGED, ids=[c[0] for c in MERGED])
+def test_n2_a_flag_found_by_either_pass_survives(
+    case: str, text: str, quotes: tuple[str, ...]
+) -> None:
+    assert points.risk_in_text(text) == quotes
+
+
 PATHOLOGICAL: list[tuple[str, str]] = [
     ("one brace then many mentions", '{"a":[' + '"flag_risk",' * 350_000),
     ("many op flags, never closed", '{"op":"flag_risk",' * 230_000),

@@ -146,7 +146,7 @@ class _Obj:
     def __init__(self) -> None:
         self.key: str | None = None  # the raw token of the key awaiting its value
         self.value = False  # after the colon: the next token is the key's value
-        self.risk = False
+        self.risk: int | None = None  # where its "flag_risk" value starts, once seen
         self.quote: str | None = None
 
 
@@ -157,13 +157,17 @@ def risk_in_text(text: str) -> tuple[str, ...]:
 
     Strings are read whole by the tokenizer, so text inside another operation's quote never
     counts. A flag cut off anywhere after its `"op": "flag_risk"` counts. Replies over the
-    client's 4 MiB ceiling are refused unread, so there is no text to look in."""
-    found: list[str] = []
+    client's 4 MiB ceiling are refused unread, so there is no text to look in.
+
+    A second, regex signal does not depend on the quote marks before it being in step. The two
+    are merged by where each flag's `"flag_risk"` stands (Task 4 N2): a flag found by either
+    survives with its quote, and one found by both counts once, with the token pass's quote."""
+    found: dict[int, str] = {}
     stack: list[_Obj | None] = []  # None: an array
 
     def close(frame: _Obj | None) -> None:
-        if frame is not None and frame.risk and len(found) < RISK_MAX:
-            found.append(frame.quote or "")
+        if frame is not None and frame.risk is not None and len(found) < RISK_MAX:
+            found.setdefault(frame.risk, frame.quote or "")
 
     end = min(len(text), RISK_SCAN_MAX_CHARS)
     for m in _TOKEN.finditer(text, 0, end):
@@ -176,7 +180,7 @@ def risk_in_text(text: str) -> tuple[str, ...]:
                 # A value cut off at the end is enough once all of "flag_risk" has arrived.
                 cut_risk = tok == '"flag_risk' and m.end() == end
                 if top.key == '"op"' and (tok == '"flag_risk"' or cut_risk):
-                    top.risk = True
+                    top.risk = m.start()
                 elif top.key == '"quote"':
                     top.quote = _string(tok)
                 top.key, top.value = None, False
@@ -196,28 +200,29 @@ def risk_in_text(text: str) -> tuple[str, ...]:
             close(stack.pop())
     while stack:  # cut off: the innermost open object first
         close(stack.pop())
-    # The second signal. If it sees more flags than the pass above (a stray quote mark threw
-    # the pass out of step), its own findings are used: a flag is never missed for that.
-    openings = _risk_openings(text, end)
-    return tuple(openings if len(openings) > len(found) else found)
+    for at, quote in _risk_openings(text, end):
+        found.setdefault(at, quote)
+    return tuple(found[at] for at in sorted(found)[:RISK_MAX])
 
 
-def _risk_openings(text: str, end: int) -> list[str]:
+def _risk_openings(text: str, end: int) -> list[tuple[int, str]]:
     """One linear regex search: every `{"op": "flag_risk"` in the first `end` characters, with
-    the quote that follows it in the next few hundred characters, or "". A malformed reply
-    might make this find a flag in what was meant as another field's text; that errs toward
-    showing the help route, which FR-16.8 prefers to missing a disclosure."""
-    out: list[str] = []
+    where its `"flag_risk"` starts and the quote that follows it in the next few hundred
+    characters, or "". A malformed reply might make this find a flag in what was meant as
+    another field's text; that errs toward showing the help route, which FR-16.8 prefers to
+    missing a disclosure."""
+    out: list[tuple[int, str]] = []
     for m in _RISK_OPENING.finditer(text, 0, end):
         if len(out) >= RISK_MAX:
             break
+        at = m.end() - len('"flag_risk"')
         key = _QUOTE_KEY.search(text, m.end(), min(end, m.end() + _QUOTE_AFTER_WINDOW))
         if key is None:
-            out.append("")
+            out.append((at, ""))
             continue
         start = key.end() - 1  # the quote's opening mark
         value = _TOKEN.match(text, start, min(end, start + _QUOTE_TOKEN_MAX))
-        out.append(_string(value.group()) if value else "")
+        out.append((at, _string(value.group()) if value else ""))
     return out
 
 
