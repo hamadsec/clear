@@ -17,7 +17,7 @@ Clear is a single-user, self-hosted, open-source "second brain". You capture not
 
 ## Status
 
-> **Early development.** **v0.2.0** can be installed: see [docs/install.md](docs/install.md). You can capture text, photos and voice notes from your phone, and import a folder you already keep (notes, documents, photos), checked file by file and undoable as a unit. Clear stores them, keeps a record of every change and backs them up, encrypted. Nothing reads them yet: search, filing and answers come in later phases. The install has been tried on Windows with Docker Desktop only. No dates are promised.
+> **Early development.** **v0.3.0** can be installed: see [docs/install.md](docs/install.md). You can capture text, photos and voice notes from your phone, and import a folder you already keep (notes, documents, photos), checked file by file and undoable as a unit. Clear stores them, keeps a record of every change and backs them up, encrypted. With an OpenRouter key and a monthly limit you set, Clear can read what it holds and note dates, amounts, people, places and commitments, each with its source words; every interpretation can be undone. Nothing locked is ever sent. There is no screen yet to search or browse what it found. The install has been tried on Windows with Docker Desktop only. No dates are promised.
 
 ## How it works
 
@@ -29,7 +29,7 @@ The private network is [Tailscale](https://tailscale.com), so Clear never has to
 
 | | |
 |---|---|
-| 🏠 **Runs on your computer** | One port is published, to this computer only, and Tailscale carries it to your phone. No account and no cloud service, and only the web front has any route to the internet: see [`compose.yaml`](compose.yaml) and the test that checks it, [`test_mounts.py`](tests/stack/test_mounts.py). |
+| 🏠 **Runs on your computer** | One port is published, to this computer only, and Tailscale carries it to your phone. No Clear account and no Clear cloud. Only the web front and the worker have a route to the internet; the worker uses its own to send items to OpenRouter, only with your key and only from the layers you allow. See [`compose.yaml`](compose.yaml) and the test that checks it, [`test_mounts.py`](tests/stack/test_mounts.py). |
 | 🔒 **Locked means locked** | In [`compose.yaml`](compose.yaml) only the api, the backup and the restore are given the locked store. The worker and the Gmail connector never are. The audit log does note a locked item's id and fingerprint, never its content. |
 | 📜 **Everything is recorded** | Every sign-in, capture, retraction and read through the app adds a line to a log that the database refuses to change or delete: [`0001_audit.sql`](engine/src/clear/migrations/audit/0001_audit.sql). The lines are chained together and hold no content: [`audit.py`](engine/src/clear/audit.py). |
 | 💾 **Backups you can open** | Encrypted with the standard [`age`](https://github.com/FiloSottile/age) tool by [`backup/run.py`](engine/src/clear/backup/run.py), so you can read them without Clear. |
@@ -56,6 +56,8 @@ Run these in the install folder:
 | `docker compose exec backup python -m clear restore-drill` | Checks that the newest backup reads back whole. |
 | `docker compose run --rm -v "<folder>:/source:ro" import estimate` | Counts and sizes a folder you want to import. Writes nothing. |
 | `docker compose run --rm import list` | Lists your imports, newest first. `report <id>` prints one, and `revert <id>` undoes it as a unit. |
+| `docker compose exec api python -m clear settings show` | Shows the reading settings: models, provider policy, monthly limit, layers, help contacts. `settings set <name> <value>` changes one. |
+| `docker compose exec api python -m clear interpret queue --all` | Lets the held items be read (`--batch <id>` for one import). Run `docker compose exec worker python -m clear interpret estimate --held` first to count and price them; it sends nothing. |
 | `docker compose run --rm restore` | Restores a backup into an install that has no data yet. Add `--set <name>` for an older one. |
 
 ## Settings
@@ -89,8 +91,8 @@ Every other setting is in [`.env.example`](.env.example) and [`clear.example.tom
 |---|---|
 | 0 | Proving ground: risky assumptions tested (done) |
 | 1 | Foundation: capture, stores, audit log, backup (released in v0.1.0) |
-| **2** | **Import: notes, PDF and Word files, photos (released in v0.2.0)** |
-| 3 | Interpretation: filing your material |
+| 2 | Import: notes, PDF and Word files, photos (released in v0.2.0) |
+| **3** | **Interpretation: reading your material (released in v0.3.0)** |
 | 4 | Search and Ask: answers with quotes |
 | 5 | Actions and daily reminders |
 | 6 | Screens: an installable web app |

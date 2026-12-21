@@ -13,7 +13,7 @@ Verified on a first install on Windows with Docker Desktop, 2026-12-13. Linux wi
 
 ## What it costs
 
-Nothing today. Clear makes no outside calls. AI costs arrive with a later version and are yours to cap.
+Clear itself is free. Reading what it holds uses AI models through OpenRouter, paid from your own OpenRouter account, and only up to a monthly limit you set. With no key or no limit, Clear makes no outside calls.
 
 ## Install
 
@@ -47,20 +47,20 @@ Commands are for a terminal (PowerShell, Terminal or a Linux shell). Use any fol
 
    ```
    mkdir secrets
-   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.2.0 > secrets/backup_identity.txt
+   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.0 > secrets/backup_identity.txt
    ```
 
    Windows PowerShell (do not use `>` here: PowerShell 5.1 would save the key in a format the backup cannot read):
 
    ```
    mkdir secrets
-   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.2.0 | Set-Content -Encoding ascii secrets\backup_identity.txt
+   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.0 | Set-Content -Encoding ascii secrets\backup_identity.txt
    ```
 
    Check the key. This must print a line starting `age1`; an error means the key is bad, so make it again:
 
    ```
-   docker run --rm -v "${PWD}/secrets:/k:ro" --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.2.0 -y /k/backup_identity.txt
+   docker run --rm -v "${PWD}/secrets:/k:ro" --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.0 -y /k/backup_identity.txt
    ```
 
    (In a macOS or Linux shell use `"$PWD/secrets:/k:ro"`.)
@@ -166,6 +166,127 @@ docker compose run --rm import revert <id>
 
 `list` shows every import, newest first, with its id. `report` prints an import's report. `revert` undoes a whole import after you type `yes`; what you captured since is not touched. Undo the notes before the other files: the notes link into them, and Clear refuses to undo files that a kept note points at.
 
+## Let Clear read what it holds
+
+From version 0.3.0 Clear can read what it holds: the text of a note, the words in a photo or a PDF, the speech in a voice note. From that it notes dates, amounts, people, places and things you said you would do, each with the words it came from. Nothing is read until you give it a key and a monthly limit.
+
+### What is sent, and where
+
+- **Only the worker sends anything, and only to [OpenRouter](https://openrouter.ai)**, which passes it to the company running the model. The worker has a network of its own for this, shared with no other part of Clear; the api, which holds your sign-in, has no route to the internet.
+- **Only the layers you allow** are sent: `own` and `external` by default. **Locked items are never sent.** The worker is not given the locked store at all.
+- What is sent is the item itself: its text, or the photo, PDF or voice note. Clear asks for an answer in a fixed form, checks it, and keeps only what passes. What a model says is never taken as an instruction.
+- Items you had before upgrading to 0.3.0 are **held**: none is sent until you queue it (below). What you capture or import after the upgrade is read on its own.
+
+### The two key files
+
+Clear uses two OpenRouter keys, in `secrets/openrouter_key.txt` (the main key) and `secrets/openrouter_key_2.txt` (the second key, for the embeddings model a later version uses). Both files must exist before Clear starts, and an empty file means "no key". If you installed 0.3.0 from the start, you made them in step 4 of "Install". If you upgraded from 0.2.0, make them as "Upgrade" below says.
+
+To put a key in, paste it alone on one line into the file with a text editor and run `docker compose restart worker`. Never share these files or put them in a backup folder.
+
+### See and change the settings
+
+The commands are the same in Windows PowerShell and in a macOS or Linux shell, except where a value is written in JSON (shown for both below). Run them in your install folder.
+
+```
+docker compose exec api python -m clear settings show
+```
+
+prints every setting. `settings set <name> <value>` changes one; it checks the value first and changes nothing if it is wrong.
+
+**The monthly limit, in US dollars.** Until you set one, nothing is sent. When this calendar month's spend reaches it, reading pauses until the next month. Before each call Clear counts what the call could cost, on the high side, and does not send it if that would go over.
+
+```
+docker compose exec api python -m clear settings set interpret.cap_usd 10
+```
+
+**The model for each point.** Clear calls a model at three points: `derive` (notes facts from text), `read` (reads a photo or a scanned PDF; `scan_model` is the model for scanned PDFs) and `transcribe` (turns a voice note into text). `choose` and `embed` are kept for a later version. Each point has a `model` (an OpenRouter model name), a `key_slot` (`main` or `second`) and `enabled` (`true` or `false`). For example:
+
+```
+docker compose exec api python -m clear settings set interpret.points.derive.model z-ai/glm-5.3-flash
+```
+
+**The provider policy.** Every call tells OpenRouter which providers may take it:
+
+- `zdr` `true`: only providers that keep nothing of what is sent (zero data retention). This is on by default.
+- `data_collection` `deny`: no provider that may store or train on what is sent. On by default.
+- `ignore`: providers never to use, by OpenRouter's name for them. The default names twelve, among them every provider OpenRouter lists as based in China. Change it to suit you.
+- Clear also always asks that a provider supports the fixed answer form (OpenRouter's `require_parameters`); this is not a setting.
+
+To change one field, for example: `settings set interpret.policy.zdr true`.
+
+**The layers a model may read.** `own` and `external` by default; `locked` is refused.
+
+Windows PowerShell (the one built into Windows):
+
+```
+docker compose exec api python -m clear settings set interpret.layers '[\"own\", \"external\"]'
+```
+
+macOS or Linux: `docker compose exec api python -m clear settings set interpret.layers '["own", "external"]'`
+
+**Who Clear shows you if a note suggests self-harm or suicide.** Clear then shows a short, calm screen with the numbers you set here. Set your local emergency number and one 24-hour crisis line you have checked, with the date you checked them. Three months after that date, Clear's status says they are due for review.
+
+Windows PowerShell:
+
+```
+docker compose exec api python -m clear settings set help.route '{\"contacts\": [{\"label\": \"Emergency\", \"number\": \"<your local emergency number>\"}, {\"label\": \"Crisis line\", \"number\": \"<a 24-hour crisis line>\"}], \"reviewed_on\": \"<YYYY-MM-DD>\"}'
+```
+
+macOS or Linux: the same, with the JSON in single quotes and no backslashes: `'{"contacts": [...], "reviewed_on": "<YYYY-MM-DD>"}'`.
+
+### Look before anything is read
+
+```
+docker compose exec worker python -m clear interpret estimate --held
+```
+
+counts the held items, says what reading them involves (text, PDF pages, photos, audio, and what cannot be read) and gives a cost range, deliberately high. It sends nothing. Without `--held` it counts the items waiting to be read. Add `--batch <id>` (an id from `import list`) for the held items of one import.
+
+To check a model and the providers before your own items go, run one point on a made-up sample of your own. The sample must be a file inside the worker's container; its `/tmp` is the place:
+
+```
+docker compose exec worker python -c "open('/tmp/sample.txt', 'w').write('A made-up note: lunch with Sam on Friday at noon, about 25 dollars.')"
+docker compose exec worker python -m clear interpret try --point derive --file /tmp/sample.txt
+```
+
+`try` makes one real call, which counts against your monthly limit, and prints what came back. Nothing it returns is kept. `--point read` takes a picture or a PDF, and `--point transcribe` a sound file.
+
+### Let the held items be read
+
+```
+docker compose exec api python -m clear interpret queue --all
+```
+
+queues every held item. `--batch <id>` queues only one import's. Items are read newest first, and the monthly limit still applies.
+
+### What you see
+
+Open `/v1/interpretation` at your Clear address (for example `https://<your-name>.ts.net/v1/interpretation`) while signed in. It shows a status line, how many items are in each state, this month's spend and the limit.
+
+- **held**: from before the upgrade; not read until you queue it.
+- **waiting**: in line to be read, or to be tried again later (after a provider's error, or a day later if its point is off).
+- **done**: read; what it found is kept.
+- **nothing to read**: "not read", with the reason, such as a file Clear cannot read, or one too large or too complex to read. It is not tried again.
+- **failed**: tried and could not be read, with the kind of error.
+
+The status line says **off** when nothing can be read (for example "off: no key"), and **paused** when reading stopped for a reason you can fix: no monthly limit set, the limit reached, a key refused, the account out of credit, or a setting damaged.
+
+### See one item's interpretation, and undo it
+
+```
+docker compose exec api python -m clear interpret show <item id>
+```
+
+prints what was read and noted for one item, with each proposal's `id`. An item's id is in `/v1/items` at your Clear address.
+
+Clear has no button yet to undo an interpretation. Until it does, in a browser signed in to Clear, open your Clear address, open the browser's developer console and run:
+
+```
+await fetch('/v1/proposals/<proposal id>', {method: 'DELETE'})
+```
+
+It removes what that proposal added, as a unit, and brings back what it replaced. Your item itself is not changed.
+
 ## Upgrade
 
 1. Make a backup first:
@@ -176,14 +297,15 @@ docker compose run --rm import revert <id>
 
 2. Change `CLEAR_VERSION` in `.env` to the new version.
 3. Download the new version's `compose.yaml` from its [release page](https://github.com/hamadsec/clear/releases) over your old one. Keep your `.env` and `clear.toml`.
-4. Then:
+4. **From 0.2.0 to 0.3.0 only:** make the two AI key files before you start, or Clear will not start. In Windows PowerShell: `New-Item secrets\openrouter_key.txt, secrets\openrouter_key_2.txt -ItemType File`. In macOS or Linux: `touch secrets/openrouter_key.txt secrets/openrouter_key_2.txt`. Leave them empty for now if you like; see "Let Clear read what it holds". From 0.3.0 the worker also has a network of its own with a route to the internet, for OpenRouter; nothing else changes on your side.
+5. Then:
 
    ```
    docker compose pull
    docker compose up -d
    ```
 
-Your data lives in Docker volumes and is kept. If the new version changes how Clear stores items, it first keeps a copy of each database as it was, beside it, named `….db.pre-migration`.
+Your data lives in Docker volumes and is kept. If the new version changes how Clear stores items, it first keeps a copy of each database as it was, beside it, named `….db.pre-migration`. After an upgrade to 0.3.0 every item you had is **held** and nothing is read.
 
 ## Restore on a new machine
 

@@ -8,7 +8,7 @@ COPY src ./src
 RUN npm run build
 
 FROM caddy:2.11.9-alpine
-ARG CLEAR_VERSION=0.2.0
+ARG CLEAR_VERSION=0.3.0
 # The image's caddy binary carries a file capability (bind to low ports). With every
 # capability dropped and no-new-privileges, the kernel refuses to run such a file, so a plain
 # copy (no capability) replaces it; Clear listens on 8080 and needs none.
