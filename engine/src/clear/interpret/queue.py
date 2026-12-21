@@ -1,0 +1,112 @@
+"""Which item the worker reads next, and the queue of held items (owner decision D4).
+
+Only a visible item (`_VISIBLE`: an item of an import that has not completed is skipped, STATE
+item 7) of a permitted layer is ever chosen, and never one whose layer is 'locked': the worker
+has no mount of the locked store at all, and this query is the second fence (FR-19.5, FR-11.4).
+
+Items recorded before `interpret.from` are 'held' until the owner queues them; newer ones are
+read newest first (NFR-1.4: a new capture comes before the backlog).
+"""
+
+import sqlite3
+from collections.abc import Collection
+from datetime import UTC, datetime, timedelta
+
+from clear.db import write_tx
+from clear.interpret.settings import READABLE_LAYERS, InterpretSettings
+from clear.items import _VISIBLE  # the one rule for which items readers may see
+
+# The waits after the first, second and third failed attempt that may succeed later.
+BACKOFF = (timedelta(minutes=10), timedelta(hours=1), timedelta(hours=6))
+MAX_ATTEMPTS = 3
+
+
+def stamp(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _layers(s: InterpretSettings) -> list[str]:
+    """The layers a model may read now: permitted by the owner and readable at all."""
+    return sorted(s.layers & READABLE_LAYERS)
+
+
+def _marks(values: Collection[object]) -> str:
+    return ",".join("?" * len(values))
+
+
+def mark_new(holdings: sqlite3.Connection, s: InterpretSettings, now: datetime) -> int:
+    """Give every readable item without a state row one: 'held' if it was recorded before
+    `interpret.from`, otherwise 'waiting'. Run at the start of each worker cycle, before any key,
+    cap or catalog check (pre-flight F10), so the status counts held and waiting items even while
+    reading is paused. One short write transaction; returns how many rows were added."""
+    layers = _layers(s)
+    if not layers:
+        return 0
+    with write_tx(holdings):
+        cur = holdings.execute(
+            "INSERT INTO interpret_state (item_id, status, updated_at) "  # noqa: S608
+            "SELECT i.id, CASE WHEN i.recorded_at < ? THEN 'held' ELSE 'waiting' END, ? "
+            f"FROM item i WHERE {_VISIBLE} AND i.layer IN ({_marks(layers)}) "
+            "AND i.layer != 'locked' "
+            "AND NOT EXISTS (SELECT 1 FROM interpret_state s WHERE s.item_id = i.id)",
+            (s.interpret_from, stamp(now), *layers),
+        )
+        return cur.rowcount
+
+
+def next_item(
+    holdings: sqlite3.Connection,
+    s: InterpretSettings,
+    now: datetime,
+    *,
+    exclude: Collection[str] = (),
+) -> str | None:
+    """The newest item due to be read, or None.
+
+    Due: a visible item of a permitted layer, never 'locked', that is 'waiting' with no
+    `next_try_at` or one that has come; or one with no state row yet, recorded at or after
+    `interpret.from` (a 'waiting' row is created for it). `exclude`: items already tried in
+    this cycle, so no item is taken twice in one cycle (pre-flight F5)."""
+    layers = _layers(s)
+    if not layers:
+        return None
+    skip = list(exclude)
+    row = holdings.execute(
+        "SELECT i.id, st.item_id AS has_row FROM item i "  # noqa: S608
+        "LEFT JOIN interpret_state st ON st.item_id = i.id "
+        f"WHERE {_VISIBLE} AND i.layer IN ({_marks(layers)}) AND i.layer != 'locked' "
+        "AND ((st.item_id IS NULL AND i.recorded_at >= ?) "
+        "OR (st.status = 'waiting' AND (st.next_try_at IS NULL OR st.next_try_at <= ?))) "
+        f"AND i.id NOT IN ({_marks(skip)}) "
+        "ORDER BY i.recorded_at DESC, i.id DESC LIMIT 1",
+        (*layers, s.interpret_from, stamp(now), *skip),
+    ).fetchone()
+    if row is None:
+        return None
+    item_id = str(row["id"])
+    if row["has_row"] is None:
+        with write_tx(holdings):
+            holdings.execute(
+                "INSERT OR IGNORE INTO interpret_state (item_id, status, updated_at) "
+                "SELECT id, 'waiting', ? FROM item WHERE id = ?",
+                (stamp(now), item_id),
+            )
+    return item_id
+
+
+def queue_held(holdings: sqlite3.Connection, *, batch_id: str | None, all_held: bool) -> int:
+    """Move held items to 'waiting': those of one import batch, or every one. Returns how many.
+
+    The owner's choice (D4): reading the backlog spends money, so it starts only when asked."""
+    if all_held == (batch_id is not None):
+        raise ValueError("queue either the held items of one import batch or every held item")
+    sql = (
+        "UPDATE interpret_state SET status = 'waiting', attempts = 0, next_try_at = NULL, "
+        "reason = NULL, updated_at = ? WHERE status = 'held'"
+    )
+    args: list[str] = [stamp(datetime.now(UTC))]
+    if batch_id is not None:
+        sql += " AND item_id IN (SELECT id FROM item WHERE import_batch_id = ?)"
+        args.append(batch_id)
+    with write_tx(holdings):
+        return holdings.execute(sql, args).rowcount

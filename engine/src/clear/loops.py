@@ -1,6 +1,7 @@
-"""Idle loops for the worker and the Gmail connector (Phase 1).
+"""The worker's loop and the Gmail connector's idle loop.
 
-They prove they are alive with a heartbeat each cycle and do no other work. The worker names
+Both prove they are alive with a heartbeat each cycle. The worker then reads and interprets new
+items (Phase 3, `clear.interpret.loop`); the connector does no other work yet. The worker names
 the stores it uses one by one; it never iterates over all stores.
 """
 
@@ -12,11 +13,15 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from clear import __version__
+from clear.artifacts import ArtifactStore
+from clear.audit import AuditLog
 from clear.config import Config
 from clear.db import check_filesystem, open_db
+from clear.interpret.loop import Worker
+from clear.interpret.openrouter import Transport
 from clear.migrate import SchemaMismatch, migrate, require_schema
 from clear.runs import beat, record_run
-from clear.stores import Store, db_path
+from clear.stores import Store, artifact_root, db_path
 
 
 @contextmanager
@@ -63,22 +68,57 @@ def _beat_until_stopped(
         _beat_safely(ops, cfg, service)
 
 
-def run_worker(cfg: Config, *, stop: threading.Event) -> None:
+def _open_writable(cfg: Config, store: Store) -> sqlite3.Connection:
+    """A store the api has already set up, read-write (SchemaMismatch otherwise)."""
+    with _open_migrated(cfg, store):
+        pass
+    return open_db(db_path(cfg, store))
+
+
+def run_worker(
+    cfg: Config,
+    *,
+    stop: threading.Event,
+    transport: Transport | None = None,
+    secrets: Path = Path("/run/secrets"),
+) -> None:
+    """Each cycle: a heartbeat, then interpretation (`Worker.cycle`). `transport` and `secrets`
+    are for tests; production passes neither. Holdings is opened read-write (read-only in
+    Phase 1): readings, proposals and facts are written there."""
     for store in (Store.HOLDINGS, Store.INDEX, Store.AUDIT, Store.OPS):
         check_filesystem(db_path(cfg, store).parent)
-    for store in (Store.HOLDINGS, Store.AUDIT):
-        with _open_migrated(cfg, store):
-            pass
-    ops = open_ops(cfg)
+    holdings = _open_writable(cfg, Store.HOLDINGS)
     try:
-        index = open_db(db_path(cfg, Store.INDEX))
+        audit_conn = _open_writable(cfg, Store.AUDIT)
         try:
-            migrate(index, Store.INDEX)
+            ops = open_ops(cfg)
+            try:
+                index = open_db(db_path(cfg, Store.INDEX))
+                try:
+                    migrate(index, Store.INDEX)
+                finally:
+                    index.close()
+                worker = Worker(
+                    cfg,
+                    holdings,
+                    ArtifactStore(artifact_root(cfg, Store.HOLDINGS), readonly=True),
+                    ops,
+                    AuditLog(audit_conn, "worker"),
+                    transport=transport,
+                    secrets=secrets,
+                    between_items=lambda: _beat_safely(ops, cfg, "worker"),
+                )
+                _beat_safely(ops, cfg, "worker")
+                worker.cycle(stop)
+                while not stop.wait(cfg.cycle_seconds):
+                    _beat_safely(ops, cfg, "worker")
+                    worker.cycle(stop)
+            finally:
+                ops.close()
         finally:
-            index.close()
-        _beat_until_stopped(ops, cfg, "worker", stop)
+            audit_conn.close()
     finally:
-        ops.close()
+        holdings.close()
 
 
 def run_connector(cfg: Config, *, stop: threading.Event) -> None:

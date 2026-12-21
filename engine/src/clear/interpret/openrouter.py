@@ -32,6 +32,8 @@ from clear.interpret.catalog import allowed
 from clear.interpret.settings import InterpretSettings, KeySlot, Point, PointSetting, read_key
 from clear.interpret.spend import month_spent
 
+# What a caller may hand the client instead of the network (tests); httpx stays in this module.
+Transport = httpx.BaseTransport
 BASE_URL = OPENROUTER_BASE_URL  # [interpret] base_url in clear.toml overrides (tests, stub)
 TIMEOUT_S = 120.0  # the whole request, from sending to the last byte of the reply
 # Each reply is read as it arrives and stopped at a ceiling, so a huge or endless reply cannot
@@ -230,7 +232,7 @@ class OpenRouter:
         audit: AuditLog,
         settings: InterpretSettings,
         *,
-        transport: httpx.BaseTransport | None = None,
+        transport: Transport | None = None,
         secrets: Path = Path("/run/secrets"),
     ) -> None:
         self.cfg = cfg

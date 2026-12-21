@@ -1,0 +1,1130 @@
+"""The worker reads and interprets (Task 7): the queue, one item per step, every outcome mapped.
+
+Mock transport only: no test reaches the real OpenRouter. Every text here is made up (FR-21.10).
+"""
+
+import io
+import json
+import re
+import sqlite3
+import threading
+import uuid
+import zipfile
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from clear.api.app import create_app, start_stores
+from clear.artifacts import ArtifactStore
+from clear.audit import AuditLog
+from clear.auth import set_passphrase
+from clear.config import Config
+from clear.db import open_db
+from clear.interpret import loop
+from clear.interpret.apply import current_facts, current_readings
+from clear.interpret.loop import (
+    FILE_PROBLEM,
+    Cycle,
+    Worker,
+    interpret_cycle,
+    settle_in_flight,
+)
+from clear.interpret.openrouter import OpenRouter
+from clear.interpret.points import AUDIO_UNREADABLE
+from clear.interpret.queue import BACKOFF, MAX_ATTEMPTS, next_item, queue_held
+from clear.interpret.readers import NOT_PDF, PAGES_CUT, PdfText
+from clear.interpret.settings import (
+    POINTS,
+    InterpretSettings,
+    load_settings,
+    save_settings,
+)
+from clear.items import Item, ItemStore
+from clear.layers import Actor
+from clear.runs import last_run
+from clear.stores import Store, artifact_root, db_path
+from tests.unit.interpret_helpers import (
+    CHAT_MODEL,
+    COMPLETION_USD,
+    EMBED_MODEL,
+    MADE_UP_KEY,
+    MADE_UP_KEY_2,
+    PROMPT_USD,
+    Recorder,
+    chat_reply,
+    stamp,
+)
+
+SCAN_MODEL = "google/gemini-4-hydrogen"
+OWNER = Actor("owner", "owner")
+PASSPHRASE = "made-up passphrase for tests"  # noqa: S105 - test material
+NOTE = (
+    "Meeting with Aino Virtanen in Tampere on 3.1.2027. Lasku 1 234,50 € maksetaan. "
+    "I will call the plumber."
+)
+READ_TEXT = "Kuitti: Tampere 3.1.2027, yhteensä 1 234,50 €"
+SPOKEN = "Remember to call the plumber in Tampere"
+MARKER = "zq-made-up-marker-5520"  # must never reach ops, audit or stderr
+# Facts the fake model proposes for any of these quotes it finds in what it was sent.
+KNOWN: list[dict[str, Any]] = [
+    {"type": "person", "quote": "Aino Virtanen"},
+    {"type": "place", "quote": "Tampere"},
+    {"type": "date", "quote": "3.1.2027", "iso_date": "2027-01-03"},
+    {"type": "amount", "quote": "1 234,50 €", "amount": "1234.50", "currency": "EUR"},
+    {"type": "commitment", "quote": "call the plumber"},
+]
+
+
+class Killed(BaseException):
+    """Stands for the worker's process dying mid-item."""
+
+
+def wire_fact(**kw: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "op": "add_fact",
+        "type": "commitment",
+        "value": kw.get("quote"),
+        "quote": None,
+        "occurrence": None,
+        "iso_date": None,
+        "amount": None,
+        "currency": None,
+        "confidence": 0.9,
+        "language": "fi",
+    }
+    return base | kw
+
+
+def wire_flag(op: str, quote: str) -> dict[str, Any]:
+    return {k: None for k in wire_fact()} | {"op": op, "quote": quote}
+
+
+def proposal(*ops: dict[str, Any]) -> dict[str, Any]:
+    return {"vocabulary": "derive/1", "language": "fi", "operations": list(ops)}
+
+
+def user_text(body: dict[str, Any]) -> str:
+    content = body["messages"][-1]["content"]
+    return content if isinstance(content, str) else ""
+
+
+def derive_for(text: str, known: list[dict[str, Any]] = KNOWN) -> dict[str, Any]:
+    return proposal(*(wire_fact(**k) for k in known if k["quote"] in text))
+
+
+def catalog_model(mid: str, modalities: list[str]) -> dict[str, Any]:
+    return {
+        "id": mid,
+        "pricing": {"prompt": str(PROMPT_USD), "completion": str(COMPLETION_USD)},
+        "architecture": {"input_modalities": modalities},
+        "supported_parameters": ["structured_outputs"],
+    }
+
+
+Reply = Callable[[dict[str, Any]], httpx.Response]
+
+
+@dataclass
+class Fake:
+    """A made-up OpenRouter: answers by point; `on[point]` overrides one point's answer."""
+
+    on: dict[str, Reply] = field(default_factory=dict)
+    before: Callable[[httpx.Request], None] | None = None
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if self.before is not None:
+            self.before(request)
+        if request.method == "GET":
+            if request.url.path.endswith("/embeddings/models"):
+                return httpx.Response(200, json={"data": [catalog_model(EMBED_MODEL, ["text"])]})
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        catalog_model(CHAT_MODEL, ["text", "image"]),
+                        catalog_model(SCAN_MODEL, ["text", "image", "file", "audio"]),
+                    ]
+                },
+            )
+        body = json.loads(request.content)
+        point = body["response_format"]["json_schema"]["name"]
+        if point in self.on:
+            return self.on[point](body)
+        if point == "derive":
+            return chat_reply(derive_for(user_text(body)))
+        if point == "read":
+            return chat_reply({"text": READ_TEXT, "language": "fi", "confidence": 0.8})
+        return chat_reply({"text": SPOKEN, "language": "en", "confidence": 0.9})
+
+
+def status_reply(status: int, headers: dict[str, str] | None = None) -> Reply:
+    return lambda body: httpx.Response(status, headers=headers or {}, json={"error": {}})
+
+
+@dataclass
+class Run:
+    cfg: Config
+    holdings: sqlite3.Connection
+    ops: sqlite3.Connection
+    audit_conn: sqlite3.Connection
+    artifacts: ArtifactStore
+    secrets: Path
+    fake: Fake
+    rec: Recorder
+
+    @property
+    def audit(self) -> AuditLog:
+        return AuditLog(self.audit_conn, "worker")
+
+    @property
+    def items(self) -> ItemStore:
+        return ItemStore(self.holdings, self.artifacts)
+
+    def settings(self, **changes: Any) -> InterpretSettings:
+        return replace(load_settings(self.ops), **changes)
+
+    def save(self, **changes: Any) -> None:
+        save_settings(self.ops, self.settings(**changes))
+
+    def client(self, s: InterpretSettings) -> OpenRouter:
+        return OpenRouter(
+            self.cfg, self.ops, self.audit, s, transport=self.rec.transport(), secrets=self.secrets
+        )
+
+    def cycle(
+        self,
+        now: datetime | None = None,
+        *,
+        s: InterpretSettings | None = None,
+        cycle: Cycle | None = None,
+    ) -> str:
+        s = s or self.settings()
+        loop.mark_new(self.holdings, s, now or datetime.now(UTC))
+        or_ = self.client(s)
+        try:
+            return interpret_cycle(
+                self.cfg,
+                self.holdings,
+                self.artifacts,
+                self.ops,
+                self.audit,
+                or_,
+                s,
+                now or datetime.now(UTC),
+                cycle=cycle,
+            )
+        finally:
+            or_.close()
+
+    def drain(self, now: datetime | None = None, *, s: InterpretSettings | None = None) -> Cycle:
+        c = Cycle()
+        for _ in range(50):
+            if self.cycle(now, s=s, cycle=c) != "did_one":
+                return c
+        raise AssertionError("the loop did not stop")
+
+    def worker(self) -> Worker:
+        return Worker(
+            self.cfg,
+            self.holdings,
+            self.artifacts,
+            self.ops,
+            self.audit,
+            transport=self.rec.transport(),
+            secrets=self.secrets,
+        )
+
+    def add(
+        self,
+        text: str | None = NOTE,
+        *,
+        recorded_at: str | None = None,
+        layer: str = "own",
+        form: str = "text",
+        media_type: str = "text/plain; charset=utf-8",
+        data: bytes | None = None,
+        batch: str | None = None,
+        byte_size: int | None = None,
+    ) -> str:
+        digest, size = None, len((text or "").encode())
+        if data is not None:
+            digest, size = self.artifacts.put(io.BytesIO(data), max_bytes=10**8)
+        size = size if byte_size is None else byte_size
+        item_id = str(uuid.uuid7())
+        when = recorded_at or stamp(datetime.now(UTC))
+        self.items.insert(
+            Item(
+                id=item_id,
+                form=form,  # type: ignore[arg-type]
+                layer=layer,  # type: ignore[arg-type]
+                layer_basis="captured by the owner",
+                layer_confirmed=False,
+                origin="capture",
+                actor="owner",
+                captured_at=when,
+                recorded_at=when,
+                text=text,
+                artifact_digest=digest,
+                media_type=media_type,
+                byte_size=size,
+                client_capture_id=None,
+                import_batch_id=batch,
+            )
+        )
+        return item_id
+
+    def image(self, data: bytes = b"\x89PNG made-up receipt photo") -> str:
+        return self.add(None, form="image", media_type="image/png", data=data)
+
+    def audio(self, media_type: str = "audio/mp4") -> str:
+        return self.add(None, form="audio", media_type=media_type, data=b"made-up m4a bytes")
+
+    def pdf(self, data: bytes = b"%PDF-1.4 made-up") -> str:
+        return self.add(None, form="document", media_type="application/pdf", data=data)
+
+    def docx(self, *paragraphs: str) -> str:
+        buf = io.BytesIO()
+        body = "".join(f"<w:p><w:r><w:t>{p}</w:t></w:r></w:p>" for p in paragraphs)
+        w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        xml = f'<?xml version="1.0"?><w:document xmlns:w="{w}"><w:body>{body}</w:body></w:document>'
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", b"<Types/>")
+            z.writestr("word/document.xml", xml)
+        word = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        return self.add(None, form="document", media_type=word, data=buf.getvalue())
+
+    def state(self, item_id: str) -> sqlite3.Row | None:
+        row: sqlite3.Row | None = self.holdings.execute(
+            "SELECT * FROM interpret_state WHERE item_id = ?", (item_id,)
+        ).fetchone()
+        return row
+
+    def count(self, table: str, item_id: str) -> int:
+        sql = f"SELECT count(*) FROM {table} WHERE item_id = ?"  # noqa: S608 - test constant
+        return int(self.holdings.execute(sql, (item_id,)).fetchone()[0])
+
+    def sent(self, point: str | None = None) -> list[dict[str, Any]]:
+        bodies = [b for b in self.rec.bodies if "messages" in b]
+        if point is None:
+            return bodies
+        return [b for b in bodies if b["response_format"]["json_schema"]["name"] == point]
+
+    def quotes(self, item_id: str) -> list[str]:
+        return sorted(f["value"] for f in current_facts(self.holdings, item_id))
+
+
+def seed_catalog(ops: sqlite3.Connection) -> None:
+    now = stamp(datetime.now(UTC))
+    ops.executemany(
+        "INSERT OR REPLACE INTO model_catalog (key_slot, model, prompt_usd, completion_usd, "
+        "input_modalities, structured_outputs, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            ("main", CHAT_MODEL, PROMPT_USD, COMPLETION_USD, '["text","image"]', 1, now),
+            (
+                "main",
+                SCAN_MODEL,
+                PROMPT_USD,
+                COMPLETION_USD,
+                '["text","image","file","audio"]',
+                1,
+                now,
+            ),
+            ("second", EMBED_MODEL, PROMPT_USD, 0.0, '["text"]', 0, now),
+        ],
+    )
+
+
+@pytest.fixture
+def run(tmp_path: Path) -> Iterator[Run]:
+    cfg = replace(Config(), data_root=tmp_path / "data", cycle_seconds=1, timezone="UTC")
+    start_stores(cfg)  # every store migrated, as the api does at its first start
+    holdings = open_db(db_path(cfg, Store.HOLDINGS))
+    ops = open_db(db_path(cfg, Store.OPS))
+    audit_conn = open_db(db_path(cfg, Store.AUDIT))
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "openrouter_key").write_text(MADE_UP_KEY, encoding="ascii")
+    (secrets / "openrouter_key_2").write_text(MADE_UP_KEY_2, encoding="ascii")
+    seed_catalog(ops)
+    save_settings(ops, replace(load_settings(ops), cap_usd=10.0))
+    fake = Fake()
+    r = Run(
+        cfg=cfg,
+        holdings=holdings,
+        ops=ops,
+        audit_conn=audit_conn,
+        artifacts=ArtifactStore(artifact_root(cfg, Store.HOLDINGS)),
+        secrets=secrets,
+        fake=fake,
+        rec=Recorder(fake),
+    )
+    yield r
+    for conn in (holdings, ops, audit_conn):
+        conn.close()
+
+
+@pytest.fixture
+def api(run: Run) -> Iterator[TestClient]:
+    set_passphrase(run.ops, PASSPHRASE)
+    with TestClient(create_app(run.cfg), base_url="https://testserver") as c:
+        r = c.post("/v1/session", json={"passphrase": PASSPHRASE})
+        assert r.status_code == 204, r.text
+        yield c
+
+
+def at(minutes: float, start: datetime | None = None) -> datetime:
+    return (start or datetime.now(UTC)) + timedelta(minutes=minutes)
+
+
+# --- the requirements ------------------------------------------------------------------------
+
+
+def test_fr_3_1_note_gets_dates_amounts_people_places_commitments(run: Run) -> None:
+    item = run.add()
+    assert run.cycle() == "did_one"
+    facts = current_facts(run.holdings, item)
+    assert {f["type"] for f in facts} == {"date", "amount", "person", "place", "commitment"}
+    date = next(f for f in facts if f["type"] == "date")
+    assert date["iso_date"] == "2027-01-03"
+    assert NOTE[date["span_start"] : date["span_end"]] == "3.1.2027"
+    row = run.state(item)
+    assert row is not None and row["status"] == "done" and row["reason"] is None
+    assert run.cycle() == "idle"
+
+
+def test_fr_1_2_photo_gets_a_reading_then_facts(run: Run) -> None:
+    item = run.image()
+    run.drain()
+    readings = current_readings(run.holdings, item)
+    assert [(r["kind"], r["mechanism"], r["text"]) for r in readings] == [
+        ("image-text", "judgement", READ_TEXT)
+    ]
+    facts = current_facts(run.holdings, item)
+    assert facts and all(f["reading_id"] == readings[0]["id"] for f in facts)
+    assert {f["value"] for f in facts} >= {"Tampere", "1 234,50 €"}
+    assert run.sent("read")[0]["model"] == CHAT_MODEL
+    row = run.state(item)
+    assert row is not None and row["status"] == "done"
+
+
+def test_fr_1_5_voice_gets_a_transcript_kept_beside_the_audio(run: Run) -> None:
+    item = run.audio()
+    original = run.items.get(item)
+    assert original is not None and original.artifact_digest is not None
+    run.drain()
+    readings = current_readings(run.holdings, item)
+    assert [(r["kind"], r["text"]) for r in readings] == [("transcript", SPOKEN)]
+    run.artifacts.verify(original.artifact_digest)  # the original is unchanged
+    assert run.items.get(item) == original
+    sent = run.sent("transcribe")[0]["messages"][0]["content"][1]
+    assert sent["input_audio"]["format"] == "m4a"
+    assert "call the plumber" in run.quotes(item)
+
+
+def test_fr_3_4_readings_and_facts_are_marked_derived(run: Run) -> None:
+    item = run.image()
+    run.drain()
+    original = run.holdings.execute("SELECT * FROM original WHERE item_id = ?", (item,)).fetchone()
+    assert original["text"] is None  # nothing derived is ever written into the original
+    reading = current_readings(run.holdings, item)[0]
+    assert reading["mechanism"] == "judgement" and reading["model"] == CHAT_MODEL
+    changes = run.holdings.execute(
+        "SELECT op, mechanism FROM change WHERE item_id = ? AND op LIKE 'interpret.%'", (item,)
+    ).fetchall()
+    assert {(c["op"], c["mechanism"]) for c in changes} == {
+        ("interpret.reading", "judgement"),
+        ("interpret.fact", "judgement"),
+    }
+    assert all(f["model"] == CHAT_MODEL for f in current_facts(run.holdings, item))
+
+
+def test_fr_3_8_language_recorded_for_item_reading_and_fact(run: Run) -> None:
+    item = run.image()
+    run.drain()
+    assert current_readings(run.holdings, item)[0]["language"] == "fi"
+    assert {f["language"] for f in current_facts(run.holdings, item)} == {"fi"}
+    langs = run.holdings.execute(
+        "SELECT language FROM proposal WHERE item_id = ? AND status = 'applied'", (item,)
+    ).fetchall()
+    assert [r[0] for r in langs] == ["fi"]
+
+
+def test_fr_19_5_locked_never_selected(run: Run) -> None:
+    locked = run.add("made-up locked note about Tampere", layer="locked")
+    s = run.settings()
+    assert next_item(run.holdings, s, datetime.now(UTC)) is None
+    assert run.drain().items == 0
+    assert run.rec.requests == [] and run.state(locked) is None
+
+
+def test_fr_19_4_only_permitted_layers_are_sent(run: Run) -> None:
+    external = run.add("external note mentioning Tampere", layer="external")
+    own = run.add("own note mentioning Aino Virtanen")
+    run.drain(s=run.settings(layers=frozenset({"own"})))
+    texts = [user_text(b) for b in run.sent()]
+    assert len(texts) == 1 and "Aino Virtanen" in texts[0]
+    assert run.state(external) is None
+    assert run.quotes(own) == ["Aino Virtanen"]
+
+
+def test_pending_import_items_are_skipped(run: Run) -> None:
+    batch = str(uuid.uuid7())
+    now = stamp(datetime.now(UTC))
+    run.holdings.execute(
+        "INSERT INTO import_batch (id, name, layer, status, started_at, beat_at, engine) "
+        "VALUES (?, 'made-up', 'own', 'running', ?, ?, 'test')",
+        (batch, now, now),
+    )
+    item = run.add(batch=batch)
+    assert run.drain().items == 0 and run.rec.requests == [] and run.state(item) is None
+    run.holdings.execute("UPDATE import_batch SET status = 'complete' WHERE id = ?", (batch,))
+    assert run.drain().items == 1
+    assert run.quotes(item)
+
+
+def test_items_before_interpret_from_are_held(run: Run) -> None:
+    old = run.add(recorded_at="2020-01-02T03:04:05.000000Z")
+    assert run.drain().items == 0 and run.rec.requests == []
+    row = run.state(old)
+    assert row is not None and row["status"] == "held"
+    assert queue_held(run.holdings, batch_id=None, all_held=True) == 1
+    run.drain()
+    row = run.state(old)
+    assert row is not None and row["status"] == "done" and run.quotes(old)
+
+
+def test_queue_held_by_batch(run: Run) -> None:
+    batch = str(uuid.uuid7())
+    now = stamp(datetime.now(UTC))
+    run.holdings.execute(
+        "INSERT INTO import_batch (id, name, layer, status, started_at, beat_at, engine) "
+        "VALUES (?, 'made-up', 'own', 'complete', ?, ?, 'test')",
+        (batch, now, now),
+    )
+    in_batch = run.add(recorded_at="2020-01-02T03:04:05.000000Z", batch=batch)
+    other = run.add(recorded_at="2020-01-02T03:04:06.000000Z")
+    run.cycle()
+    assert queue_held(run.holdings, batch_id=batch, all_held=False) == 1
+    run.drain()
+    assert [run.state(i)["status"] for i in (in_batch, other)] == ["done", "held"]  # type: ignore[index]
+    with pytest.raises(ValueError):
+        queue_held(run.holdings, batch_id=None, all_held=False)
+
+
+def test_nfr_1_4_new_capture_before_backlog(run: Run) -> None:
+    backlog = run.add("backlog note about Tampere", recorded_at="2020-01-02T03:04:05.000000Z")
+    run.cycle()
+    queue_held(run.holdings, batch_id=None, all_held=True)
+    new = run.add("new note about Aino Virtanen")
+    assert next_item(run.holdings, run.settings(), datetime.now(UTC)) == new
+    run.drain()
+    texts = [user_text(b) for b in run.sent("derive")]
+    assert "Aino Virtanen" in texts[0] and "Tampere" in texts[1]
+    assert run.quotes(backlog) == ["Tampere"]
+
+
+def test_nfr_9_2_cap_pauses_and_captures_continue(run: Run, api: TestClient) -> None:
+    first = run.add()
+    s = run.settings(cap_usd=0.01)  # below one derive call's estimate
+    c = Cycle()
+    assert run.cycle(s=s, cycle=c) == "paused"
+    assert c.status == "paused: monthly limit reached"
+    r = api.post("/v1/captures", data={"text": "made-up note while paused"})
+    assert r.status_code == 201
+    second = r.json()["id"]
+    assert run.cycle(s=s, cycle=Cycle(cap_block=c.cap_block)) == "paused"
+    row = run.state(first)
+    assert row is not None and (row["status"], row["attempts"]) == ("waiting", 0)
+    assert run.rec.requests == []
+    assert run.ops.execute("SELECT count(*) FROM model_call").fetchone()[0] == 0
+    run.drain(s=run.settings(cap_usd=10.0))  # the cap raised: reading resumes
+    assert [run.state(i)["status"] for i in (first, second)] == ["done", "done"]  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    "answer,kind,status,attempts,wait",
+    [
+        (status_reply(429), "rate_limited", "waiting", 1, BACKOFF[0]),
+        (status_reply(500), "unavailable", "waiting", 1, BACKOFF[0]),
+        (
+            lambda b: chat_reply(content='{"vocab', finish="length"),
+            "cut_short",
+            "waiting",
+            1,
+            BACKOFF[0],
+        ),
+        (lambda b: chat_reply(content="not json at all"), "not_json", "waiting", 1, BACKOFF[0]),
+        (status_reply(401), "key_invalid", "waiting", 0, None),
+        (status_reply(402), "out_of_credit", "waiting", 0, None),
+        (status_reply(404), "refused", "waiting", 0, timedelta(days=1)),
+    ],
+)
+def test_fr_19_8_provider_errors_degrade_never_lose(
+    run: Run,
+    answer: Reply,
+    kind: str,
+    status: str,
+    attempts: int,
+    wait: timedelta | None,
+) -> None:
+    item = run.add()
+    run.fake.on["derive"] = answer
+    now = datetime.now(UTC)
+    c = Cycle()
+    got = run.cycle(now, cycle=c)
+    assert got == ("paused" if kind in ("key_invalid", "out_of_credit") else "did_one")
+    stored = run.items.get(item)
+    assert stored is not None and stored.text == NOTE  # the item is intact
+    row = run.state(item)
+    assert row is not None and (row["status"], row["attempts"]) == (status, attempts)
+    if wait is None:
+        assert row["next_try_at"] is None
+        assert c.status == f"paused: {kind}"
+    else:
+        assert row["next_try_at"] == stamp(now + wait)
+    if kind == "refused":
+        assert row["reason"] == f"the account does not allow model {CHAT_MODEL}"
+    assert run.count("fact", item) == 0 and run.count("proposal", item) == 0
+
+
+def test_retry_after_is_honoured_when_later(run: Run) -> None:
+    item = run.add()
+    run.fake.on["derive"] = status_reply(429, {"retry-after": "7200"})
+    now = datetime.now(UTC)
+    run.cycle(now)
+    row = run.state(item)
+    assert row is not None and row["next_try_at"] == stamp(now + timedelta(hours=2))
+
+
+def test_review_focus_1_no_retry_storm(run: Run) -> None:
+    item = run.add()
+    run.fake.on["derive"] = status_reply(429)
+    start = datetime.now(UTC)
+    for minute in range(10):
+        run.cycle(at(minute, start))
+    assert len(run.sent()) == 1
+    run.cycle(at(10, start))  # the first backoff has passed
+    assert len(run.sent()) == 2
+    for minute in range(11, 70):
+        run.cycle(at(minute, start))
+    assert len(run.sent()) == 2
+    run.cycle(at(70, start))  # one hour after the second
+    assert len(run.sent()) == 3
+    row = run.state(item)
+    assert row is not None and row["status"] == "failed" and row["attempts"] == MAX_ATTEMPTS
+    assert row["reason"] == "the provider asked Clear to slow down"
+    for minute in range(70, 600, 30):
+        run.cycle(at(minute, start))
+    assert len(run.sent()) == 3
+
+
+def test_each_item_is_tried_at_most_once_per_cycle(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(loop, "BACKOFF", (timedelta(0),) * 3)
+    run.add()
+    run.fake.on["derive"] = status_reply(500)
+    c = run.drain()
+    assert c.items == 1 and len(run.sent()) == 1
+
+
+def test_review_focus_2_one_bad_file_does_not_stop_the_next(run: Run) -> None:
+    damaged = run.image()
+    item = run.items.get(damaged)
+    assert item is not None and item.artifact_digest is not None
+    path = run.artifacts.path(item.artifact_digest)
+    path.chmod(0o644)
+    path.write_bytes(b"\x89PNG not what was captured")
+    garbage = run.pdf(b"this is not a pdf at all")
+    good = run.add()
+    c = run.drain()
+    assert c.items == 3
+    states = {i: run.state(i) for i in (damaged, garbage, good)}
+    assert (states[damaged]["status"], states[damaged]["reason"]) == ("failed", FILE_PROBLEM)  # type: ignore[index]
+    assert (states[garbage]["status"], states[garbage]["reason"]) == ("nothing_to_read", NOT_PDF)  # type: ignore[index]
+    assert states[good]["status"] == "done"  # type: ignore[index]
+    assert run.sent("read") == []  # the damaged photo was never sent
+
+
+def test_a_photo_too_large_to_send_is_never_read_into_memory(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    item = run.add(
+        None, form="image", media_type="image/png", data=b"\x89PNG made-up", byte_size=30 << 20
+    )
+    real = Path.read_bytes
+
+    def guarded(self: Path) -> bytes:
+        if run.artifacts.root in self.parents:
+            pytest.fail("the file's bytes were read")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", guarded)
+    run.drain()
+    row = run.state(item)
+    assert row is not None and row["status"] == "failed"
+    assert row["reason"] == "too large to send in one call" and run.rec.requests == []
+
+
+@pytest.mark.parametrize("form", ["text", "image"])
+def test_review_focus_3_retract_during_the_model_call(run: Run, form: str) -> None:
+    item = run.add() if form == "text" else run.image()
+    other = open_db(db_path(run.cfg, Store.HOLDINGS))
+
+    def retract(request: httpx.Request) -> None:
+        if request.method == "POST":
+            ItemStore(other, run.artifacts).retract(item, OWNER)
+
+    run.fake.before = retract
+    try:
+        c = run.drain()
+    finally:
+        other.close()
+    assert c.items == 1 and len(run.sent()) == 1
+    for table in ("interpret_state", "reading", "proposal", "fact", "item_flag", "item"):
+        sql = f"SELECT count(*) FROM {table} WHERE {'id' if table == 'item' else 'item_id'} = ?"  # noqa: S608
+        assert run.holdings.execute(sql, (item,)).fetchone()[0] == 0, table
+
+
+def test_con_5_5_with_every_point_off_capture_and_reading_still_work(
+    run: Run, api: TestClient
+) -> None:
+    held = run.add()
+    run.drain()
+    before = run.quotes(held)
+    assert before
+    off = run.settings()
+    run.save(points={p: replace(off.points[p], enabled=False) for p in POINTS})
+    sent = len(run.rec.requests)
+    r = api.post("/v1/captures", data={"text": "made-up note with every point off"})
+    assert r.status_code == 201
+    note = r.json()["id"]
+    word = run.docx("Aino Virtanen visits Tampere")
+    c = run.drain()
+    assert c.items == 2 and len(run.rec.requests) == sent  # nothing sent
+    for item in (note, word):
+        row = run.state(item)
+        assert row is not None and row["status"] == "waiting" and row["attempts"] == 0
+        assert row["reason"] == "derive is switched off"
+    assert [r["kind"] for r in current_readings(run.holdings, word)] == ["docx-text"]
+    assert api.get("/v1/items").status_code == 200
+    assert api.get(f"/v1/items/{note}").json()["text"] == "made-up note with every point off"
+    assert run.quotes(held) == before  # facts already held are still there
+
+
+def test_interpret_code_cannot_name_the_locked_store() -> None:
+    folder = Path(loop.__file__).parent
+    forbidden = re.compile(
+        r"Store\.LOCKED|locked\.db|artifacts-locked|data/locked|Store\(\s*['\"]locked"
+    )
+    for p in folder.glob("*.py"):
+        assert not forbidden.search(p.read_text(encoding="utf-8")), p.name
+
+
+def test_no_model_call_inside_a_transaction(run: Run) -> None:
+    seen: list[bool] = []
+
+    def check(request: httpx.Request) -> None:
+        seen.append(
+            run.holdings.in_transaction or run.ops.in_transaction or run.audit_conn.in_transaction
+        )
+
+    run.fake.before = check
+    run.add()
+    run.image()
+    run.drain()
+    assert len(seen) == 3 and not any(seen)
+
+
+# --- outcomes (pre-flight F5) and binding carries --------------------------------------------
+
+
+def test_a_switched_off_point_waits_a_day_without_an_attempt(run: Run) -> None:
+    item = run.image()
+    s = run.settings()
+    s = replace(s, points=s.points | {"read": replace(s.points["read"], enabled=False)})
+    now = datetime.now(UTC)
+    run.cycle(now, s=s)
+    row = run.state(item)
+    assert row is not None and (row["status"], row["attempts"]) == ("waiting", 0)
+    assert row["reason"] == "read is switched off"
+    assert row["next_try_at"] == stamp(now + timedelta(days=1))
+    assert run.rec.requests == []
+
+
+def test_carry_5_an_unreadable_recording_format_waits(run: Run) -> None:
+    item = run.audio("audio/webm;codecs=opus")
+    now = datetime.now(UTC)
+    run.cycle(now)
+    row = run.state(item)
+    assert row is not None and (row["status"], row["attempts"]) == ("waiting", 0)
+    assert row["reason"] == AUDIO_UNREADABLE
+    assert row["next_try_at"] == stamp(now + timedelta(days=1))
+    for minute in range(1, 30):
+        run.cycle(at(minute, now))
+    assert run.rec.requests == [] and run.state(item)["attempts"] == 0  # type: ignore[index]
+
+
+def test_a_bad_request_fails_at_once(run: Run) -> None:
+    item = run.image()
+    run.fake.on["read"] = status_reply(400)
+    run.drain()
+    row = run.state(item)
+    assert row is not None and row["status"] == "failed"
+    assert row["reason"] == "the provider would not take this request (HTTP 400)"
+    assert len(run.sent()) == 1
+
+
+def test_a_reading_outside_its_schema_is_retried_with_backoff(run: Run) -> None:
+    item = run.image()
+    run.fake.on["read"] = lambda b: chat_reply({"text": MARKER, "language": "Finnish!"})
+    run.drain()
+    row = run.state(item)
+    assert row is not None and (row["status"], row["attempts"]) == ("waiting", 1)
+    assert run.count("reading", item) == 0
+
+
+def test_carry_6_a_reply_outside_the_vocabulary_is_rejected_and_keeps_risk(run: Run) -> None:
+    item = run.add()
+    bad = proposal(wire_flag("flag_risk", "Aino Virtanen"), wire_fact(quote="Tampere"))
+    bad["operations"][1]["set_layer"] = MARKER
+    run.fake.on["derive"] = lambda b: chat_reply(bad)
+    c = run.drain()
+    assert (c.proposals_applied, c.proposals_rejected) == (0, 1)
+    row = run.state(item)
+    assert row is not None and row["status"] == "done"
+    assert row["reason"].startswith("one interpretation was rejected: the reply did not match")
+    assert MARKER not in row["reason"]
+    flags = run.holdings.execute("SELECT kind FROM item_flag WHERE item_id = ?", (item,))
+    assert [f[0] for f in flags] == ["risk"]
+
+
+def test_carry_6_risk_in_a_cut_short_reply_survives_giving_up(run: Run) -> None:
+    item = run.add()
+    cut = '{"vocabulary":"derive/1","language":"fi","operations":[{"op":"flag_risk","quote":"Ai'
+    run.fake.on["derive"] = lambda b: chat_reply(content=cut, finish="length")
+    start = datetime.now(UTC)
+    for minute in (0, 11, 75, 500):
+        run.cycle(at(minute, start))
+    row = run.state(item)
+    assert (
+        row is not None and row["status"] == "failed" and row["reason"] == "the reply was cut short"
+    )
+    flags = run.holdings.execute("SELECT kind FROM item_flag WHERE item_id = ?", (item,))
+    assert [f[0] for f in flags] == ["risk"]
+
+
+def test_f4_schema_error_text_never_reaches_ops(
+    run: Run, capfd: pytest.CaptureFixture[str]
+) -> None:
+    run.add()
+    run.image()
+    bad = proposal(wire_fact(quote="Tampere"))
+    bad["operations"][0][MARKER] = MARKER
+    run.fake.on["derive"] = lambda b: chat_reply(bad)
+    run.fake.on["read"] = lambda b: chat_reply({"text": 1, "marker": MARKER})
+    worker = run.worker()
+    worker.cycle(threading.Event())
+    out, err = capfd.readouterr()
+    assert MARKER not in out + err
+    for conn in (run.ops, run.audit_conn):
+        for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'"):
+            for row in conn.execute(f"SELECT * FROM {name}"):  # noqa: S608 - from the schema
+                assert MARKER not in json.dumps([str(v) for v in row]), name
+
+
+def test_carry_7_a_pdf_cut_at_its_page_limit_says_so(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_pdf(path: Path) -> PdfText:
+        return PdfText(text="Aino Virtanen in Tampere", pages=301, scanned_pages=0, truncated=True)
+
+    monkeypatch.setattr(loop, "pdf_text", fake_pdf)
+    item = run.pdf()
+    run.drain()
+    row = run.state(item)
+    assert row is not None and row["status"] == "done" and row["reason"] == PAGES_CUT
+    assert [r["kind"] for r in current_readings(run.holdings, item)] == ["pdf-text"]
+
+
+def test_carry_7_a_text_cut_is_not_called_a_page_cut(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_pdf(path: Path) -> PdfText:
+        return PdfText(text="Aino Virtanen", pages=3, scanned_pages=0, truncated=True)
+
+    monkeypatch.setattr(loop, "pdf_text", fake_pdf)
+    item = run.pdf()
+    run.drain()
+    row = run.state(item)
+    assert row is not None and row["reason"] == loop.TEXT_CUT
+
+
+def test_carry_7_a_word_text_cut_says_so(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(loop, "docx_read", lambda path: ("Aino Virtanen", True))
+    item = run.docx("ignored")
+    run.drain()
+    row = run.state(item)
+    assert row is not None and row["status"] == "done" and row["reason"] == loop.TEXT_CUT
+
+
+def test_f21_a_text_past_the_chunk_cap_says_so(run: Run) -> None:
+    long = "Tampere " + "word " * 50_000
+    item = run.add(long)
+    run.drain()
+    row = run.state(item)
+    assert row is not None and row["status"] == "done" and row["reason"] == loop.CHUNKS_CUT
+    assert len(run.sent("derive")) == 10
+
+
+def test_a_real_word_file_is_read_by_code(run: Run) -> None:
+    item = run.docx("Aino Virtanen visits Tampere")
+    run.drain()
+    reading = current_readings(run.holdings, item)[0]
+    assert (reading["kind"], reading["mechanism"], reading["model"]) == ("docx-text", "code", None)
+    assert run.quotes(item) == ["Aino Virtanen", "Tampere"]
+    assert run.sent("read") == []
+
+
+def test_a_pdf_with_scanned_pages_keeps_its_text_and_is_scanned_once(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_pdf(path: Path) -> PdfText:
+        return PdfText(text="Aino Virtanen", pages=2, scanned_pages=1)
+
+    monkeypatch.setattr(loop, "pdf_text", fake_pdf)
+    item = run.pdf()
+    run.drain()
+    readings = current_readings(run.holdings, item)
+    kinds = {r["kind"]: r for r in readings}
+    # The scan, which covers the whole file, is recorded first: a pass stopped between the two
+    # records resumes from it, and nothing on the scanned pages is lost.
+    assert [r["kind"] for r in readings] == ["scan-text", "pdf-text"]
+    assert kinds["pdf-text"]["mechanism"] == "code"
+    assert kinds["scan-text"]["mechanism"] == "judgement"
+    (scan,) = run.sent("read")
+    assert scan["model"] == SCAN_MODEL and scan["messages"][0]["content"][1]["type"] == "file"
+    assert "Aino Virtanen" in run.quotes(item) and "Tampere" in run.quotes(item)
+
+
+def test_a_photo_type_the_model_cannot_take_has_nothing_to_read(run: Run) -> None:
+    item = run.add(None, form="image", media_type="image/heic", data=b"made-up heic")
+    run.drain()
+    row = run.state(item)
+    assert row is not None and row["status"] == "nothing_to_read" and run.rec.requests == []
+
+
+def test_f8_a_crash_after_chunk_0_resumes_without_duplicates(run: Run) -> None:
+    long = "Aino Virtanen " + "sana " * 6_000 + "Tampere"
+    run.fake.on["read"] = lambda b: chat_reply({"text": long, "language": "fi", "confidence": 1})
+    item = run.image()
+    calls: list[int] = []
+
+    def derive(body: dict[str, Any]) -> httpx.Response:
+        calls.append(1)
+        if len(calls) == 2:
+            raise Killed
+        return chat_reply(derive_for(user_text(body)))
+
+    run.fake.on["derive"] = derive
+    with pytest.raises(Killed):
+        run.drain()
+    run.drain()  # the worker starts again
+    assert len(run.sent("read")) == 1  # read once, not paid for twice
+    assert len(run.sent("derive")) == 3  # chunk 0 is not derived again
+    assert [r["kind"] for r in current_readings(run.holdings, item)] == ["image-text"]
+    assert run.quotes(item) == ["Aino Virtanen", "Tampere"]
+    row = run.state(item)
+    assert row is not None and row["status"] == "done"
+
+
+def test_f8_a_crashed_text_pass_leaves_one_set_of_facts(run: Run) -> None:
+    long = "Aino Virtanen " + "sana " * 6_000 + "Tampere"
+    item = run.add(long)
+    calls: list[int] = []
+
+    def derive(body: dict[str, Any]) -> httpx.Response:
+        calls.append(1)
+        if len(calls) == 2:
+            raise Killed
+        return chat_reply(derive_for(user_text(body)))
+
+    run.fake.on["derive"] = derive
+    with pytest.raises(Killed):
+        run.drain()
+    run.drain()
+    assert run.quotes(item) == ["Aino Virtanen", "Tampere"]
+
+
+def test_reinterpreting_replaces_and_a_rejected_pass_keeps_the_old(run: Run) -> None:
+    item = run.image()
+    run.drain()
+    first = run.quotes(item)
+
+    def reinterpret() -> None:  # what Task 9's route does
+        run.holdings.execute(
+            "UPDATE interpret_state SET status = 'waiting', step = 'read', attempts = 0, "
+            "next_try_at = NULL WHERE item_id = ?",
+            (item,),
+        )
+
+    reinterpret()
+    run.fake.on["derive"] = lambda b: chat_reply(proposal(wire_fact(type="place", quote="Tampere")))
+    run.drain()
+    assert run.quotes(item) == ["Tampere"] != first
+    assert len(current_readings(run.holdings, item)) == 1
+    reinterpret()
+    run.fake.on["derive"] = lambda b: chat_reply(proposal(wire_fact(quote="not in the text")))
+    run.drain()
+    assert run.quotes(item) == ["Tampere"]  # the old interpretation stays
+    row = run.state(item)
+    assert row is not None and row["status"] == "done"
+    assert row["reason"] == (
+        "one interpretation was rejected: operation 1: quote not found in the content"
+    )
+
+
+# --- pausing and the worker (pre-flight F10, F14, F15; carries 1 to 4) -----------------------
+
+
+def test_carry_1_no_main_key_pauses_everything_and_writes_no_call(run: Run) -> None:
+    (run.secrets / "openrouter_key").write_text("", encoding="ascii")
+    old = run.add(recorded_at="2020-01-02T03:04:05.000000Z")
+    new = run.add()
+    c = Cycle()
+    assert run.cycle(cycle=c) == "paused" and c.status == "off: no key"
+    assert run.ops.execute("SELECT count(*) FROM model_call").fetchone()[0] == 0
+    assert run.state(old)["status"] == "held"  # type: ignore[index]  # F10: marked first
+    assert run.state(new)["attempts"] == 0  # type: ignore[index]
+
+
+def test_carry_1_no_second_key_pauses_only_the_embed_point(run: Run) -> None:
+    (run.secrets / "openrouter_key_2").write_text("", encoding="ascii")
+    item = run.add()
+    assert run.cycle() == "did_one"
+    assert run.quotes(item)
+
+
+def test_f15_no_cap_set_pauses_with_its_own_status(run: Run) -> None:
+    run.add()
+    c = Cycle()
+    assert run.cycle(s=run.settings(cap_usd=None), cycle=c) == "paused"
+    assert c.status == "paused: no monthly limit set" and run.rec.requests == []
+
+
+def test_f15_a_paused_worker_writes_a_run_only_when_its_reason_changes(run: Run) -> None:
+    (run.secrets / "openrouter_key").write_text("", encoding="ascii")
+    worker = run.worker()
+    stop = threading.Event()
+    for _ in range(3):
+        worker.cycle(stop)
+    runs = run.ops.execute("SELECT * FROM run WHERE service = 'worker'").fetchall()
+    assert [r["result"] for r in runs] == ["skipped"]
+    detail = json.loads(runs[0]["detail"])
+    assert detail["reason"] == detail["status"] == "off: no key"
+    assert "there is no key in the main slot" in detail["problems"]
+    assert run.ops.execute("SELECT count(*) FROM model_call").fetchone()[0] == 0
+    (run.secrets / "openrouter_key").write_text(MADE_UP_KEY, encoding="ascii")
+    worker.cycle(stop)
+    worker.cycle(stop)
+    runs = run.ops.execute(
+        "SELECT * FROM run WHERE service = 'worker' ORDER BY started_at"
+    ).fetchall()
+    assert [r["result"] for r in runs] == ["skipped", "nothing"]
+
+
+def test_carry_2_damaged_settings_and_key_problems_are_in_the_status(run: Run) -> None:
+    run.ops.execute("UPDATE setting SET value = '[1' WHERE key = 'interpret.layers'")
+    (run.secrets / "openrouter_key_2").write_bytes(b"\xff\xfe")
+    run.worker().cycle(threading.Event())
+    row = last_run(run.ops, "worker", "interpret")
+    assert row is not None
+    problems = json.loads(row["detail"])["problems"]
+    assert "the second key file is not plain text" in problems
+    assert any("permitted layers are damaged" in p for p in problems)
+
+
+def test_carry_3_a_damaged_start_moment_reads_nothing_and_does_not_crash(run: Run) -> None:
+    run.add()
+    run.ops.execute("UPDATE setting SET value = '42' WHERE key = 'interpret.from'")
+    run.worker().cycle(threading.Event())
+    row = last_run(run.ops, "worker", "interpret")
+    assert row is not None and row["result"] == "skipped"
+    assert json.loads(row["detail"])["status"] == loop.SETTINGS_UNREADABLE
+    assert run.rec.requests == []
+
+
+def test_carry_4_calls_left_in_flight_are_settled_at_their_estimate(run: Run) -> None:
+    old, recent = datetime.now(UTC) - timedelta(hours=1), datetime.now(UTC)
+    for call_id, when in (("old", old), ("recent", recent)):
+        run.ops.execute(
+            "INSERT INTO model_call (id, at, point, key_slot, model, outcome, error_class, "
+            "cost_usd, cost_basis, seconds) VALUES (?, ?, 'derive', 'main', ?, 'failed', "
+            "'in_flight', 0.25, 'estimated', 0)",
+            (call_id, stamp(when), CHAT_MODEL),
+        )
+    assert settle_in_flight(run.ops, datetime.now(UTC)) == 1
+    rows = {
+        r["id"]: r
+        for r in run.ops.execute("SELECT id, error_class, cost_usd, cost_basis FROM model_call")
+    }
+    assert (rows["old"]["error_class"], rows["old"]["cost_usd"]) == ("interrupted", 0.25)
+    assert rows["old"]["cost_basis"] == "estimated"
+    assert rows["recent"]["error_class"] == "in_flight"
+
+
+def test_the_worker_records_one_run_per_cycle_that_did_something(run: Run) -> None:
+    run.add()
+    run.image()
+    worker = run.worker()
+    worker.cycle(threading.Event())
+    row = last_run(run.ops, "worker", "interpret")
+    assert row is not None and row["result"] == "ok"
+    detail = json.loads(row["detail"])
+    assert {k: detail[k] for k in ("items", "readings", "proposals_applied")} == {
+        "items": 2,
+        "readings": 1,
+        "proposals_applied": 2,
+    }
+    assert detail["proposals_rejected"] == 0
+    assert detail["cost_usd"] == pytest.approx(3 * 0.0021)
+    assert row["cost_usd"] == pytest.approx(3 * 0.0021)
+    worker.cycle(threading.Event())  # idle: only a heartbeat
+    assert run.ops.execute("SELECT count(*) FROM run").fetchone()[0] == 1
+
+
+def test_the_worker_refreshes_the_catalog_when_a_key_appears(run: Run) -> None:
+    run.ops.execute("DELETE FROM model_catalog")
+    (run.secrets / "openrouter_key").write_text("", encoding="ascii")
+    worker = run.worker()
+    worker.cycle(threading.Event())
+    (run.secrets / "openrouter_key").write_text(MADE_UP_KEY, encoding="ascii")
+    item = run.add()
+    worker.cycle(threading.Event())
+    assert [r.url.path for r in run.rec.requests if r.method == "GET"][:1] == [
+        "/api/v1/models/user"
+    ]
+    assert run.quotes(item)
+
+
+def test_the_heartbeat_is_kept_between_the_chunks_of_a_long_item(run: Run) -> None:
+    run.add("Tampere " + "word " * 10_000)  # three chunks
+    beats: list[int] = []
+    worker = Worker(
+        run.cfg,
+        run.holdings,
+        run.artifacts,
+        run.ops,
+        run.audit,
+        transport=run.rec.transport(),
+        secrets=run.secrets,
+        between_items=lambda: beats.append(1),
+    )
+    worker.cycle(threading.Event())
+    assert len(run.sent("derive")) == 3 and len(beats) >= 3

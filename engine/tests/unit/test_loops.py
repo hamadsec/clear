@@ -1,7 +1,10 @@
+import json
 import sqlite3
 import threading
 import time
+import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -10,6 +13,7 @@ import pytest
 from clear import loops
 from clear.config import Config
 from clear.db import open_db
+from clear.interpret.settings import load_settings, save_settings
 from clear.loops import run_connector, run_worker
 from clear.migrate import SchemaMismatch, migrate
 from clear.runs import beat, last_run, status
@@ -131,3 +135,89 @@ def test_a_failed_heartbeat_does_not_stop_the_loop(
         stop.set()
         t.join(5)
     assert not t.is_alive() and len(calls) >= 2
+
+
+def _ops(cfg: Config) -> sqlite3.Connection:
+    return open_db(db_path(cfg, Store.OPS))
+
+
+def _run_briefly(cfg: Config, until: Callable[[], bool], **kwargs: object) -> None:
+    stop = threading.Event()
+    t = threading.Thread(target=run_worker, args=(cfg,), kwargs={"stop": stop, **kwargs})
+    t.start()
+    try:
+        wait_for(until)
+    finally:
+        stop.set()
+        t.join(10)
+    assert not t.is_alive()
+
+
+def test_carry_3_a_damaged_start_moment_does_not_crash_the_worker(cfg: Config) -> None:
+    ops = _ops(cfg)
+    ops.execute("UPDATE setting SET value = 'not json' WHERE key = 'interpret.from'")
+
+    def paused() -> bool:
+        row = last_run(ops, "worker", "interpret")
+        return row is not None and _state(cfg, "worker") == "running"
+
+    try:
+        _run_briefly(cfg, paused, secrets=Path(cfg.data_root) / "no-secrets")
+        row = last_run(ops, "worker", "interpret")
+        assert row is not None and row["result"] == "skipped"
+        assert json.loads(row["detail"])["status"].startswith("paused:")
+    finally:
+        ops.close()
+
+
+def test_the_worker_interprets_a_new_note(cfg: Config, tmp_path: Path) -> None:
+    from clear.artifacts import ArtifactStore
+    from clear.items import Item, ItemStore
+    from clear.stores import artifact_root
+    from tests.unit.interpret_helpers import MADE_UP_KEY, Recorder
+    from tests.unit.test_interpret_loop import NOTE, Fake, seed_catalog
+
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "openrouter_key").write_text(MADE_UP_KEY, encoding="ascii")
+    (secrets / "openrouter_key_2").write_text("", encoding="ascii")
+    ops = _ops(cfg)
+    seed_catalog(ops)
+    save_settings(ops, replace(load_settings(ops), cap_usd=5.0))
+    holdings = open_db(db_path(cfg, Store.HOLDINGS))
+    when = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    item = str(uuid.uuid7())
+    ItemStore(holdings, ArtifactStore(artifact_root(cfg, Store.HOLDINGS))).insert(
+        Item(
+            item,
+            "text",
+            "own",
+            "captured by the owner",
+            False,
+            "capture",
+            "owner",
+            when,
+            when,
+            NOTE,
+            None,
+            "text/plain; charset=utf-8",
+            len(NOTE.encode()),
+            None,
+        )
+    )
+
+    def done() -> bool:
+        row = holdings.execute(
+            "SELECT status FROM interpret_state WHERE item_id = ?", (item,)
+        ).fetchone()
+        return row is not None and row[0] == "done"
+
+    try:
+        _run_briefly(cfg, done, transport=Recorder(Fake()).transport(), secrets=secrets)
+        facts = holdings.execute("SELECT count(*) FROM fact WHERE item_id = ?", (item,))
+        assert facts.fetchone()[0] == 5
+        run = last_run(ops, "worker", "interpret", "ok")
+        assert run is not None and json.loads(run["detail"])["proposals_applied"] == 1
+    finally:
+        holdings.close()
+        ops.close()

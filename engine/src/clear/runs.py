@@ -34,6 +34,7 @@ class RunHandle:
         self.id = run_id
         self._result: Result | None = None
         self._detail: dict[str, Any] = {}
+        self.cost_usd: float | None = None  # what the run spent on model calls, if any
 
     def result(self, result: Result, **detail: Any) -> None:
         self._result = result
@@ -41,13 +42,17 @@ class RunHandle:
 
 
 @contextmanager
-def record_run(conn: sqlite3.Connection, service: str, kind: str) -> Iterator[RunHandle]:
-    """Write the run row now and finish it on exit; no transaction is open during the body."""
+def record_run(
+    conn: sqlite3.Connection, service: str, kind: str, *, started: datetime | None = None
+) -> Iterator[RunHandle]:
+    """Write the run row now and finish it on exit; no transaction is open during the body.
+    `started`: when the work began, for a run recorded once its work is done (the worker's
+    interpretation cycle records a run only when the cycle did something)."""
     handle = RunHandle(str(uuid.uuid7()))
     with write_tx(conn):
         conn.execute(
             "INSERT INTO run (id, service, kind, started_at) VALUES (?, ?, ?, ?)",
-            (handle.id, service, kind, _stamp(datetime.now(UTC))),
+            (handle.id, service, kind, _stamp(started or datetime.now(UTC))),
         )
     body_error: BaseException | None = None
     try:
@@ -74,11 +79,13 @@ def _finish(conn: sqlite3.Connection, handle: RunHandle) -> None:
         try:
             with write_tx(conn):
                 conn.execute(
-                    "UPDATE run SET finished_at = ?, result = ?, detail = ? WHERE id = ?",
+                    "UPDATE run SET finished_at = ?, result = ?, detail = ?, cost_usd = ? "
+                    "WHERE id = ?",
                     (
                         _stamp(datetime.now(UTC)),
                         handle._result,
                         _json(handle._detail) if handle._detail else None,
+                        handle.cost_usd,
                         handle.id,
                     ),
                 )

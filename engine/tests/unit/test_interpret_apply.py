@@ -936,3 +936,36 @@ def test_m4_revert_for_a_retracted_item_is_false(db: Db) -> None:
     _, a = db.apply(item, proposal(GOOD))
     db.store.retract(item, OWNER)
     assert not revert_proposal(db.conn, db.audit, a, actor="owner")
+
+
+@pytest.mark.parametrize("status", ["running", "verifying", "reverting"])
+def test_current_facts_and_readings_hide_an_item_whose_import_is_not_complete(
+    db: Db, status: str
+) -> None:
+    """Task 6 re-review N3 (a Phase 2 invariant): the only read paths for facts and readings
+    hide an item whose import is pending or being reverted, as `_VISIBLE` does everywhere."""
+    batch = str(uuid.uuid7())
+    now = "2026-12-01T10:00:00.000000Z"
+    db.conn.execute(
+        "INSERT INTO import_batch (id, name, layer, status, started_at, beat_at, engine) "
+        "VALUES (?, 'made-up', 'own', 'complete', ?, ?, 'test')",
+        (batch, now, now),
+    )
+    item = db.item(import_batch_id=batch)
+    assert db.apply(item, proposal(GOOD))[0] == "applied"
+    record_reading(
+        db.conn,
+        db.audit,
+        item_id=item,
+        kind="pdf-text",
+        mechanism="code",
+        text=NOTE,
+        model=None,
+        provider=None,
+        confidence=None,
+        language=None,
+        pages=1,
+    )
+    assert current_facts(db.conn, item) and current_readings(db.conn, item)
+    db.conn.execute("UPDATE import_batch SET status = ? WHERE id = ?", (status, batch))
+    assert current_facts(db.conn, item) == [] and current_readings(db.conn, item) == []

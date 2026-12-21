@@ -838,3 +838,15 @@ def test_read_child_seals_before_reading() -> None:
     source = (INTERPRET / "_read_child.py").read_text(encoding="utf-8")
     assert source.index("_seal(_PDF_MODULES)") < source.index(".extract_text(")
     assert source.index("_seal(_WORD_MODULES)") < source.index("zipfile.ZipFile(f)")
+
+
+def test_task_5_m2_a_word_text_cut_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(readers, "TEXT_MAX_CHARS", 40)
+    para = "<w:p><w:r><w:t>made-up words for a long paragraph</w:t></w:r></w:p>"
+    long = write_docx(tmp_path / "long.docx", document_xml(para * 3))
+    text, cut = readers.docx_read(long)
+    assert cut and len(text) == 40
+    short = write_docx(tmp_path / "short.docx", document_xml(para))
+    assert readers.docx_read(short) == ("made-up words for a long paragraph", False)

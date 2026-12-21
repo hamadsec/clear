@@ -307,7 +307,7 @@ def _docx(path: str, limits: dict[str, int]) -> int:
                             raise _TooLarge
                         parser.feed(chunk)
                 parser.close()
-                _emit({"text": target.text()})
+                _emit({"text": target.text(), "truncated": target.size > target.max_chars})
                 return 0
     except MemoryError, RecursionError, _TooLarge:
         return EXIT_TOO_LARGE

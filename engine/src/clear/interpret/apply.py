@@ -648,18 +648,23 @@ def record_reading(
 def current_facts(conn: sqlite3.Connection, item_id: str) -> list[sqlite3.Row]:
     """The item's facts as every read path shows them: those of its applied proposals only.
     A superseded proposal keeps its facts so a revert can bring them back (CON-5.13); they
-    are hidden here as `_VISIBLE` hides pending items. No other module reads `fact`."""
+    are hidden here as `_VISIBLE` hides pending items. An item whose import is pending or being
+    reverted shows none (Task 6 re-review N3). No other module reads `fact`."""
     return conn.execute(
-        "SELECT f.* FROM fact f JOIN proposal p ON p.id = f.proposal_id "
-        "WHERE f.item_id = ? AND p.status = 'applied' ORDER BY f.span_start, f.id",
+        "SELECT f.* FROM fact f JOIN proposal p ON p.id = f.proposal_id "  # noqa: S608
+        f"JOIN item i ON i.id = f.item_id WHERE f.item_id = ? AND p.status = 'applied' "
+        f"AND {_VISIBLE} ORDER BY f.span_start, f.id",
         (item_id,),
     ).fetchall()
 
 
 def current_readings(conn: sqlite3.Connection, item_id: str) -> list[sqlite3.Row]:
-    """The item's readings not superseded, oldest first. No other module reads `reading`."""
+    """The item's readings not superseded, oldest first; none for an item whose import is
+    pending or being reverted. No other module reads `reading`."""
     return conn.execute(
-        "SELECT * FROM reading WHERE item_id = ? AND superseded_at IS NULL ORDER BY created_at, id",
+        "SELECT r.* FROM reading r JOIN item i ON i.id = r.item_id "  # noqa: S608
+        f"WHERE r.item_id = ? AND r.superseded_at IS NULL AND {_VISIBLE} "
+        "ORDER BY r.created_at, r.id",
         (item_id,),
     ).fetchall()
 

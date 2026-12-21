@@ -212,7 +212,14 @@ def _parse_child(reply: dict[str, Any]) -> PdfText:
 def docx_text(path: Path) -> str:
     """The text of a Word (.docx) file, paragraphs joined by newlines, read by the standard
     library in the child. Raises NotReadable."""
-    text = _run_child("docx", path, NOT_WORD).get("text")
-    if not isinstance(text, str):
+    return docx_read(path)[0]
+
+
+def docx_read(path: Path) -> tuple[str, bool]:
+    """`docx_text`, and whether the text was cut at TEXT_MAX_CHARS (Task 5 review M2), so the
+    caller can say so. Raises NotReadable."""
+    reply = _run_child("docx", path, NOT_WORD)
+    text, cut = reply.get("text"), reply.get("truncated", False)
+    if not isinstance(text, str) or not isinstance(cut, bool):
         raise NotReadable(NOT_WORD)
-    return text[:TEXT_MAX_CHARS]
+    return text[:TEXT_MAX_CHARS], cut or len(text) > TEXT_MAX_CHARS
