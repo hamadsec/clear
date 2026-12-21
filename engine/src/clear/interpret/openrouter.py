@@ -33,11 +33,20 @@ from clear.interpret.settings import InterpretSettings, KeySlot, Point, PointSet
 from clear.interpret.spend import month_spent
 
 BASE_URL = OPENROUTER_BASE_URL  # [interpret] base_url in clear.toml overrides (tests, stub)
-TIMEOUT_S = 120.0
+TIMEOUT_S = 120.0  # the whole request, from sending to the last byte of the reply
+# Each reply is read as it arrives and stopped at a ceiling, so a huge or endless reply cannot
+# run the worker out of memory. A chat reply is at most a few thousand tokens of JSON; an
+# embeddings reply is 768 numbers per text (about 16 KB as text each); the model list is the
+# account's whole catalog, a few MB today.
+CHAT_REPLY_MAX_BYTES = 4 * 1024 * 1024
+EMBED_REPLY_MAX_BYTES = 16 * 1024 * 1024
+LIST_REPLY_MAX_BYTES = 32 * 1024 * 1024
 EMBED_DIMENSIONS = 768  # Architecture 8.2
 ERROR_TEXT_MAX = 200
 RETRY_AFTER_MAX_S = 86_400.0
 AUDIT_ACTOR = "worker"
+
+_clock = time.monotonic  # tests move it on
 
 ErrorKind = Literal[
     "no_key",
@@ -131,8 +140,8 @@ def _kind_for_status(status: int) -> ErrorKind:
     return "unavailable"
 
 
-def _retry_after(response: httpx.Response) -> float | None:
-    raw = response.headers.get("retry-after")
+def _retry_after(headers: httpx.Headers) -> float | None:
+    raw = headers.get("retry-after")
     try:
         value = float(raw) if raw is not None else math.nan
     except ValueError:
@@ -151,6 +160,28 @@ def _number(value: object) -> float | None:
 def _tokens(usage: dict[str, Any], key: str) -> int | None:
     value = usage.get(key)
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+class _Overrun(Exception):
+    """A reply read past the deadline ('unavailable') or past its size ceiling ('not_json')."""
+
+    def __init__(self, kind: ErrorKind) -> None:
+        self.kind: ErrorKind = kind
+
+
+@dataclass
+class _Got:
+    status: int
+    headers: httpx.Headers
+    body: bytes
+
+
+def _json(raw: bytes | str) -> Any:
+    """Parse JSON; a malformed or deeply nested text is `not_json` (never RecursionError)."""
+    try:
+        return json.loads(raw)
+    except ValueError, RecursionError:
+        raise _Bad("not_json") from None
 
 
 class _Bad(Exception):
@@ -190,6 +221,7 @@ class OpenRouter:
             transport=transport,
             timeout=TIMEOUT_S,
             follow_redirects=False,  # the key goes only to the configured address (FR-19.3)
+            trust_env=False,  # no proxy or .netrc from the environment sees the key
         )
 
     def close(self) -> None:
@@ -207,20 +239,50 @@ class OpenRouter:
             raise ModelError("no_key")
         path = "/embeddings/models" if embeddings else "/models/user"
         try:
-            response = self._http.get(path, headers={"Authorization": f"Bearer {key}"})
+            got = self._fetch("GET", path, key, LIST_REPLY_MAX_BYTES)
         except httpx.TransportError:
             raise ModelError("unavailable") from None
-        if response.status_code != 200:
-            kind = _kind_for_status(response.status_code)
+        except _Overrun as o:
+            raise ModelError(o.kind) from None
+        if got.status != 200:
+            kind = _kind_for_status(got.status)
             self._mark_key(slot, kind)
-            raise ModelError(kind, _retry_after(response), response.status_code)
+            raise ModelError(kind, _retry_after(got.headers), got.status)
         try:
-            data = response.json()["data"]
-        except Exception:
+            reply = _json(got.body)
+        except _Bad:
             raise ModelError("not_json") from None
+        data = reply.get("data") if isinstance(reply, dict) else None
         if not isinstance(data, list):
             raise ModelError("not_json")
         return [m for m in data if isinstance(m, dict)]
+
+    def _fetch(
+        self, method: str, path: str, key: str, limit: int, body: dict[str, Any] | None = None
+    ) -> _Got:
+        """One request, its reply read as it arrives. Raises _Overrun past `limit` bytes or
+        past TIMEOUT_S in all (checked at each chunk; a silent connection is cut by httpx's own
+        120 s read timeout, so no request outlives twice TIMEOUT_S). An error reply's body is
+        never read: nothing in it is used."""
+        deadline = _clock() + TIMEOUT_S
+        headers = {"Authorization": f"Bearer {key}", "Accept-Encoding": "identity"}
+        with self._http.stream(method, path, json=body, headers=headers) as response:
+            if response.status_code != 200:
+                return _Got(response.status_code, response.headers, b"")
+            if response.headers.get("content-encoding", "identity").lower() != "identity":
+                raise _Overrun("not_json")  # never decompressed: no decompression bomb
+            length = response.headers.get("content-length")
+            if length is not None and length.isdigit() and int(length) > limit:
+                raise _Overrun("not_json")
+            buf = bytearray()
+            # iter_bytes decodes nothing here: any content encoding but identity is refused above.
+            for chunk in response.iter_bytes():
+                buf += chunk
+                if len(buf) > limit:
+                    raise _Overrun("not_json")
+                if _clock() > deadline:
+                    raise _Overrun("unavailable")
+            return _Got(200, response.headers, bytes(buf))
 
     def set_key_status(self, slot: KeySlot, state: str) -> None:
         with write_tx(self.ops):
@@ -256,6 +318,10 @@ class OpenRouter:
         """Chat completions, with the reply parsed as one JSON object."""
         if point == "embed":
             raise ValueError("the embed point is called through embed()")
+        if plugins and self.settings.policy.zdr:
+            # Zero data retention "does not apply to plugins and tools you choose to enable"
+            # (OpenRouter docs, checked 2026-12-21). Refused before anything is held or sent.
+            raise ModelError("bad_request")
         ps = self.settings.points[point]
         body: dict[str, Any] = {
             "model": ps.model,
@@ -269,10 +335,18 @@ class OpenRouter:
                 "type": "json_schema",
                 "json_schema": {"name": point, "strict": True, "schema": schema},
             }
-        if plugins is not None:
+        if plugins:
             body["plugins"] = plugins
         sent, data = self._metered(
-            point, ps, "/chat/completions", body, item_id, digest, estimate_usd, _chat_data
+            point,
+            ps,
+            "/chat/completions",
+            body,
+            item_id,
+            digest,
+            estimate_usd,
+            _chat_data,
+            CHAT_REPLY_MAX_BYTES,
         )
         model = sent.body.get("model")
         return Reply(
@@ -299,7 +373,15 @@ class OpenRouter:
             return _embed_vectors(reply, len(texts))
 
         sent, out = self._metered(
-            "embed", ps, "/embeddings", body, None, None, estimate_usd, vectors
+            "embed",
+            ps,
+            "/embeddings",
+            body,
+            None,
+            None,
+            estimate_usd,
+            vectors,
+            EMBED_REPLY_MAX_BYTES,
         )
         return out, sent.cost_usd
 
@@ -392,6 +474,7 @@ class OpenRouter:
         digest: str | None,
         estimate: float,
         parse: Callable[[dict[str, Any]], T],
+        limit: int,
     ) -> tuple[_Sent, T]:
         if isinstance(estimate, bool) or not isinstance(estimate, int | float):
             raise ValueError("the estimate must be a number of US dollars")
@@ -458,31 +541,36 @@ class OpenRouter:
             raise ModelError(kind, retry_after, status)
 
         try:
-            response = self._http.post(path, json=body, headers={"Authorization": f"Bearer {key}"})
+            got = self._fetch("POST", path, key, limit, body)
         except _NOT_SENT:
             fail("unavailable", "not_sent", 0.0, "none")
         except httpx.TransportError:
             # A timeout or a lost connection after the body was sent: it may have been billed.
             fail("unavailable", "failed", estimate, "estimated")
+        except _Overrun as o:
+            # Past the deadline or the size ceiling: sent, so it may have been billed.
+            fail(o.kind, "failed", estimate, "estimated")
         # 5. The outcome. An error status is not billed (pre-flight F14).
-        if response.status_code != 200:
-            kind = _kind_for_status(response.status_code)
+        if got.status != 200:
+            kind = _kind_for_status(got.status)
             self._mark_key(slot, kind)
-            retry = _retry_after(response) if kind in ("rate_limited", "unavailable") else None
-            if kind == "out_of_credit":
-                retry = _retry_after(response)
+            retry = (
+                _retry_after(got.headers)
+                if kind in ("rate_limited", "unavailable", "out_of_credit")
+                else None
+            )
             fail(
                 kind,
                 "refused" if kind == "refused" else "failed",
                 0.0,
                 "none",
                 retry_after=retry,
-                status=response.status_code,
+                status=got.status,
             )
         # 6. A 200: the reported cost, or the estimate when none is reported.
         try:
-            reply = response.json()
-        except ValueError:
+            reply = _json(got.body)
+        except _Bad:
             fail("not_json", "failed", estimate, "estimated")
         if not isinstance(reply, dict):
             fail("not_json", "failed", estimate, "estimated")
@@ -531,10 +619,7 @@ def _chat_data(reply: dict[str, Any]) -> dict[str, Any]:
     content = message.get("content") if isinstance(message, dict) else None
     if choice.get("finish_reason") != "stop" or not isinstance(content, str) or not content:
         raise _Bad("cut_short")
-    try:
-        data = json.loads(content)
-    except ValueError:
-        raise _Bad("not_json") from None
+    data = _json(content)
     if not isinstance(data, dict):
         raise _Bad("not_json")
     return data

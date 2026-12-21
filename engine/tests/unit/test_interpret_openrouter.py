@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
+from clear.interpret import openrouter
 from clear.interpret.openrouter import ModelError, redact
 from tests.unit.interpret_helpers import (
     CHAT_MODEL,
@@ -229,7 +230,7 @@ def test_redact_removes_anything_shaped_like_a_key() -> None:
 
 def test_policy_is_sent_with_every_request(env: Env) -> None:
     rec = Recorder(ok_chat)
-    derive(env.client(rec), plugins=[{"id": "file-parser", "pdf": {"engine": "native"}}])
+    derive(env.client(rec))
     body = rec.bodies[0]
     assert body["provider"] == {
         "zdr": True,
@@ -243,7 +244,7 @@ def test_policy_is_sent_with_every_request(env: Env) -> None:
         "type": "json_schema",
         "json_schema": {"name": "derive", "strict": True, "schema": SCHEMA},
     }
-    assert body["plugins"] == [{"id": "file-parser", "pdf": {"engine": "native"}}]
+    assert "plugins" not in body
     assert str(rec.requests[0].url) == "https://openrouter.ai/api/v1/chat/completions"
 
     def embedding(request: httpx.Request) -> httpx.Response:
@@ -355,3 +356,110 @@ def test_embed_reply_of_the_wrong_shape_is_not_json(env: Env, data: list[Any]) -
     assert e.value.kind == "not_json"
     (row,) = env.calls()
     assert row["cost_basis"] == "estimated"
+
+
+PLUGINS = [{"id": "file-parser", "pdf": {"engine": "native"}}]
+
+
+def test_no_plugin_runs_under_zero_data_retention(env: Env) -> None:
+    """ZDR "does not apply to plugins and tools you choose to enable" (OpenRouter ZDR docs)."""
+    rec = Recorder(ok_chat)
+    with pytest.raises(ModelError) as e:
+        derive(env.client(rec), plugins=PLUGINS)
+    assert e.value.kind == "bad_request" and rec.requests == []
+    assert env.calls() == []
+    assert env.audit_conn.execute("SELECT count(*) FROM audit").fetchone()[0] == 0
+
+
+def test_plugins_are_sent_only_when_zero_retention_is_off(env: Env) -> None:
+    s = env.settings()
+    rec = Recorder(ok_chat)
+    derive(env.client(rec, replace(s, policy=replace(s.policy, zdr=False))), plugins=PLUGINS)
+    assert rec.bodies[0]["plugins"] == PLUGINS
+    assert "zdr" not in rec.bodies[0]["provider"]
+
+
+def _drip(request: httpx.Request) -> httpx.Response:
+    def forever() -> Any:
+        while True:
+            yield b" "
+
+    return httpx.Response(200, content=forever())
+
+
+@pytest.fixture
+def fast_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each look at the clock moves it on 10 s, so a reply that drips forever passes the
+    deadline after a few bytes without the test waiting."""
+    now = [0.0]
+
+    def tick() -> float:
+        now[0] += 10.0
+        return now[0]
+
+    monkeypatch.setattr(openrouter, "_clock", tick)
+
+
+def test_a_reply_that_drips_forever_stops_at_the_deadline(env: Env, fast_clock: None) -> None:
+    with pytest.raises(ModelError) as e:
+        derive(env.client(Recorder(_drip)), estimate_usd=0.03)
+    assert e.value.kind == "unavailable"
+    (row,) = env.calls()
+    assert (row["outcome"], row["cost_basis"]) == ("failed", "estimated")
+    assert row["cost_usd"] == pytest.approx(0.03)  # sent: it may have been billed (F14)
+
+
+def test_a_model_list_that_drips_forever_stops_at_the_deadline(env: Env, fast_clock: None) -> None:
+    with pytest.raises(ModelError) as e:
+        env.client(Recorder(_drip)).list_models("main")
+    assert e.value.kind == "unavailable"
+
+
+def _huge(sized: bool, size: int) -> Any:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if sized:
+            return httpx.Response(200, content=b" " * size)
+
+        def chunks() -> Any:
+            for _ in range(size // 65536 + 1):
+                yield b" " * 65536
+
+        return httpx.Response(200, content=chunks())
+
+    return handler
+
+
+@pytest.mark.parametrize("sized", [True, False], ids=["content-length", "chunked"])
+def test_an_oversized_reply_is_refused_while_reading(env: Env, sized: bool) -> None:
+    with pytest.raises(ModelError) as e:
+        derive(env.client(Recorder(_huge(sized, openrouter.CHAT_REPLY_MAX_BYTES + 1))))
+    assert e.value.kind == "not_json"
+    (row,) = env.calls()
+    assert (row["outcome"], row["cost_basis"]) == ("failed", "estimated")
+    with pytest.raises(ModelError) as e:
+        env.client(Recorder(_huge(sized, openrouter.LIST_REPLY_MAX_BYTES + 1))).list_models("main")
+    assert e.value.kind == "not_json"
+
+
+def test_a_compressed_reply_is_not_decompressed(env: Env) -> None:
+    rec = Recorder(
+        lambda r: httpx.Response(
+            200, content=iter([b"\x1f\x8b made-up"]), headers={"Content-Encoding": "gzip"}
+        )
+    )
+    with pytest.raises(ModelError) as e:
+        derive(env.client(rec))
+    assert e.value.kind == "not_json"
+    assert rec.requests[0].headers["accept-encoding"] == "identity"
+
+
+@pytest.mark.parametrize("where", ["body", "content"])
+def test_a_deeply_nested_reply_is_not_json(env: Env, where: str) -> None:
+    deep = "[" * 200_000 + "]" * 200_000
+    if where == "body":
+        handler: Any = lambda r: httpx.Response(200, content=deep.encode())  # noqa: E731
+    else:
+        handler = lambda r: chat_reply(content=deep)  # noqa: E731
+    with pytest.raises(ModelError) as e:
+        derive(env.client(Recorder(handler)))
+    assert e.value.kind == "not_json"
