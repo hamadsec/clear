@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -469,20 +470,7 @@ def test_damaged_setting_is_shown_and_saving_repairs_it(
     assert [a["purpose"] for a in changes] == ["owner"]
 
 
-def test_saving_settings_lets_a_waiting_item_be_tried_at_once(
-    client: TestClient, cfg: Config
-) -> None:
-    item = _capture(client)
-    holdings = _open(cfg, Store.HOLDINGS)
-    try:
-        holdings.execute(
-            "INSERT INTO interpret_state (item_id, status, next_try_at, reason, updated_at) "
-            "VALUES (?, 'waiting', '2999-01-01T00:00:00.000000Z', 'made-up wait', ?)",
-            (item, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")),
-        )
-    finally:
-        holdings.close()
-    assert client.put("/v1/settings/interpretation", json=_settings_body(client)).status_code == 200
+def _next_try(cfg: Config, item: str) -> str | None:
     holdings = _open(cfg, Store.HOLDINGS)
     try:
         row = holdings.execute(
@@ -490,7 +478,30 @@ def test_saving_settings_lets_a_waiting_item_be_tried_at_once(
         ).fetchone()
     finally:
         holdings.close()
-    assert row["next_try_at"] is None
+    return None if row["next_try_at"] is None else str(row["next_try_at"])
+
+
+def test_m2_saving_settings_clears_only_the_waits_a_setting_could_fix(
+    client: TestClient, cfg: Config, worker_once: WorkerOnce
+) -> None:
+    limited = _capture(client, "Made-up note, rate limited, about Tampere.")
+    worker_once.fake.on["derive"] = lambda b: httpx.Response(429, json={"error": {}})
+    worker_once()
+    backoff = _next_try(cfg, limited)
+    assert backoff is not None
+    worker_once.fake.on.pop("derive")
+    off = _settings_body(client)
+    off["points"]["derive"]["enabled"] = False
+    assert client.put("/v1/settings/interpretation", json=off).status_code == 200
+    switched_off = _capture(client, "Made-up note while derive is off.")
+    worker_once()
+    assert _get(client, switched_off)["reason"] == "derive is switched off"
+    assert _next_try(cfg, switched_off) is not None
+    on = _settings_body(client)
+    on["points"]["derive"]["enabled"] = True
+    assert client.put("/v1/settings/interpretation", json=on).status_code == 200
+    assert _next_try(cfg, switched_off) is None  # a setting could fix it: tried at once
+    assert _next_try(cfg, limited) == backoff  # the provider's backoff stands
 
 
 def test_con_5_5_facts_readable_with_every_point_off(

@@ -102,7 +102,8 @@ def queue_held(holdings: sqlite3.Connection, *, batch_id: str | None, all_held: 
         raise ValueError("queue either the held items of one import batch or every held item")
     sql = (
         "UPDATE interpret_state SET status = 'waiting', attempts = 0, next_try_at = NULL, "
-        "reason = NULL, updated_at = ? WHERE status = 'held'"
+        "reason = NULL, wait_for_settings = 0, version = version + 1, updated_at = ? "
+        "WHERE status = 'held'"
     )
     args: list[str] = [stamp(datetime.now(UTC))]
     if batch_id is not None:
@@ -129,18 +130,21 @@ def reinterpret(holdings: sqlite3.Connection, item_id: str) -> bool:
             "INSERT INTO interpret_state (item_id, status, step, attempts, updated_at) "
             "VALUES (?, 'waiting', 'read', 0, ?) ON CONFLICT (item_id) DO UPDATE SET "
             "status = 'waiting', step = 'read', attempts = 0, next_try_at = NULL, reason = NULL, "
-            "updated_at = excluded.updated_at",
+            "wait_for_settings = 0, version = version + 1, updated_at = excluded.updated_at",
             (item_id, now),
         )
     return True
 
 
 def try_waiting_now(holdings: sqlite3.Connection) -> int:
-    """Every waiting item may be tried at once: run after the owner saves the settings, so a
-    model changed or a point switched back on is tried without waiting out the day (Task 7)."""
+    """Run after the owner saves the settings: the items waiting a day for a setting (a point
+    switched off, a model the account refuses) may be tried at once, so a model changed or a
+    point switched back on is tried without waiting out the day (Task 7). A provider's backoff
+    (rate limited, unavailable, Retry-After) is never cut short (Task 9 review M2)."""
     with write_tx(holdings):
         return holdings.execute(
-            "UPDATE interpret_state SET next_try_at = NULL, updated_at = ? "
-            "WHERE status = 'waiting' AND next_try_at IS NOT NULL",
+            "UPDATE interpret_state SET next_try_at = NULL, wait_for_settings = 0, "
+            "version = version + 1, updated_at = ? "
+            "WHERE status = 'waiting' AND wait_for_settings = 1 AND next_try_at IS NOT NULL",
             (stamp(datetime.now(UTC)),),
         ).rowcount

@@ -44,7 +44,9 @@ NOT_FOUND = "quote not found in the content"
 REVERTED = "reverted by the owner"
 UNDONE = "interpretation undone by the owner"
 
-Outcome = Literal["applied", "rejected", "superseded", "reverted", "item_gone"]
+# "stale": the item's state changed since the worker's pass last read it (the owner asked for
+# it again, or undid it): nothing of the proposal is written but a sign of risk.
+Outcome = Literal["applied", "rejected", "superseded", "reverted", "item_gone", "stale"]
 Op = AddFact | FlagInstructionAttempt | FlagRisk
 
 
@@ -333,6 +335,17 @@ def _item_text(conn: sqlite3.Connection, item_id: str) -> tuple[bool, str | None
     return True, row["text"]
 
 
+def _stale(conn: sqlite3.Connection, item_id: str, state_version: int | None) -> bool:
+    """Whether the item's state is no longer at `state_version`, the version the worker's pass
+    last read or wrote (Task 9 review I1). None: not checked (a caller outside a pass)."""
+    if state_version is None:
+        return False
+    row = conn.execute(
+        "SELECT version FROM interpret_state WHERE item_id = ?", (item_id,)
+    ).fetchone()
+    return row is None or int(row["version"]) != state_version
+
+
 def _check_source(
     conn: sqlite3.Connection,
     *,
@@ -435,6 +448,7 @@ def apply_proposal(
     offset: int,
     supersede_before: bool = False,
     keep_reading_ids: frozenset[str] = frozenset(),
+    state_version: int | None = None,
 ) -> Outcome:
     """Check `p` against `source` (the chunk as sent, at `offset` in the item's text or in
     reading `reading_id`) and write it, whole or not at all, in one `write_tx`.
@@ -446,6 +460,8 @@ def apply_proposal(
     - Otherwise "applied": if `supersede_before`, the item's earlier interpretation is first
       superseded (pre-flight F8), keeping `keep_reading_ids` and this proposal's reading; then
       each fact with a `change` row (judgement, this proposal), and each flag.
+    - The item's state no longer at `state_version` (the owner reinterpreted or reverted while
+      the call was out): "stale", and nothing is written but a `flag_risk`'s risk flag.
 
     The audit line is appended first, as an attempt, outside the holdings transaction."""
     audit.append(actor=AUDIT_ACTOR, purpose=PURPOSE, op="interpret.apply", item_id=item_id)
@@ -459,6 +475,10 @@ def apply_proposal(
             return "item_gone"
         if (status := _stored(conn, proposal_id)) is not None:
             return status
+        if _stale(conn, item_id, state_version):
+            if any(isinstance(op, FlagRisk) for op in p.operations):
+                _flag(conn, item_id, "risk", None)  # a sign of risk is never lost (FR-16.8)
+            return "stale"
         _check_source(
             conn, item_id=item_id, reading_id=reading_id, text=text, source=source, offset=offset
         )
@@ -542,6 +562,7 @@ def record_bad_proposal(
     reading_id: str | None,
     chunk: int,
     bad: BadProposal,
+    state_version: int | None = None,
 ) -> Outcome:
     """A derive reply outside the vocabulary (pre-flight F4): a `rejected` proposal whose body
     is the raw reply and whose reason is `bad.reason` (a field path, never a value), and the
@@ -553,6 +574,10 @@ def record_bad_proposal(
             return "item_gone"
         if (status := _stored(conn, proposal_id)) is not None:
             return status
+        if _stale(conn, item_id, state_version):
+            if bad.risk_quotes:
+                _flag(conn, item_id, "risk", None)  # a sign of risk is never lost (FR-16.8)
+            return "stale"
         if reading_id is not None and (
             conn.execute(
                 "SELECT 1 FROM reading WHERE id = ? AND item_id = ?", (reading_id, item_id)
@@ -607,15 +632,17 @@ def record_reading(
     confidence: float | None,
     language: str | None,
     pages: int | None,
+    state_version: int | None = None,
 ) -> str | None:
     """Store a reading of the item and set its next step to 'derive' (pre-flight F8), with a
-    `change` row naming the mechanism (CON-5.14). None, with nothing written, if the item is
-    gone, pending or locked."""
+    `change` row naming the mechanism (CON-5.14); the state's version goes up by one. None,
+    with nothing written, if the item is gone, pending or locked, or its state is no longer at
+    `state_version` (Task 9 review I1)."""
     audit.append(actor=AUDIT_ACTOR, purpose=PURPOSE, op="interpret.reading", item_id=item_id)
     reading_id = str(uuid.uuid7())
     with write_tx(conn):
         ok, _ = _item_text(conn, item_id)
-        if not ok:
+        if not ok or _stale(conn, item_id, state_version):
             return None
         now = _now()
         conn.execute(
@@ -638,7 +665,8 @@ def record_reading(
         conn.execute(
             "INSERT INTO interpret_state (item_id, status, step, updated_at) "
             "VALUES (?, 'waiting', 'derive', ?) "
-            "ON CONFLICT (item_id) DO UPDATE SET step = 'derive', updated_at = excluded.updated_at",
+            "ON CONFLICT (item_id) DO UPDATE SET step = 'derive', version = version + 1, "
+            "updated_at = excluded.updated_at",
             (item_id, now),
         )
         _change(
@@ -780,6 +808,9 @@ def revert_proposal(
       raised one, or goes. A risk flag never goes with a revert (FR-16.8): it moves to another
       proposal that raised risk if there is one, and otherwise stays as it is.
 
+    The item's state version goes up, so a pass already running on the item stops without
+    applying over the revert (Task 9 review I1).
+
     None if the proposal is not applied or its item is gone, pending or locked: then nothing
     is changed, so a revert repeated is harmless."""
     row = conn.execute("SELECT item_id FROM proposal WHERE id = ?", (proposal_id,)).fetchone()
@@ -839,7 +870,8 @@ def revert_proposal(
         conn.execute(
             "INSERT INTO interpret_state (item_id, status, reason, updated_at) "
             "VALUES (?, 'done', ?, ?) ON CONFLICT (item_id) DO UPDATE SET status = 'done', "
-            "reason = excluded.reason, next_try_at = NULL, updated_at = excluded.updated_at",
+            "reason = excluded.reason, next_try_at = NULL, step = NULL, wait_for_settings = 0, "
+            "version = version + 1, updated_at = excluded.updated_at",
             (item_id, None if restores else UNDONE, now),
         )
     return Undone(facts_removed=removed)

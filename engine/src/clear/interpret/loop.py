@@ -21,6 +21,15 @@ table of outcomes (pre-flight F5):
 |   not_json, and any unexpected error      |   Retry-After, if later); 'failed' at MAX_ATTEMPTS|
 | BadProposal / a rule rejects a proposal   | that chunk ends; the item 'done', with the reason |
 
+The owner's request wins over a pass already running (Task 9 review I1). Every write to the
+item's state raises its `version` by one; the job writes only while the state is at the version
+it last read or wrote, and checks it (and that the item is still visible, unlocked and of a
+permitted layer) before each paid call and in each apply transaction. If the owner reinterpreted,
+reverted, queued, locked or retracted the item meanwhile, the job stops: it sends nothing more,
+applies no further chunk (a reply in flight is dropped, but for its sign of risk) and writes no
+state. Chunks this pass applied before the change stay as applied, each whole in its own
+transaction; a reinterpretation's next pass supersedes them (F8), and a revert undoes them.
+
 A sign of risk is never lost (FR-16.8): a reply outside the vocabulary is recorded with
 `record_bad_proposal`, and a reply cut short with `record_risk`, before anything else is done
 with the error. Nothing in this module writes content to ops, the audit log or stderr: only
@@ -89,7 +98,7 @@ from clear.interpret.settings import (
     load_settings,
 )
 from clear.interpret.spend import month_spent
-from clear.items import Item, ItemStore
+from clear.items import _VISIBLE, Item, ItemStore
 from clear.runs import last_run, record_run
 
 __all__ = ["BACKOFF", "MAX_ATTEMPTS", "Cycle", "Worker", "interpret_cycle", "mark_new"]
@@ -250,16 +259,17 @@ def interpret_cycle(
 
 def _claim(
     holdings: sqlite3.Connection, item_id: str, now: datetime
-) -> tuple[int, str | None, str | None] | None:
+) -> tuple[int, str | None, str | None, int] | None:
     """Count an attempt for the item and push its next try back, in its own committed write,
     before anything is read or sent (review I1). Should the worker die on the item, the item is
     then not first again at the restart: it waits its backoff, the next item goes on, and after
     MAX_ATTEMPTS it is 'failed' with CRASHED. Every outcome then sets the state again; those that
-    count no attempt put back what is returned here: (attempts, next_try_at, reason) before.
-    None: the item has no state (gone) or has used up its attempts."""
+    count no attempt put back what is returned here: (attempts, next_try_at, reason) before,
+    and the state's version after this write. None: the item has no state (gone) or has used up
+    its attempts."""
     with write_tx(holdings):
         row = holdings.execute(
-            "SELECT attempts, next_try_at, reason FROM interpret_state WHERE item_id = ?",
+            "SELECT attempts, next_try_at, reason, version FROM interpret_state WHERE item_id = ?",
             (item_id,),
         ).fetchone()
         if row is None:
@@ -268,18 +278,19 @@ def _claim(
         if before >= MAX_ATTEMPTS:
             holdings.execute(
                 "UPDATE interpret_state SET status = 'failed', reason = ?, step = NULL, "
-                "next_try_at = NULL, updated_at = ? WHERE item_id = ?",
+                "next_try_at = NULL, wait_for_settings = 0, version = version + 1, "
+                "updated_at = ? WHERE item_id = ?",
                 (CRASHED, stamp(now), item_id),
             )
             return None
         attempts = before + 1
         wait = BACKOFF[min(attempts, len(BACKOFF)) - 1]
         holdings.execute(
-            "UPDATE interpret_state SET attempts = ?, next_try_at = ?, reason = ?, updated_at = ? "
-            "WHERE item_id = ?",
+            "UPDATE interpret_state SET attempts = ?, next_try_at = ?, reason = ?, "
+            "wait_for_settings = 0, version = version + 1, updated_at = ? WHERE item_id = ?",
             (attempts, stamp(now + wait), INTERRUPTED, stamp(now), item_id),
         )
-    return before, row["next_try_at"], row["reason"]
+    return before, row["next_try_at"], row["reason"], int(row["version"]) + 1
 
 
 def _cuts(readings: list[Any]) -> list[str]:
@@ -298,7 +309,8 @@ def _cuts(readings: list[Any]) -> list[str]:
 
 
 class _Gone(Exception):
-    """The item was retracted, its import reverted, or it is no longer readable."""
+    """The item was retracted, its import reverted, or it is no longer readable; or the owner
+    changed its state while the job was on it (Task 9 review I1). Nothing more is written."""
 
 
 Source = tuple[str | None, str]  # (reading id, or None for the original text; the text)
@@ -349,6 +361,7 @@ class _Job:
     prior_attempts: int = 0  # the state before `_claim`, put back by outcomes that count none
     prior_next: str | None = None
     prior_reason: str | None = None
+    version: int = 0  # the state's version this job last read or wrote (Task 9 review I1)
     point: Point = "derive"  # the point being called, for the reason if it fails
     model: str = ""
     notes: list[str] = field(default_factory=list)  # cuts, in order: the item's reason
@@ -408,7 +421,24 @@ class _Job:
             if sentence not in self.notes:
                 self.notes.append(sentence)
 
+    def _mine(self) -> None:
+        """Before each paid call: the item is still this job's to read. Its state is at the
+        version the job last read or wrote, and it is visible, unlocked and of a permitted
+        layer. Otherwise the owner (or a retraction, a revert or a lock) has changed it: stop."""
+        row = self.holdings.execute(
+            "SELECT s.version, i.layer FROM interpret_state s JOIN item i ON i.id = s.item_id "  # noqa: S608
+            f"WHERE s.item_id = ? AND {_VISIBLE}",
+            (self.item_id,),
+        ).fetchone()
+        if (
+            row is None
+            or int(row["version"]) != self.version
+            or row["layer"] not in (self.s.layers & READABLE_LAYERS)
+        ):
+            raise _Gone
+
     def _need(self, point: Point, *, scan: bool = False) -> None:
+        self._mine()
         ps = self.s.points[point]
         self.point = point
         self.model = (ps.scan_model or ps.model) if scan else ps.model
@@ -489,9 +519,12 @@ class _Job:
         self._note(*_cuts(records))
         sources: list[Source] = []
         for r in records:
-            reading_id = record_reading(self.holdings, self.audit, item_id=item.id, **r)
+            reading_id = record_reading(
+                self.holdings, self.audit, item_id=item.id, state_version=self.version, **r
+            )
             if reading_id is None:
                 raise _Gone
+            self.version += 1
             self.cycle.readings += 1
             sources.append((reading_id, r["text"]))
         self.cycle.progress()
@@ -542,7 +575,7 @@ class _Job:
                     item, reading_id, n, start, piece, supersede, pass_ids
                 )
                 self.cycle.progress()
-                if outcome == "item_gone":
+                if outcome in ("item_gone", "stale"):
                     raise _Gone
                 if outcome == "applied":
                     supersede = False
@@ -592,6 +625,7 @@ class _Job:
                 reading_id=reading_id,
                 chunk=n,
                 bad=bad,
+                state_version=self.version,
             )
             return outcome, proposal_id
         except ModelError as e:
@@ -611,6 +645,7 @@ class _Job:
             offset=start,
             supersede_before=supersede,
             keep_reading_ids=pass_ids,
+            state_version=self.version,
         )
         return outcome, proposal_id
 
@@ -639,12 +674,16 @@ class _Job:
                 )
                 return _pause_status(kind, self.s)
             if kind == "disabled":
-                self._wait(f"{self.point} is switched off")
+                self._wait(f"{self.point} is switched off", for_settings=True)
             elif kind == "refused":
                 own = not sentence.startswith(SENTENCES["refused"])
-                self._wait(sentence if own else f"the account does not allow model {self.model}")
+                self._wait(
+                    sentence if own else f"the account does not allow model {self.model}",
+                    for_settings=True,
+                )
             elif kind == "bad_request" and sentence == AUDIO_UNREADABLE:
-                self._wait(AUDIO_UNREADABLE)  # a later converter may read it (carry 5)
+                # A later converter may read it (carry 5); no setting can (review M2).
+                self._wait(AUDIO_UNREADABLE, for_settings=False)
             elif kind == "bad_request":
                 self._set("failed", reason=sentence)
             else:
@@ -654,13 +693,15 @@ class _Job:
         self._retry(UNEXPECTED, None)
         return None
 
-    def _wait(self, reason: str) -> None:
-        """Waiting a day with no attempt counted; saving the settings clears the wait."""
+    def _wait(self, reason: str, *, for_settings: bool) -> None:
+        """Waiting a day with no attempt counted. `for_settings`: a setting may end the wait
+        (a point switched off, a model refused), so saving the settings clears it (review M2)."""
         self._set(
             "waiting",
             reason=reason,
             attempts=self.prior_attempts,
             next_try_at=stamp(self.now + WAIT_A_DAY),
+            for_settings=for_settings,
         )
 
     def _retry(self, reason: str, retry_after_s: float | None) -> None:
@@ -683,23 +724,31 @@ class _Job:
         reason: str | None,
         attempts: int | None = None,
         next_try_at: str | None = None,
+        for_settings: bool = False,
     ) -> None:
-        """The item's state, if it still has one (a retracted item's row is gone with it)."""
+        """The item's state, only if it is still at the version this job last read or wrote: a
+        retracted item's row is gone with it, and a state the owner changed meanwhile (a
+        reinterpret, a revert, a queue) is left as the owner left it (Task 9 review I1)."""
         with write_tx(self.holdings):
-            self.holdings.execute(
+            done = self.holdings.execute(
                 "UPDATE interpret_state SET status = ?, reason = ?, next_try_at = ?, "
                 "attempts = coalesce(?, attempts), step = CASE WHEN ? THEN NULL ELSE step END, "
-                "updated_at = ? WHERE item_id = ?",
+                "wait_for_settings = ?, version = version + 1, updated_at = ? "
+                "WHERE item_id = ? AND version = ?",
                 (
                     status,
                     reason,
                     next_try_at,
                     attempts,
                     status in _DONE_STATES,
+                    int(for_settings),
                     stamp(datetime.now(UTC)),
                     self.item_id,
+                    self.version,
                 ),
-            )
+            ).rowcount
+        if done:
+            self.version += 1
 
 
 # --- the worker ------------------------------------------------------------------------------

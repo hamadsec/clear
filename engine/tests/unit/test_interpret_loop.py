@@ -27,7 +27,7 @@ from clear.auth import set_passphrase
 from clear.config import Config
 from clear.db import open_db
 from clear.interpret import loop
-from clear.interpret.apply import current_facts, current_readings
+from clear.interpret.apply import UNDONE, current_facts, current_readings, revert_proposal
 from clear.interpret.loop import (
     FILE_PROBLEM,
     Cycle,
@@ -37,7 +37,14 @@ from clear.interpret.loop import (
 )
 from clear.interpret.openrouter import OpenRouter
 from clear.interpret.points import AUDIO_UNREADABLE
-from clear.interpret.queue import BACKOFF, MAX_ATTEMPTS, next_item, queue_held
+from clear.interpret.queue import (
+    BACKOFF,
+    MAX_ATTEMPTS,
+    next_item,
+    queue_held,
+    reinterpret,
+    try_waiting_now,
+)
 from clear.interpret.readers import NOT_PDF, PAGES_CUT, PdfText
 from clear.interpret.settings import (
     POINTS,
@@ -1158,3 +1165,115 @@ def test_m5_a_call_time_401_is_rechecked_within_minutes(run: Run) -> None:
     run.add()
     worker.cycle(threading.Event())  # paused: key_invalid; the refresh is now due again soon
     assert worker._catalog_ok.get("main") is None
+
+
+# --- the owner's request wins over a pass already running (Task 9 review I1, M2) ------------
+
+
+def _api_conn(run: Run) -> sqlite3.Connection:
+    """The api's own connection to holdings, as a request in parallel would have."""
+    return open_db(db_path(run.cfg, Store.HOLDINGS))
+
+
+def test_i1_a_reinterpret_mid_pass_is_kept_and_read_with_the_new_settings(run: Run) -> None:
+    item = run.add()
+    api = _api_conn(run)
+
+    def owner_asks_again(body: dict[str, Any]) -> httpx.Response:
+        assert reinterpret(api, item)  # while this pass's derive call is in flight
+        return chat_reply(derive_for(user_text(body)))
+
+    run.fake.on["derive"] = owner_asks_again
+    run.drain()
+    row = run.state(item)
+    assert row is not None
+    assert (row["status"], row["step"], row["attempts"]) == ("waiting", "read", 0)
+    assert run.quotes(item) == []  # the stale pass applied nothing
+    run.fake.on.pop("derive")
+    run.save(
+        points={
+            **run.settings().points,
+            "derive": replace(run.settings().points["derive"], model=SCAN_MODEL),
+        }
+    )
+    run.drain()
+    assert run.sent("derive")[-1]["model"] == SCAN_MODEL
+    row = run.state(item)
+    assert row is not None and row["status"] == "done"
+    assert len(run.quotes(item)) == 5
+    api.close()
+
+
+def test_i1_a_revert_mid_pass_stands(run: Run) -> None:
+    item = run.add()
+    run.drain()
+    first = run.holdings.execute(
+        "SELECT id FROM proposal WHERE item_id = ? AND status = 'applied'", (item,)
+    ).fetchone()["id"]
+    assert reinterpret(run.holdings, item)
+    api = _api_conn(run)
+
+    def owner_undoes(body: dict[str, Any]) -> httpx.Response:
+        assert revert_proposal(api, run.audit, first, actor="owner")
+        return chat_reply(derive_for(user_text(body)))
+
+    run.fake.on["derive"] = owner_undoes
+    run.drain()
+    row = run.state(item)
+    assert row is not None and (row["status"], row["reason"]) == ("done", UNDONE)
+    assert run.quotes(item) == []
+    statuses = [
+        r["status"]
+        for r in run.holdings.execute("SELECT status FROM proposal WHERE item_id = ?", (item,))
+    ]
+    assert statuses == ["reverted"]  # the running pass applied nothing over the revert
+    api.close()
+
+
+def test_i1_a_lock_mid_pass_sends_nothing_more(run: Run) -> None:
+    long_text = ("Made-up line about Tampere. " * 900 + "\n\n") * 2  # two derive chunks
+    item = run.add(long_text)
+    api = _api_conn(run)
+
+    def owner_locks(body: dict[str, Any]) -> httpx.Response:
+        api.execute("UPDATE item SET layer = 'locked' WHERE id = ?", (item,))
+        return chat_reply(derive_for(user_text(body)))
+
+    run.fake.on["derive"] = owner_locks
+    run.drain()
+    assert len(run.sent("derive")) == 1
+    assert run.quotes(item) == []
+    api.close()
+
+
+def test_i1_a_stale_reply_still_raises_its_sign_of_risk(run: Run) -> None:
+    item = run.add(f"{NOTE} {MARKER}")
+    api = _api_conn(run)
+
+    def owner_asks_again(body: dict[str, Any]) -> httpx.Response:
+        assert reinterpret(api, item)
+        return chat_reply(proposal(wire_flag("flag_risk", MARKER)))
+
+    run.fake.on["derive"] = owner_asks_again
+    run.drain()
+    flags = run.holdings.execute("SELECT kind FROM item_flag WHERE item_id = ?", (item,)).fetchall()
+    assert [f["kind"] for f in flags] == ["risk"]  # FR-16.8: never lost
+    api.close()
+
+
+def test_m2_a_settings_save_clears_only_waits_a_setting_could_fix(run: Run) -> None:
+    limited = run.add("Made-up note about Tampere, rate limited.")
+    run.fake.on["derive"] = status_reply(429)
+    run.drain()
+    run.fake.on.pop("derive")
+    off = run.settings()
+    run.save(points={**off.points, "derive": replace(off.points["derive"], enabled=False)})
+    switched_off = run.add("Made-up note while derive is off.")
+    run.drain()
+    audio = run.audio("audio/webm")
+    run.drain()
+    before = {i: run.state(i)["next_try_at"] for i in (limited, switched_off, audio)}  # type: ignore[index]
+    assert all(before.values())
+    assert try_waiting_now(run.holdings) == 1
+    after = {i: run.state(i)["next_try_at"] for i in (limited, switched_off, audio)}  # type: ignore[index]
+    assert after == {**before, switched_off: None}

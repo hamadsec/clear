@@ -74,7 +74,7 @@ def test_manifest_format(installation: Installation, target: Path) -> None:
     assert m["format"] == 1
     assert m["created_at"].endswith("Z")
     assert m["engine"]
-    assert m["schema"] == {"holdings": 4, "locked": 4, "audit": 1, "ops": 2}
+    assert m["schema"] == {"holdings": 5, "locked": 5, "audit": 1, "ops": 2}
     assert set(m["databases"]) == {"holdings", "locked", "audit", "ops"}
     assert all(len(d["sha256"]) == 64 and d["bytes"] > 0 for d in m["databases"].values())
     assert m["items"] == {"holdings": 5, "locked": 1}
