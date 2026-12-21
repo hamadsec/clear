@@ -8,8 +8,10 @@ sends (pre-flight F13). Every byte captured here is made up (FR-21.10).
 
 import base64
 import hashlib
+import io
 import json
 import time
+import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,8 +39,10 @@ UNAVAILABLE = "the provider could not be reached or did not answer"  # SENTENCES
 CYCLE_SECONDS = 2  # TEST_CONFIG's [worker] cycle_seconds
 
 # One marker per way content reaches a model. The same search finds the open ones (so it would
-# find a leak) and must not find the locked ones.
-FORMS = ("text", "photo", "voice")
+# find a leak) and must not find the locked ones. PDF and Word are read by the worker's own
+# readers (code, no model) and their text then goes to derive (review M1).
+FORMS = ("text", "photo", "voice", "pdf", "word")
+WORD = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 OPEN = {f: f"zq-open-{f}-marker-6610" for f in FORMS}
 LOCKED = {f: f"zq-locked-{f}-marker-6610" for f in FORMS}
 
@@ -87,6 +91,83 @@ def stack_with_stub(built: None, tmp_path_factory: pytest.TempPathFactory) -> It
         yield stub
     finally:
         s.down()
+
+
+def make_pdf(text: str) -> bytes:
+    """A one-page PDF whose text layer holds `text` (ASCII), with a correct cross-reference."""
+    content = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode("ascii")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+        b"/Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = b"%PDF-1.4\n"
+    offsets = []
+    for n, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % n + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % at for at in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+        len(objects) + 1,
+        xref,
+    )
+    return out
+
+
+def make_docx(text: str) -> bytes:
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    xml = (
+        f'<?xml version="1.0"?><w:document xmlns:w="{w}"><w:body>'
+        f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", b"<Types/>")
+        z.writestr("word/document.xml", xml)
+    return buf.getvalue()
+
+
+# Capture keeps only text, photos and voice, and an import is never locked, so no route puts a
+# PDF or a Word file in the locked store in Phase 3. The test places both kinds directly, in
+# the api's container (the one service that opens the locked store), as a later route would.
+PLACE = """
+import base64, io, json, sys, uuid
+from datetime import UTC, datetime
+from clear.artifacts import ArtifactStore
+from clear.config import load_config
+from clear.db import open_db
+from clear.items import Item, ItemStore
+from clear.stores import Store, artifact_root, db_path
+spec = json.load(sys.stdin)
+cfg = load_config()
+store = Store.LOCKED if spec["locked"] else Store.HOLDINGS
+conn = open_db(db_path(cfg, store))
+arts = ArtifactStore(artifact_root(cfg, store))
+data = base64.b64decode(spec["data"])
+digest, size = arts.put(io.BytesIO(data), max_bytes=10**7)
+now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+item = Item(id=str(uuid.uuid7()), form="document", layer="locked" if spec["locked"] else "own",
+    layer_basis="placed by the stack test", layer_confirmed=False, origin="capture",
+    actor="owner", captured_at=now, recorded_at=now, text=None, artifact_digest=digest,
+    media_type=spec["media_type"], byte_size=size, client_capture_id=None)
+ItemStore(conn, arts).insert(item)
+print(item.id)
+"""
+
+
+def _place(s: Stack, form: str, marker: str, *, locked: bool) -> tuple[str, str]:
+    """(item id, digest) of a made-up PDF or Word file carrying `marker` in its text."""
+    text = f"made-up stack document for the leak check {marker}"
+    data, media = (make_pdf(text), "application/pdf") if form == "pdf" else (make_docx(text), WORD)
+    spec = {"locked": locked, "media_type": media, "data": base64.b64encode(data).decode()}
+    done = s.compose("exec", "-T", "api", "python", "-c", PLACE, input_text=json.dumps(spec))
+    assert done.returncode == 0, done.stdout + done.stderr
+    return done.stdout.strip().splitlines()[-1], hashlib.sha256(data).hexdigest()
 
 
 def _capture(c: httpx.Client, form: str, marker: str, *, locked: bool) -> tuple[str, str | None]:
@@ -165,9 +246,16 @@ def test_the_install_package_never_runs_the_stub(cfg: dict) -> None:
 
 
 def test_fr_19_5_locked_content_never_reaches_the_provider(stack_with_stub: StubStack) -> None:
-    c = stack_with_stub.stack.client()
-    locked = {f: _capture(c, f, LOCKED[f], locked=True) for f in FORMS}
-    unlocked = {f: _capture(c, f, OPEN[f], locked=False) for f in FORMS}
+    s = stack_with_stub.stack
+    c = s.client()
+
+    def make(form: str, marker: str, locked: bool) -> tuple[str, str | None]:
+        if form in ("pdf", "word"):
+            return _place(s, form, marker, locked=locked)
+        return _capture(c, form, marker, locked=locked)
+
+    locked = {f: make(f, LOCKED[f], True) for f in FORMS}
+    unlocked = {f: make(f, OPEN[f], False) for f in FORMS}
     for item, _ in locked.values():
         assert _interpretation(c, item)["state"] == "locked: never sent to AI"
 
@@ -188,6 +276,10 @@ def test_fr_19_5_locked_content_never_reaches_the_provider(stack_with_stub: Stub
         assert digest is None or digest not in sent
     for item, _ in unlocked.values():
         assert _interpretation(c, item)["facts"], "the stub's facts were applied"
+    # The documents were read by the worker's own readers, by code (no model sees the file).
+    for form, kind in (("pdf", "pdf-text"), ("word", "docx-text")):
+        readings = _interpretation(c, unlocked[form][0])["readings"]
+        assert [(r["kind"], r["mechanism"]) for r in readings] == [(kind, "code")], readings
 
 
 def test_worker_reaches_only_the_configured_endpoint(stack_with_stub: StubStack) -> None:

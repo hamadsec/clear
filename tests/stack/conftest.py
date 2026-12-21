@@ -40,6 +40,25 @@ def pytest_configure(config: pytest.Config) -> None:
     )
 
 
+# CI sets CLEAR_STACK_NO_SKIPS=1: there a skipped stack test (say, the memory guard on a small
+# runner) fails the run instead of passing it silently (Task 10 review M2). On this PC the
+# guard's skip stays a skip.
+NO_SKIPS = "CLEAR_STACK_NO_SKIPS"
+_skipped: list[str] = []
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    if report.skipped:
+        _skipped.append(report.nodeid)
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    if os.environ.get(NO_SKIPS) == "1" and _skipped:
+        heading = f"\n{NO_SKIPS}=1, and {len(_skipped)} stack test(s) were skipped:"
+        print(heading, *_skipped, sep="\n")
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
 def docker(
     *args: str,
     env: dict[str, str] | None = None,

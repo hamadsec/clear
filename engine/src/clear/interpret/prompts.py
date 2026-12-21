@@ -70,16 +70,30 @@ CHOOSE_PROMPT = (
 )
 
 
+DERIVE_TAG = "content"  # the frame around a derive chunk
+
+
+def fence_escapes(text: str, tag: str) -> list[tuple[int, int, str]]:
+    """Each opening or closing <tag> inside `text`, as (start, end, what replaces it), in order.
+    `fence` applies exactly these; `apply.locate` maps a quote of the framed text back through
+    them, so a model quoting what it saw is still found in the original (Task 10 review I1)."""
+    pattern = re.compile(rf"<\s*(/?)\s*{re.escape(tag)}\b[^>]*>", re.IGNORECASE)
+    return [(m.start(), m.end(), f"&lt;{m.group(1)}{tag}&gt;") for m in pattern.finditer(text)]
+
+
 def fence(text: str, tag: str) -> str:
     """`text` inside <tag>…</tag>, with every opening or closing <tag> inside it escaped, so the
     content cannot end its own frame."""
-    pattern = re.compile(rf"<\s*(/?)\s*{re.escape(tag)}\b[^>]*>", re.IGNORECASE)
-    safe = pattern.sub(lambda m: f"&lt;{m.group(1)}{tag}&gt;", text)
+    parts, at = [], 0
+    for start, end, escaped in fence_escapes(text, tag):
+        parts += [text[at:start], escaped]
+        at = end
+    safe = "".join(parts) + text[at:]
     return f"<{tag}>\n{safe}\n</{tag}>"
 
 
 def derive_user(text: str, captured_at: str) -> str:
-    return f"Capture time: {captured_at}\n\n{DATA_SENTENCE}\n\n{fence(text, 'content')}"
+    return f"Capture time: {captured_at}\n\n{DATA_SENTENCE}\n\n{fence(text, DERIVE_TAG)}"
 
 
 def reading_text(prompt: str, what: str) -> str:

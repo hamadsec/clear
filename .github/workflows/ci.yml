@@ -125,5 +125,8 @@ jobs:
           python3 -m venv .venv
           .venv/bin/python -m pip install -r tests/stack/requirements.txt
 
+      # A skipped stack test fails the job here (tests/stack/conftest.py, NO_SKIPS).
       - name: Stack tests
-        run: .venv/bin/python -m pytest -p no:cacheprovider tests/stack -m "not pc" -v -s
+        env:
+          CLEAR_STACK_NO_SKIPS: "1"
+        run: .venv/bin/python -m pytest -p no:cacheprovider tests/stack -m "not pc" -v -s -rs

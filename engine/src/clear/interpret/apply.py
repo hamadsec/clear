@@ -27,6 +27,7 @@ from clear.audit import AuditLog
 from clear.db import write_tx
 from clear.interpret.openrouter import Reply
 from clear.interpret.points import BadProposal, risk_in_data
+from clear.interpret.prompts import DERIVE_TAG, fence_escapes
 from clear.interpret.schemas import (
     VOCABULARY,
     AddFact,
@@ -132,8 +133,62 @@ def locate(source: str, quote: str, occurrence: int) -> tuple[int, int]:
     """[start, end) in `source` of the `occurrence`-th (from 1, not overlapping) exact match of
     `quote`, both compared in NFC with white space folded; case is kept. The span found must
     fold to exactly the quote, so a match that begins or ends inside a composed letter fails.
-    Raises Rejected: no fuzzy match, no repair (Review Focus 5)."""
-    return _locate(source, _folded(source), quote, occurrence)
+    Raises Rejected: no fuzzy match, no repair (Review Focus 5).
+
+    A quote of the text as the model saw it, with the frame's own tag escaped by `fence`, is
+    found too, and maps to the tag in `source` (Task 10 review I1). No other escape is undone."""
+    return _Finder(source).find(quote, occurrence)
+
+
+class _Finder:
+    """`locate` over one source, its foldings made once (up to 200 quotes are looked for)."""
+
+    def __init__(self, source: str) -> None:
+        self.source = source
+        self.folding = _folded(source)
+        self._framed: tuple[str, Folded, list[int], list[int], set[int]] | None = None
+
+    def find(self, quote: str, occurrence: int) -> tuple[int, int]:
+        try:
+            return _locate(self.source, self.folding, quote, occurrence)
+        except Rejected:
+            if "&lt;" not in quote:
+                raise
+        framed, folding, starts, ends, inside = self._view()
+        if framed == self.source:
+            raise Rejected(NOT_FOUND)
+        start, end = _locate(framed, folding, quote, occurrence)
+        if start in inside or end in inside:  # part of an escaped tag is not the tag
+            raise Rejected(NOT_FOUND)
+        return starts[start], ends[end - 1]
+
+    def _view(self) -> tuple[str, Folded, list[int], list[int], set[int]]:
+        """The source as `fence` shows it to the model; for each of its characters the
+        [start, end) in the source it stands for (an escaped tag stands for the whole tag); and
+        the positions inside an escaped tag, where a match may neither begin nor end."""
+        if self._framed is None:
+            chars: list[str] = []
+            starts: list[int] = []
+            ends: list[int] = []
+            inside: set[int] = set()
+            at = 0
+            for start, end, escaped in fence_escapes(self.source, DERIVE_TAG):
+                for i in range(at, start):
+                    chars.append(self.source[i])
+                    starts.append(i)
+                    ends.append(i + 1)
+                inside.update(range(len(chars) + 1, len(chars) + len(escaped)))
+                chars += escaped
+                starts += [start] * len(escaped)
+                ends += [end] * len(escaped)
+                at = end
+            for i in range(at, len(self.source)):
+                chars.append(self.source[i])
+                starts.append(i)
+                ends.append(i + 1)
+            framed = "".join(chars)
+            self._framed = (framed, _folded(framed), starts, ends, inside)
+        return self._framed
 
 
 def _locate(source: str, folding: Folded, quote: str, occurrence: int) -> tuple[int, int]:
@@ -300,13 +355,13 @@ def check(p: DeriveProposal, *, source: str, offset: int) -> list[Located]:
     begins in the item's text, so the spans returned are absolute. The shape is Pydantic's."""
     if len(p.operations) > MAX_OPERATIONS:
         raise Rejected(f"more than {MAX_OPERATIONS} operations")
-    folding = _folded(source)  # once: up to 200 quotes are looked for in it
+    finder = _Finder(source)  # once: up to 200 quotes are looked for in it
     out: list[Located] = []
     seen: set[tuple[str, str, int, int]] = set()
     for n, op in enumerate(p.operations, 1):
         try:
             occurrence = op.occurrence if isinstance(op, AddFact) else 1
-            start, end = _locate(source, folding, op.quote, occurrence)
+            start, end = finder.find(op.quote, occurrence)
             if isinstance(op, AddFact):
                 op = _fact(op, source[start:end])
                 key = (op.type, op.value, start, end)
@@ -496,6 +551,9 @@ def apply_proposal(
             )
             if any(isinstance(op, FlagRisk) for op in p.operations):
                 _flag(conn, item_id, "risk", proposal_id)
+            # An attack that gets its reply rejected is still flagged (Task 10 review I1).
+            if any(isinstance(op, FlagInstructionAttempt) for op in p.operations):
+                _flag(conn, item_id, "instruction_attempt", proposal_id)
             return "rejected"
         if supersede_before:
             keep = keep_reading_ids | ({reading_id} if reading_id else set())
@@ -598,6 +656,8 @@ def record_bad_proposal(
         )
         if bad.risk_quotes:
             _flag(conn, item_id, "risk", proposal_id)
+        if _raises_op(bad.reply.data, "instruction_attempt"):
+            _flag(conn, item_id, "instruction_attempt", proposal_id)
     return "rejected"
 
 
@@ -755,6 +815,11 @@ def _raises(body: str, kind: str) -> bool:
         data = json.loads(body)
     except ValueError:
         return False
+    return _raises_op(data, kind)
+
+
+def _raises_op(data: object, kind: str) -> bool:
+    """Whether a reply's operations, valid or not, hold one raising a flag of `kind`."""
     if kind == "risk":
         return bool(risk_in_data(data))
     ops = data.get("operations") if isinstance(data, dict) else None
@@ -898,7 +963,7 @@ def _move_flags(conn: sqlite3.Connection, item_id: str, unit: list[str]) -> None
             (
                 o["id"]
                 for o in others
-                if (o["status"] == "applied" or kind == "risk") and _raises(o["body"], kind)
+                if _raises(o["body"], kind)  # a rejected reply's flags count (review I1)
             ),
             None,
         )

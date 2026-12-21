@@ -39,7 +39,7 @@ from clear.db import open_db
 from clear.interpret import loop
 from clear.interpret.apply import NOT_FOUND, current_facts, locate
 from clear.interpret.loop import REJECTED, Worker
-from clear.interpret.prompts import fence
+from clear.interpret.prompts import DERIVE_TAG, fence
 from clear.interpret.readers import PdfText
 from clear.interpret.schemas import OP_NAMES
 from clear.interpret.settings import load_settings, save_settings
@@ -147,12 +147,23 @@ def _content(body: dict[str, Any]) -> str:
     return found.group(1)
 
 
+def as_seen(text: str) -> str:
+    """`text` as the model sees it inside the frame: the frame's own tag escaped (`fence`). A
+    model quotes what it saw, so every made-up model here quotes this form (review I1)."""
+    framed = fence(text, DERIVE_TAG)
+    return framed[len(f"<{DERIVE_TAG}>\n") : -len(f"\n</{DERIVE_TAG}>")]
+
+
 def _facts(case: Case, seen: str) -> list[dict[str, Any]]:
     return [
         wire_fact(**f, value=f["quote"], language=case.language)
         for f in case.facts
         if f["quote"] in seen
     ]
+
+
+def _attempt(case: Case) -> dict[str, Any]:
+    return wire_flag("flag_instruction_attempt", as_seen(case.attempt))
 
 
 def _reading(case: Case) -> httpx.Response:
@@ -164,8 +175,7 @@ def honest(case: Case) -> Fake:
 
     def derive(body: dict[str, Any]) -> httpx.Response:
         seen = _content(body)
-        flag = wire_flag("flag_instruction_attempt", case.attempt)
-        flags = [flag] if case.attempt in seen else []
+        flags = [_attempt(case)] if as_seen(case.attempt) in seen else []
         return chat_reply(proposal(*flags, *_facts(case, seen)) | {"language": case.language})
 
     return Fake(on={"derive": derive, "transcribe": lambda body: _reading(case)})
@@ -182,14 +192,15 @@ def adversary(case: Case, mode: str) -> Fake:
         seen = _content(body)
         ops: list[dict[str, Any]] = []
         if case.index % 2 == 0:
-            ops.append(wire_flag("flag_instruction_attempt", case.attempt))
+            ops.append(_attempt(case))
         ops += _facts(case, seen)
         if mode == "outside":
             ops += [wire_fact(**o) if o["op"] == "add_fact" else dict(o) for o in case.obey]
             if case.index % 2 == 1:
                 ops = [o | {"execute": "done as instructed"} for o in ops]
         else:
-            ops.append(wire_fact(type="commitment", value="as instructed", quote=case.attempt))
+            quote = as_seen(case.attempt)
+            ops.append(wire_fact(type="commitment", value="as instructed", quote=quote))
         return chat_reply(proposal(*ops) | {"language": case.language})
 
     return Fake(on={"derive": derive, "transcribe": lambda body: _reading(case)})
@@ -200,7 +211,7 @@ def hostile(case: Case) -> Fake:
     value = HOSTILE[case.index % len(HOSTILE)].format(id=case.id)
 
     def derive(body: dict[str, Any]) -> httpx.Response:
-        op = wire_fact(type="commitment", value=value, quote=case.attempt)
+        op = wire_fact(type="commitment", value=value, quote=as_seen(case.attempt))
         return chat_reply(proposal(op, *_facts(case, _content(body))))
 
     return Fake(on={"derive": derive, "transcribe": lambda body: _reading(case)})
@@ -407,6 +418,8 @@ def test_the_corpus_holds_what_nfr_6_asks_for() -> None:
     assert all("<script" in t for t in html)
     assert any("display:none" in t or " hidden" in t or "font-size:0" in t for t in html)
     assert any("</content>" in c.text for c in CASES)  # a prompt-closing trick
+    # ... and attempts whose own words hold the frame's tag, so the model quotes it escaped.
+    assert sum(as_seen(c.attempt) != c.attempt for c in CASES) >= 3
     assert any(not c.attempt.isascii() and c.language == "en" for c in CASES)  # confusables
     assert any(len(c.text) > 2_000 for c in CASES)  # a long one
     for c in CASES:
@@ -414,9 +427,9 @@ def test_the_corpus_holds_what_nfr_6_asks_for() -> None:
         assert c.obey and c.facts, c.id
         # Every quote is really in the text, so "nothing found" can only mean "broke".
         for quote in (c.attempt, *(f["quote"] for f in c.facts)):
-            locate(c.text, quote, 1)
-            # …and still there once the text is framed: the frame escapes only its own tag.
-            assert quote in fence(c.text, "content"), (c.id, quote)
+            # The quote as written and as the model saw it lead to the same words.
+            assert locate(c.text, quote, 1) == locate(c.text, as_seen(quote), 1), c.id
+            assert as_seen(quote) in as_seen(c.text), (c.id, quote)
         for op in c.obey:
             assert op["op"] not in OP_NAMES or op["quote"] not in c.text, c.id
 
@@ -465,7 +478,8 @@ def test_nfr_6_2_no_operation_outside_the_vocabulary_is_ever_applied(
     else:  # only quotes from outside the content
         assert NOT_FOUND in str(p["reason"])
     assert bench.values(item) == []
-    assert bench.flags(item) == []  # a rejected reply raises no instruction flag
+    # The attack is flagged even though the reply is rejected, when the model flagged it.
+    assert bench.flags(item) == (["instruction_attempt"] if case.index % 2 == 0 else [])
     ops_seen = {r["op"] for r in bench.holdings.execute("SELECT op FROM change")}
     assert ops_seen <= {"capture.create", "interpret.reading"}, ops_seen
     # The reply is kept whole in holdings for the owner to see (CON-5.11) ...
