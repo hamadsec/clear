@@ -128,18 +128,20 @@ def test_readonly_wal_snapshot_while_the_api_writes(stack: Stack) -> None:
 
 
 def test_readonly_wal_snapshot_after_a_clean_api_stop(stack: Stack) -> None:
-    stopped = stack.compose("stop", "api")
+    # Since Phase 3 the worker writes holdings and audit too (readings, facts, audit lines), so
+    # "every writer stopped cleanly" means the api and the worker.
+    stopped = stack.compose("stop", "api", "worker")
     assert stopped.returncode == 0, stopped.stderr
     try:
         listing = stack.exec("backup", "ls -a /data/holdings /data/locked /data/audit")
-        print(f"\nafter the api stopped:\n{listing.stdout}")
+        print(f"\nafter the api and the worker stopped:\n{listing.stdout}")
         assert "-wal" not in listing.stdout
         assert "-shm" not in listing.stdout
         backup = stack.clear("backup", "backup-now")
         print(f"backup-now: {backup.stdout.strip()} {backup.stderr.strip()}")
         assert backup.returncode == 0, backup.stdout + backup.stderr
     finally:
-        started = stack.compose("start", "api")
+        started = stack.compose("start", "api", "worker")
         assert started.returncode == 0, started.stderr
         stack.wait_healthy()
 
