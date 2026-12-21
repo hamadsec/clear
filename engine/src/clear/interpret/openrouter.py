@@ -327,11 +327,15 @@ class OpenRouter:
         plugins: list[dict[str, Any]] | None = None,
         max_tokens: int,
         scan: bool = False,
+        keep_partial: bool = False,
     ) -> Reply:
         """Chat completions, with the reply parsed as one JSON object.
 
         `scan`: the read point's model for scanned PDFs (`scan_model`, pre-flight F2), or its
-        own model when none is set. Metered, checked and recorded as point `read`."""
+        own model when none is set. Metered, checked and recorded as point `read`.
+
+        `keep_partial`: on a reply cut short or not JSON, put its text on `ModelError.partial`
+        (the derive point looks in it for a sign of risk). Off, no reply text leaves here."""
         if point == "embed":
             raise ValueError("the embed point is called through embed()")
         if plugins and self.settings.policy.zdr:
@@ -367,6 +371,7 @@ class OpenRouter:
             estimate_usd,
             _chat_data,
             CHAT_REPLY_MAX_BYTES,
+            keep_partial=keep_partial,
         )
         model = sent.body.get("model")
         return Reply(
@@ -495,6 +500,8 @@ class OpenRouter:
         estimate: float,
         parse: Callable[[dict[str, Any]], T],
         limit: int,
+        *,
+        keep_partial: bool = False,
     ) -> tuple[_Sent, T]:
         if isinstance(estimate, bool) or not isinstance(estimate, int | float):
             raise ValueError("the estimate must be a number of US dollars")
@@ -615,7 +622,7 @@ class OpenRouter:
                 provider=provider,
                 prompt=prompt,
                 completion=completion,
-                partial=bad.partial,
+                partial=bad.partial if keep_partial else None,
             )
         seconds = time.monotonic() - started
         self._finish(

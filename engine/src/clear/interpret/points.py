@@ -8,6 +8,7 @@ so nothing a model says can reach ops, the audit log or stderr (pre-flight F4).
 
 import base64
 import json
+import re
 import sqlite3
 from typing import Any, Literal
 
@@ -85,8 +86,14 @@ class BadProposal(Exception):
 
 RISK_QUOTE_MAX = 600
 RISK_MAX = 20
-_RISK_OP = '"flag_risk"'
-_BACKTRACK = 8  # opening braces tried before each "flag_risk" in a reply's text
+# A derive reply is at most DERIVE_MAX_TOKENS tokens, so a genuine one is far shorter than this.
+# Only this much of a broken reply's text is looked at, so the work is bounded whatever the
+# provider sends (up to the client's 4 MiB reply ceiling).
+RISK_SCAN_MAX_CHARS = 512 * 1024
+# One token of JSON: a string (closed, or cut off at the end of the text) or a structural mark.
+# Everything else (numbers, true, null, white space) is skipped by the search itself.
+_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*(?:"|\\?\Z)|[{}\[\]:,]', re.DOTALL)
+_QUOTE_TOKEN_MAX = RISK_QUOTE_MAX * 6 + 2  # 600 characters, each up to a six-character escape
 
 
 def _risk_of(op: object) -> str | None:
@@ -99,7 +106,8 @@ def _risk_of(op: object) -> str | None:
 
 
 def risk_in_data(data: object) -> tuple[str, ...]:
-    """Every `flag_risk` in a parsed reply's operations, at any position, valid or not."""
+    """Every `flag_risk` in a parsed reply's operations, at any position, valid or not. A reply
+    whose `operations` is not a list is outside derive/1 and holds no operation to look in."""
     ops = data.get("operations") if isinstance(data, dict) else None
     if not isinstance(ops, list):
         return ()
@@ -107,30 +115,79 @@ def risk_in_data(data: object) -> tuple[str, ...]:
     return tuple(q for q in found if q is not None)[:RISK_MAX]
 
 
+def _string(token: str) -> str:
+    """A string token's text, cut to RISK_QUOTE_MAX; one cut off at the end of the reply (or
+    at _QUOTE_TOKEN_MAX) gives what was read."""
+    token = token[:_QUOTE_TOKEN_MAX]
+    try:
+        whole = json.loads(token)
+    except ValueError:
+        whole = None
+    if isinstance(whole, str):
+        return whole[:RISK_QUOTE_MAX]
+    body = token[1:]
+    for trim in range(7):  # an escape cut in the middle: drop up to six characters
+        try:
+            text = json.loads('"' + body[: len(body) - trim] + '"')
+        except ValueError:
+            continue
+        return str(text)[:RISK_QUOTE_MAX]
+    return ""
+
+
+class _Obj:
+    __slots__ = ("key", "quote", "risk", "value")
+
+    def __init__(self) -> None:
+        self.key: str | None = None  # the raw token of the key awaiting its value
+        self.value = False  # after the colon: the next token is the key's value
+        self.risk = False
+        self.quote: str | None = None
+
+
 def risk_in_text(text: str) -> tuple[str, ...]:
-    """Every complete `flag_risk` object in a reply's text that is not JSON as a whole, such
-    as one cut short at the token limit. Only an object that parses on its own and has
-    `"op": "flag_risk"` counts, so text inside another operation's quote never does (there,
-    the quote marks would be escaped)."""
-    decoder = json.JSONDecoder()
+    """Every object with `"op": "flag_risk"` in a reply's text that is not JSON as a whole,
+    such as one cut short at the token limit, with its quote (or as much of it as arrived, or
+    ""). One forward pass over the tokens: linear, and bounded by RISK_SCAN_MAX_CHARS.
+
+    Strings are read whole by the tokenizer, so text inside another operation's quote never
+    counts. A flag cut off anywhere after its `"op": "flag_risk"` counts. Replies over the
+    client's 4 MiB ceiling are refused unread, so there is no text to look in."""
     found: list[str] = []
-    at = text.find(_RISK_OP)
-    while at != -1 and len(found) < RISK_MAX:
-        start = at
-        for _ in range(_BACKTRACK):
-            start = text.rfind("{", 0, start)
-            if start == -1:
-                break
-            try:
-                obj, end = decoder.raw_decode(text, start)
-            except ValueError, RecursionError:
+    stack: list[_Obj | None] = []  # None: an array
+
+    def close(frame: _Obj | None) -> None:
+        if frame is not None and frame.risk and len(found) < RISK_MAX:
+            found.append(frame.quote or "")
+
+    for m in _TOKEN.finditer(text, 0, RISK_SCAN_MAX_CHARS):
+        tok = m.group()
+        top = stack[-1] if stack else None
+        if tok[0] == '"':
+            if top is None:
                 continue
-            if end > at:
-                quote = _risk_of(obj)
-                if quote is not None:
-                    found.append(quote)
-                break
-        at = text.find(_RISK_OP, at + len(_RISK_OP))
+            if top.value:
+                if top.key == '"op"' and tok == '"flag_risk"':
+                    top.risk = True
+                elif top.key == '"quote"':
+                    top.quote = _string(tok)
+                top.key, top.value = None, False
+            else:
+                top.key = tok if len(tok) <= 8 else "-"
+        elif tok == ":":
+            if top is not None and top.key is not None:
+                top.value = True
+        elif tok == ",":
+            if top is not None:
+                top.key, top.value = None, False
+        elif tok in "{[":
+            if top is not None:
+                top.key, top.value = None, False
+            stack.append(_Obj() if tok == "{" else None)
+        elif stack:  # } or ]
+            close(stack.pop())
+    while stack:  # cut off: the innermost open object first
+        close(stack.pop())
     return tuple(found)
 
 
@@ -232,6 +289,7 @@ def derive(
             schema=derive_wire_schema(),
             estimate_usd=estimate,
             max_tokens=DERIVE_MAX_TOKENS,
+            keep_partial=True,
         )
     except ModelError as e:
         # Cut short or not JSON: look for a sign of risk in what did come back, then drop it.

@@ -3,6 +3,7 @@ framed as data, and nothing from a reply in ops or audit but class names. Mock t
 
 import base64
 import json
+import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -236,6 +237,73 @@ def test_fr_16_8_risk_survives_a_reply_cut_short(env: Env) -> None:
     assert RISK not in str(e.value) and RISK not in ops_and_audit_bytes(env)
 
 
+_WHOLE_FLAG = json.dumps(proposal(flag("flag_risk", RISK), fact()))
+CUT_FLAGS: list[tuple[str, str, str]] = [
+    ("right after the op", _WHOLE_FLAG.split('"flag_risk"')[0] + '"flag_risk",', ""),
+    ("before the quote", _WHOLE_FLAG.split('"quote"')[0], ""),
+    ("inside the quote", _WHOLE_FLAG.split(RISK)[0] + RISK[:20], RISK[:20]),
+    (
+        "inside an escape in the quote",
+        _WHOLE_FLAG.split('"quote": "')[0] + '"quote": "ab\\u00',
+        "ab",
+    ),
+    (
+        "quote before op",
+        '{"operations": [{"quote": "a {{{{{{{{{{ b", "op": "flag_risk", "ty',
+        "a {{{{{{{{{{ b",
+    ),
+]
+
+
+@pytest.mark.parametrize(("case", "content", "quote"), CUT_FLAGS, ids=[c[0] for c in CUT_FLAGS])
+def test_fr_16_8_a_flag_cut_off_still_counts(env: Env, case: str, content: str, quote: str) -> None:
+    rec = Recorder(lambda r: chat_reply(content=content, finish="length"))
+    with pytest.raises(ModelError) as e:
+        run_derive(env, rec)
+    assert e.value.risk_quotes == (quote,)
+
+
+PATHOLOGICAL: list[tuple[str, str]] = [
+    ("one brace then many mentions", '{"a":[' + '"flag_risk",' * 350_000),
+    ("many op flags, never closed", '{"op":"flag_risk",' * 230_000),
+    ("deep braces", "{" * 4_000_000),
+    ("deep arrays", "[" * 4_000_000),
+    ("one string never closed", '{"quote":"' + "x" * 4_000_000),
+    ("escapes", '{"quote":"' + "\\u0041" * 600_000),
+    ("commas and colons", ":," * 2_000_000),
+]
+
+
+@pytest.mark.parametrize(("case", "text"), PATHOLOGICAL, ids=[c[0] for c in PATHOLOGICAL])
+def test_finding_risk_is_linear_on_a_hostile_reply(case: str, text: str) -> None:
+    started = time.monotonic()
+    got = points.risk_in_text(text)
+    assert time.monotonic() - started < 2.0
+    assert len(got) <= points.RISK_MAX
+
+
+@pytest.mark.parametrize("point", ["read_image", "read_scan", "transcribe", "choose"])
+def test_no_other_point_carries_reply_text_on_its_error(env: Env, point: str) -> None:
+    for finish, content in (("length", '{"text": "' + MARKER), ("stop", MARKER + " not json")):
+        rec = Recorder(lambda r: chat_reply(content=content, finish=finish))  # noqa: B023
+        client = env.client(rec)
+        with pytest.raises(ModelError) as e:
+            if point == "read_image":
+                points.read_image(
+                    client, item_id=ITEM, digest=DIGEST, data=b"x", media_type="image/png"
+                )
+            elif point == "read_scan":
+                points.read_scan(client, item_id=ITEM, digest=DIGEST, pdf=b"%PDF", pages=1)
+            elif point == "transcribe":
+                points.transcribe(
+                    client, item_id=ITEM, digest=DIGEST, audio=b"x", audio_format="m4a"
+                )
+            else:
+                points.choose(client, question="q", excerpts=["a"])
+        assert e.value.partial is None and e.value.risk_quotes == ()
+        assert MARKER not in repr(vars(e.value)) and MARKER not in str(e.value)
+
+
 def test_fr_16_8_risk_survives_text_that_is_not_json(env: Env) -> None:
     text = json.dumps(proposal(fact(), flag("flag_risk", RISK))) + " trailing words"
     with pytest.raises(ModelError) as e:
@@ -252,7 +320,10 @@ NO_RISK: list[tuple[str, str]] = [
     ),
     ("an instruction flag only", json.dumps(proposal(flag("flag_instruction_attempt", "do x")))),
     ("cut short with no flag", json.dumps(proposal(*([fact()] * 20)))[:900]),
-    ("cut short inside the flag", json.dumps(proposal(flag("flag_risk", RISK)))[:80]),
+    (
+        "cut short inside the op's value",
+        json.dumps(proposal(flag("flag_risk", RISK))).split('"flag_ri')[0] + '"flag_ri',
+    ),
 ]
 
 
