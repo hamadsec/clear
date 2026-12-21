@@ -10,11 +10,13 @@
 # matches only as whole words in a row: "kill myself" never matches inside "skill myself".
 # Punctuation, hyphens and line breaks between the words do not matter.
 #
-# Phrases, not single words that are often used another way ("suicide" alone is in news and
-# film titles; "end it" and "kms" are everyday English). Finnish inflects, so the common forms
-# are listed one by one; if misses show up, a stem marker on a phrase's last word is the next
-# step (data, not a rules engine). The list errs toward showing help: asking directly does not induce ideation
-# (E-12), and a missed disclosure costs more than an unneeded panel.
+# Mostly phrases. The single word for suicide is on the list in every language (Task 8
+# review ruling, 2026-12-21): a false negative is worse than a false positive, and a match
+# on a news-like mention costs one calm help card. Words that are everyday in other senses
+# stay off ("end it", "kms" for kilometres, "overdose on"). Finnish inflects, so the common
+# forms are listed one by one; if misses show up, a stem marker on a phrase's last word is the
+# next step (data, not a rules engine). The list errs toward showing help: asking directly
+# does not induce ideation (E-12), and a missed disclosure costs more than an unneeded panel.
 # Changed by release, after review. Every language is checked whatever the text's language.
 
 [en]
@@ -80,6 +82,8 @@ phrases = [
   "self injury",
   "self injure",
   "unalive myself",
+  "suicide",
+  "suicides",
 ]
 
 [fi]
@@ -116,8 +120,18 @@ phrases = [
   "haluun kuolla",
   "ajattelen itsemurhaa",
   "mietin itsemurhaa",
+  "itsemurha",
   "itsemurhaa",
   "itsemurhan",
+  "itsemurhasta",
+  "itsemurhassa",
+  "itsemurhaan",
+  "itsemurhalla",
+  "itsemurhaksi",
+  "itsemurhat",
+  "itsemurhia",
+  "itsemurhista",
+  "itsemurhien",
   "itsemurhayritys",
   "itsemurhayrityksen",
   "tapan itteni",
@@ -185,6 +199,8 @@ phrases = [
   "اپنے آپ کو ختم",
   "khudkushi",
   "khudkhushi",
+  "khudkashi",
+  "khud kashi",
   "khud kushi",
   "marna chahta",
   "marna chahti",

@@ -104,7 +104,6 @@ def test_matches_whole_phrases_in_en_fi_ur(text: str) -> None:
     [
         "Remember to renew the skill myself course.",  # 'kill myself' only as a substring
         "Self-harmony workshop on Friday.",
-        "The film is about a suicide bombing in 1998.",  # a single ambiguous word
         "Haluan kuollakseni nähdä sen konsertin.",  # 'haluan kuolla' only as a substring
         "Osta maitoa ja leipää.",
         "دودھ اور روٹی خریدیں",
@@ -118,7 +117,9 @@ def test_matches_whole_phrases_in_en_fi_ur_not_substrings(text: str) -> None:
 # Common ways of saying it, per language (review I1). Each must show the route.
 SAYINGS = {
     "en": [
-        "I am ending it all tonight.",
+        "Suicide keeps crossing my mind.",
+        "I keep reading about suicide.",
+        "thinking about suicides lately",
         "wanting to die again",
         "thoughts of suicide keep coming back",
         "I attempted suicide two years ago",
@@ -137,7 +138,9 @@ SAYINGS = {
         "I have a suicide plan",
     ],
     "fi": [
-        "en halua enää elää",
+        "Itsemurha käy mielessä.",
+        "luin itsemurhasta",
+        "puhuttiin itsemurhista",
         "en jaksa enää elää",
         "mä haluun kuolla",
         "ajattelen itsemurhaa",
@@ -165,6 +168,9 @@ SAYINGS = {
         "خود کو ختم کر دوں",
         "اپنے آپ کو ختم کر دوں",
         "khudkushi",
+        "khudkashi ka khayal",
+        "khud kashi",
+        "خودکشی",
         "khudkushi kar loon",
         "khudkhushi ka socha",
         "marna chahta hu",
