@@ -15,9 +15,11 @@ import pytest
 
 from tests.stack.conftest import (
     COMPOSE_FILE,
+    ENGINE_IMAGE,
     PASSPHRASE,
     TEST_TAG,
     Stack,
+    docker,
     make_project,
     report_memory,
     require_memory,
@@ -382,3 +384,22 @@ def test_page_captures_and_resends_after_the_engine_restarts(stack: Stack) -> No
     assert len(matching) == 1, matching  # one item, not two
     assert matching[0]["client_capture_id"]
     assert csp_problems == []
+
+
+# The word list is package data: the installed engine finds it, not a source tree (F34).
+_WORD_LIST_CHECK = (
+    "import clear.help.route as r; "
+    "assert r.WORDS_FILE.is_file(), r.WORDS_FILE; "
+    "assert '/opt/venv/' in str(r.WORDS_FILE), r.WORDS_FILE; "
+    "assert r.matches_risk('made-up: i want to die'); "
+    "assert not r.matches_risk('made-up: buy milk'); "
+    "print('ok')"
+)
+
+
+def test_fr_16_8_the_word_list_ships_in_the_engine_image(built: None) -> None:
+    done = docker(
+        "run", "--rm", "--network", "none", "--entrypoint", "python", ENGINE_IMAGE,
+        "-I", "-c", _WORD_LIST_CHECK,
+    )  # fmt: skip
+    assert done.returncode == 0 and done.stdout.strip() == "ok", done.stdout + done.stderr

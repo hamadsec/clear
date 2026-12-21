@@ -31,8 +31,12 @@ K_ROUTE = "help.route"
 STALE_AFTER = timedelta(days=92)  # quarterly re-check (FR-16.8)
 MAX_CONTACTS = 3
 MAX_LABEL = 40
-NUMBER = re.compile(r"^\+?[0-9][0-9 ]{1,19}$")
-DAY = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+# Whole-string (fullmatch), nothing stripped: digits with single inner spaces, an optional +,
+# starting and ending with a digit, 2 to 20 characters after any +.
+NUMBER = re.compile(r"\+?[0-9](?:[0-9 ]{0,18}[0-9])")
+DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+# The review date may be the owner's local today, up to a day ahead of UTC's.
+DATE_SLACK = timedelta(days=1)
 
 ContactsState = Literal["ok", "not set", "due for review"]
 
@@ -58,14 +62,16 @@ _WORD = re.compile(r"\w+(?:'\w+)*")
 @cache
 def _table() -> dict[int, str | None]:
     """Marks (Urdu vowel signs) and invisible joiners dropped; Arabic letter forms often typed
-    for Urdu ones (yeh, alef maksura, kaf, heh) folded to them; curly apostrophes made
-    straight. Built once, so folding runs in C."""
+    for Urdu ones (yeh, alef maksura, kaf, heh) and do-chashmi heh typed for heh goal folded
+    to them; curly apostrophes made straight. Both the text and the phrases are folded, so a
+    fold never loses a match. Built once, so folding runs in C."""
     table: dict[int, str | None] = {
         cp: None
         for cp in range(sys.maxunicode + 1)
         if unicodedata.category(chr(cp)) in ("Mn", "Cf")
     }
-    table.update({0x064A: "ی", 0x0649: "ی", 0x0643: "ک", 0x0647: "ہ"})
+    yeh, keheh, heh_goal = chr(0x06CC), chr(0x06A9), chr(0x06C1)
+    table.update({0x064A: yeh, 0x0649: yeh, 0x0643: keheh, 0x0647: heh_goal, 0x06BE: heh_goal})
     table.update({0x2019: "'", 0x2018: "'", 0x02BC: "'"})
     return table
 
@@ -110,17 +116,26 @@ def matches_risk(text: str) -> bool:
 
 
 def _check_contact(c: Contact) -> None:
-    if not isinstance(c.label, str) or not c.label.strip() or len(c.label) > MAX_LABEL:
-        raise ValueError(f"each contact needs a label of 1 to {MAX_LABEL} characters")
-    if not isinstance(c.number, str) or not NUMBER.match(c.number):
+    if (
+        not isinstance(c.label, str)
+        or not c.label.strip()
+        or len(c.label) > MAX_LABEL
+        or c.label != c.label.strip()
+        or any(unicodedata.category(ch) in ("Cc", "Cf") for ch in c.label)
+    ):
         raise ValueError(
-            "a contact number is digits and spaces only, with an optional + at the start, "
-            "2 to 20 characters"
+            f"each contact needs a label of 1 to {MAX_LABEL} characters, with no spaces at "
+            "either end and no control characters"
+        )
+    if not isinstance(c.number, str) or not NUMBER.fullmatch(c.number) or "  " in c.number:
+        raise ValueError(
+            "a contact number is digits with single spaces between them and an optional + at "
+            "the start, 2 to 20 characters, starting and ending with a digit"
         )
 
 
 def _day(reviewed_on: object) -> date:
-    if not isinstance(reviewed_on, str) or not DAY.match(reviewed_on):
+    if not isinstance(reviewed_on, str) or not DAY.fullmatch(reviewed_on):
         raise ValueError("the review date must be a date written as YYYY-MM-DD")
     try:
         return date.fromisoformat(reviewed_on)
@@ -141,7 +156,7 @@ def save_help_route(
         raise ValueError(f"at most {MAX_CONTACTS} contacts")
     for c in contacts:
         _check_contact(c)
-    if _day(reviewed_on) > _today():
+    if _day(reviewed_on) > _today() + DATE_SLACK:
         raise ValueError("the review date cannot be in the future")
     value = {
         "contacts": [{"label": c.label, "number": c.number} for c in contacts],

@@ -77,8 +77,8 @@ export function statusAfterDrain(
 // --- the route to help (FR-16.8) ----------------------------------------------------------
 
 export type HelpContact = { label: string; number: string };
-/** What the help panel shows. No contacts set: the generic line instead. */
-export type Help = { contacts: HelpContact[] };
+/** What the help panel shows. `stale`: the contacts are past their review date. */
+export type Help = { contacts: HelpContact[]; stale: boolean };
 type RouteOut =
   | { contacts: HelpContact[]; reviewed_on?: string | null; stale?: boolean }
   | null
@@ -91,7 +91,24 @@ export const HELP_BODY =
 export const HELP_FALLBACK = "If you are in danger now, call your local emergency number.";
 export const HELP_CONTINUE = "Continue";
 
-const help = (route: RouteOut): Help => ({ contacts: route?.contacts ?? [] });
+const help = (route: RouteOut): Help => ({
+  contacts: route?.contacts ?? [],
+  stale: route?.stale ?? false,
+});
+
+/** The generic emergency line: instead of contacts when none are set, and under them when
+ * they are past their review date, so a line that has closed still leaves a way to help. */
+export function showsFallback(h: Help): boolean {
+  return h.contacts.length === 0 || h.stale;
+}
+
+/** Coming back to the page: look again for a route waiting since it was last checked. */
+export function checkHelpOnReturn(
+  visibility: string,
+  session: "checking" | "in" | "out",
+): boolean {
+  return visibility === "visible" && session === "in";
+}
 
 /** A capture's answer carries `help_route` when typed text matched the word list. */
 export function helpOfCapture(body: { help_route?: RouteOut } | undefined): Help | null {

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { helpSeen, sendCapture, signedIn, waitingHelp } from "./api/client";
 import Capture from "./Capture";
 import {
+  checkHelpOnReturn,
   enqueue,
   firstScreen,
   noStatus,
@@ -28,6 +29,10 @@ export default function App() {
   const again = useRef(false);
   const attempt = useRef(0);
   const timer = useRef<number | undefined>(undefined);
+
+  // The session for listeners that outlive a render.
+  const sessionNow = useRef(session);
+  sessionNow.current = session;
 
   // Never clears a route a capture's answer has just opened.
   const showWaitingHelp = (h: Help | null) => {
@@ -97,6 +102,22 @@ export default function App() {
       window.clearTimeout(timer.current);
     };
   }, [now]);
+
+  // FR-16.8: a flag the worker raised while the page sat in the background shows when the
+  // owner comes back to it ("the next time the app is in front of the owner").
+  useEffect(() => {
+    const back = () => {
+      if (checkHelpOnReturn(document.visibilityState, sessionNow.current)) {
+        void waitingHelp().then(showWaitingHelp);
+      }
+    };
+    document.addEventListener("visibilitychange", back);
+    window.addEventListener("focus", back);
+    return () => {
+      document.removeEventListener("visibilitychange", back);
+      window.removeEventListener("focus", back);
+    };
+  }, []);
 
   // True when the capture is in the queue; only then may the form let go of it.
   const capture = async (c: NewCapture, locked: boolean): Promise<boolean> => {

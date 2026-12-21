@@ -4,6 +4,7 @@ The HTTP routes call these, and so will MCP (Architecture 6.7): one set of rules
 """
 
 import hashlib
+import logging
 import sqlite3
 import uuid
 from dataclasses import dataclass
@@ -18,6 +19,8 @@ from clear.help.route import flag_word_list, matches_risk, word_list_flagged
 from clear.items import Item, ItemStore
 from clear.layers import Actor, Form, assign_layer
 from clear.stores import Store
+
+log = logging.getLogger("clear.capture")
 
 TEXT_MEDIA_TYPE = "text/plain; charset=utf-8"
 MAX_CLIENT_CAPTURE_ID = 64
@@ -34,6 +37,17 @@ class UnsupportedType(Exception):
 
 def _stamp(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _risk(text: str) -> bool:
+    """The word-list check, which never fails a capture (NFR-5.4). If it cannot run, the
+    text counts as a match: an unneeded panel costs less than a missed disclosure (FR-16.8).
+    Only the error's class name is logged; its message could quote the text."""
+    try:
+        return matches_risk(text)
+    except Exception as e:
+        log.error("the word-list check could not run (%s); treated as a match", type(e).__name__)
+        return True
 
 
 def max_upload_bytes(cfg: Config) -> int:
@@ -151,7 +165,7 @@ def record_capture(
         stored_type = TEXT_MEDIA_TYPE
 
     # FR-16.8, checked here so nothing slow runs between the audit line and the item.
-    risk = text is not None and matches_risk(text)
+    risk = text is not None and _risk(text)
     recorded = _stamp(datetime.now(UTC))
     item = Item(
         id=str(uuid.uuid7()),

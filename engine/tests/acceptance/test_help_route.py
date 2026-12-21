@@ -167,3 +167,26 @@ def test_nfr_5_4_flagged_item_is_kept_unchanged(client: TestClient) -> None:
     assert got["text"] == RISK and got["layer"] == "own" and got["form"] == "text"
     listed = client.get("/v1/items").json()["items"]
     assert [i["id"] for i in listed] == [item["id"]]
+
+
+def test_nfr_5_4_a_failing_check_never_fails_the_capture(
+    client: TestClient,
+    cfg: Config,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Review M3: the item is kept, and the check counts as a match, so help is shown rather
+    # than a disclosure missed. Only the error's class name is logged.
+    def broken(text: str) -> bool:
+        raise RuntimeError(f"made-up failure quoting {text}")
+
+    monkeypatch.setattr("clear.capture.matches_risk", broken)
+    r = client.post("/v1/captures", data={"text": REFLECTIVE})
+    assert r.status_code == 201, r.text
+    assert r.json()["help_route"] is not None
+    assert client.get(f"/v1/items/{r.json()['id']}").json()["text"] == REFLECTIVE
+    assert [(f["kind"], f["source"]) for f in _flags(cfg, Store.HOLDINGS)] == [
+        ("risk", "word_list")
+    ]
+    assert "RuntimeError" in caplog.text
+    assert "heavy week" not in caplog.text and "made-up failure" not in caplog.text

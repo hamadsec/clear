@@ -2,12 +2,14 @@
 // Every text and number here is made up.
 import { expect, test } from "vitest";
 import {
+  checkHelpOnReturn,
   firstScreen,
   HELP_FALLBACK,
   helpOfCapture,
   helpOnStart,
   noStatus,
   SAVED,
+  showsFallback,
   statusAfterDrain,
   telHref,
   type Help,
@@ -51,7 +53,7 @@ test("a capture answer with help_route shows the panel before 'Saved'", async ()
   expect(q.items).toEqual([]); // saved: it left the queue
   const status = statusAfterDrain(noStatus, outcome, true);
   expect(status.text).toBe(SAVED);
-  expect(firstScreen(help, status)).toEqual({ help: { contacts: ROUTE.contacts } });
+  expect(firstScreen(help, status)).toEqual({ help: { contacts: ROUTE.contacts, stale: false } });
   // After Continue: "Saved".
   expect(firstScreen(null, status)).toEqual({ status });
 });
@@ -64,21 +66,38 @@ test("an answer without help_route is just saved", () => {
 
 test("no contacts set: the panel still shows, with the generic line", () => {
   const help = helpOfCapture({ help_route: { contacts: [], reviewed_on: null, stale: false } });
-  expect(help).toEqual({ contacts: [] });
+  expect(help).toEqual({ contacts: [], stale: false });
+  expect(showsFallback(help!)).toBe(true);
   expect(HELP_FALLBACK).toBe("If you are in danger now, call your local emergency number.");
 });
 
 test("on start, GET /v1/help-route saying show opens the panel first", () => {
-  expect(helpOnStart({ show: true, route: ROUTE })).toEqual({ contacts: ROUTE.contacts });
-  expect(helpOnStart({ show: true, route: null })).toEqual({ contacts: [] });
+  expect(helpOnStart({ show: true, route: ROUTE })).toEqual({ contacts: ROUTE.contacts, stale: false });
+  expect(helpOnStart({ show: true, route: null })).toEqual({ contacts: [], stale: false });
   expect(helpOnStart({ show: false, route: ROUTE })).toBeNull();
   expect(helpOnStart(null)).toBeNull();
   const status = statusAfterDrain(noStatus, "empty", true);
   expect(firstScreen(helpOnStart({ show: true, route: null }), status)).toEqual({
-    help: { contacts: [] },
+    help: { contacts: [], stale: false },
   });
 });
 
 test("each contact is a tap-to-call link", () => {
   expect(telHref("+00 1234 5678")).toBe("tel:+0012345678");
+});
+
+test("contacts past their review date: shown, with the emergency line under them", () => {
+  const fresh = helpOfCapture({ help_route: ROUTE })!;
+  expect(showsFallback(fresh)).toBe(false);
+  const stale = helpOfCapture({ help_route: { ...ROUTE, stale: true } })!;
+  expect(stale.contacts).toEqual(ROUTE.contacts);
+  expect(showsFallback(stale)).toBe(true);
+  expect(showsFallback(helpOnStart({ show: true, route: { ...ROUTE, stale: true } })!)).toBe(true);
+});
+
+test("coming back to the page checks again for a waiting route", () => {
+  expect(checkHelpOnReturn("visible", "in")).toBe(true);
+  expect(checkHelpOnReturn("hidden", "in")).toBe(false);
+  expect(checkHelpOnReturn("visible", "out")).toBe(false);
+  expect(checkHelpOnReturn("visible", "checking")).toBe(false);
 });

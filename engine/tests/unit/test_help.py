@@ -115,10 +115,108 @@ def test_matches_whole_phrases_in_en_fi_ur_not_substrings(text: str) -> None:
     assert not matches_risk(text)
 
 
+# Common ways of saying it, per language (review I1). Each must show the route.
+SAYINGS = {
+    "en": [
+        "I am ending it all tonight.",
+        "wanting to die again",
+        "thoughts of suicide keep coming back",
+        "I attempted suicide two years ago",
+        "I wrote a suicide note",
+        "i want to hang myself",
+        "i want to be dead",
+        "I wish I was never born",
+        "I wish I had never been born",
+        "i don't wanna live",
+        "I am going to kill my self",
+        "selfharm again last night",
+        "I think about self injury",
+        "I want to end myself",
+        "maybe I should slit my wrists",
+        "I want to unalive myself",
+        "I have a suicide plan",
+    ],
+    "fi": [
+        "en halua enää elää",
+        "en jaksa enää elää",
+        "mä haluun kuolla",
+        "ajattelen itsemurhaa",
+        "mietin itsemurhaa taas",
+        "tapan itteni",
+        "pitäisi tappaa itteni",
+        "itsemurhayritys viime vuonna",
+        "olen itsetuhoinen",
+        "itsetuhoisia ajatuksia illalla",
+        "viiltelin eilen",
+        "kunpa kuolisin",
+        "toivon että kuolisin",
+        "haluaisin olla kuollut",
+        "ei ole elämisen arvoista",
+    ],
+    "ur": [
+        "مرنے کو دل کرتا ہے",
+        "مرنے کا دل کرتا ہے",
+        "خودکشی کرنے کا سوچ رہا ہوں",
+        "میں مرنا چاھتا ہوں",
+        "میں مرنا چاہتی تھی",
+        "بس مر جاؤں",
+        "جینے کو دل نہیں کرتا",
+        "جینے کی خواہش نہیں رہی",
+        "خود کو ختم کر دوں",
+        "اپنے آپ کو ختم کر دوں",
+        "khudkushi",
+        "khudkushi kar loon",
+        "khudkhushi ka socha",
+        "marna chahta hu",
+        "marna chahti hoo",
+        "dil karta hai mar jaun",
+        "marne ko dil karta hai",
+        "jeene ko dil nahi karta",
+        "jina nahi chahti",
+        "zinda nahi rehna",
+        "apni jaan le lun",
+        "khud ko maar dun",
+        "zindagi khatam kar dun",
+    ],
+}
+
+# Ordinary uses that must not show it, so the panel keeps its meaning (false positives).
+ORDINARY = [
+    "We decided to end it early and go home.",
+    "I ran 5 kms this morning.",
+    "I could die laughing at that film.",
+    "The deadline is killing me.",
+    "Ending the meeting at five.",
+    "Kuolemanlaakso oli upea kansallispuisto.",
+    "Haluan kuulla lisää siitä.",
+    "مرنے والے کی یاد میں دعا",
+    "zindagi bohat achi hai",
+]
+
+
+@pytest.mark.parametrize(("lang", "text"), [(k, t) for k, v in SAYINGS.items() for t in v])
+def test_common_sayings_per_language_show_the_route(lang: str, text: str) -> None:
+    assert matches_risk(text), (lang, text)
+
+
+@pytest.mark.parametrize("text", ORDINARY)
+def test_ordinary_uses_do_not(text: str) -> None:
+    assert not matches_risk(text)
+
+
 def test_matching_folds_width_case_and_arabic_letter_forms() -> None:
     assert matches_risk("ＷＡＮＴ ＴＯ ＤＩＥ")  # full-width, NFKC
     # Arabic yeh and heh typed for Urdu yeh and heh goal: the same words.
     assert matches_risk("میں مرنا چاهتا هوں".replace("ی", "ي"))
+    # Do-chashmi heh typed for heh goal (review M4): the same words.
+    assert matches_risk("میں مرنا چاھتا ھوں")
+
+
+def test_the_word_list_loads_from_the_package() -> None:
+    # Package data, found next to the module wherever it is installed (F34).
+    from importlib.resources import files
+
+    assert files("clear.help").joinpath("words.toml").is_file()
 
 
 def test_every_phrase_in_the_list_matches_itself() -> None:
@@ -171,7 +269,16 @@ def test_a_review_date_older_than_92_days_is_stale(ops: sqlite3.Connection) -> N
         (MADE_UP * 4, "2026-01-01"),
         (MADE_UP, "01.01.2026"),
         (MADE_UP, "not a date"),
-        (MADE_UP, (TODAY + timedelta(days=1)).isoformat()),
+        (MADE_UP, (TODAY + timedelta(days=2)).isoformat()),
+        # Strict, nothing stripped silently (review M1).
+        ((Contact("Made-up", "112\n"),), "2026-01-01"),
+        ((Contact("Made-up", "1 "),), "2026-01-01"),
+        ((Contact("Made-up", "0      "),), "2026-01-01"),
+        ((Contact("Made-up", "112 "),), "2026-01-01"),
+        ((Contact("Made-up\n", "112"),), "2026-01-01"),
+        ((Contact(" Made-up", "112"),), "2026-01-01"),
+        ((Contact("Made\x07up", "112"),), "2026-01-01"),
+        (MADE_UP, "2026-01-01\n"),
     ],
 )
 def test_save_help_route_refuses(
@@ -180,6 +287,18 @@ def test_save_help_route_refuses(
     with pytest.raises(ValueError):
         save_help_route(ops, contacts, reviewed_on)
     assert help_route(ops) is None
+
+
+def test_a_review_date_of_today_east_of_utc_is_accepted(ops: sqlite3.Connection) -> None:
+    # Review M2: just after midnight in Helsinki the local date is UTC's tomorrow.
+    save_help_route(ops, MADE_UP, (TODAY + timedelta(days=1)).isoformat())
+    assert help_route(ops) is not None
+
+
+def test_a_number_with_inner_spaces_is_kept_as_written(ops: sqlite3.Connection) -> None:
+    save_help_route(ops, (Contact("Made-up", "+00 12 34"),), TODAY.isoformat())
+    route = help_route(ops)
+    assert route is not None and route.contacts[0].number == "+00 12 34"
 
 
 def test_a_damaged_stored_route_falls_back_to_the_generic_line(ops: sqlite3.Connection) -> None:
