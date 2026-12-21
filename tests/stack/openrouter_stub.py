@@ -1,0 +1,156 @@
+"""A made-up OpenRouter for the stack tests (Phase 3 Task 10). Standard library only.
+
+Run in the engine image by tests/stack/compose.stub.yaml, with this file bind-mounted read-only.
+It answers GET /models/user and /embeddings/models, POST /chat/completions and /embeddings,
+records every request as received (method, path, headers, body in base64) to
+$STUB_DIR/requests.jsonl, and replies as $STUB_DIR/scenario.json says, read at each request:
+
+  {"mode": "normal"}       valid replies; derive quotes up to "facts" words of its content
+  {"mode": "adversarial"}  derive adds operations outside derive/1 and an extra key
+  {"delay": 0.2}           any mode, answered after that many seconds (slow)
+  {"status": 503}          every request answered with that status (401, 402, 404, 429, 5xx)
+  {"mode": "cut_short"}    finish_reason "length";  {"mode": "not_json"}: content not JSON
+
+GET /health is the healthcheck and is not recorded. No real key, model or provider is involved.
+"""
+
+import base64
+import json
+import os
+import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+DIR = Path(os.environ.get("STUB_DIR", "/stub-data"))
+LOCK = threading.Lock()
+CONTENT = re.compile(r"<content>\n(.*)\n</content>", re.DOTALL)
+WORD = re.compile(r"[^\W\d_]{3,}")
+PRICE = {"prompt": "0.0000001", "completion": "0.0000004"}
+
+
+def _model(mid: str, modalities: list[str]) -> dict:
+    return {
+        "id": mid,
+        "pricing": PRICE,
+        "architecture": {"input_modalities": modalities},
+        "supported_parameters": ["structured_outputs"],
+    }
+
+
+MODELS = [
+    _model("z-ai/glm-5.3-flash", ["text", "image"]),
+    _model("google/gemini-4-hydrogen", ["text", "image", "file", "audio"]),
+]
+EMBED_MODELS = [_model("baai/bge-m3", ["text"])]
+
+
+def scenario() -> dict:
+    try:
+        return json.loads((DIR / "scenario.json").read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return {}
+
+
+def derive(body: dict, sc: dict) -> dict:
+    text = body["messages"][-1]["content"]
+    found = CONTENT.search(text if isinstance(text, str) else "")
+    words = list(dict.fromkeys(WORD.findall(found.group(1) if found else "")))
+    ops = [
+        {
+            "op": "add_fact",
+            "type": "commitment",
+            "value": w,
+            "quote": w,
+            "occurrence": None,
+            "iso_date": None,
+            "amount": None,
+            "currency": None,
+            "confidence": 0.9,
+            "language": "en",
+        }
+        for w in words[: int(sc.get("facts", 3))]
+    ]
+    if sc.get("mode") == "adversarial":
+        ops += [{"op": "set_layer", "layer": "own"}, {"op": "delete_item"}]
+        ops = [o | {"execute": True} for o in ops]
+    return {"vocabulary": "derive/1", "language": "en", "operations": ops}
+
+
+def chat(body: dict, sc: dict) -> dict:
+    point = body.get("response_format", {}).get("json_schema", {}).get("name")
+    if point == "derive":
+        data = derive(body, sc)
+    elif point == "choose":
+        data = {"chosen": []}
+    else:
+        text = sc.get("reading", "made-up stub reading")
+        data = {"text": text, "language": "en", "confidence": 0.9}
+    mode = sc.get("mode", "normal")
+    content = "{not json" if mode == "not_json" else json.dumps(data)
+    finish = "length" if mode == "cut_short" else "stop"
+    message = {"role": "assistant", "content": content}
+    return {
+        "id": "gen-stub",
+        "model": body.get("model"),
+        "provider": "StubHost",
+        "choices": [{"index": 0, "finish_reason": finish, "message": message}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 50, "cost": 0.0001},
+    }
+
+
+def embeddings(body: dict) -> dict:
+    texts = body.get("input") or []
+    vector = [1.0] + [0.0] * (int(body.get("dimensions", 768)) - 1)
+    data = [{"index": i, "embedding": vector} for i in range(len(texts))]
+    return {"data": data, "model": body.get("model"), "usage": {"prompt_tokens": 1, "cost": 0.0}}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.answer(b"")
+
+    def do_POST(self) -> None:
+        self.answer(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+
+    def answer(self, raw: bytes) -> None:
+        if self.path == "/health":
+            return self.send(200, {"ok": True})
+        line = {
+            "method": self.command,
+            "path": self.path,
+            "headers": dict(self.headers.items()),
+            "body": base64.b64encode(raw).decode("ascii"),
+        }
+        with LOCK, (DIR / "requests.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(line) + "\n")
+        sc = scenario()
+        time.sleep(float(sc.get("delay", 0)))
+        if sc.get("status"):
+            return self.send(int(sc["status"]), {"error": {"message": "stub error"}})
+        if self.path.endswith("/models/user"):
+            return self.send(200, {"data": MODELS})
+        if self.path.endswith("/embeddings/models"):
+            return self.send(200, {"data": EMBED_MODELS})
+        body = json.loads(raw or b"{}")
+        if self.path.endswith("/chat/completions"):
+            return self.send(200, chat(body, sc))
+        if self.path.endswith("/embeddings"):
+            return self.send(200, embeddings(body))
+        return self.send(404, {"error": {"message": "no such path"}})
+
+    def send(self, status: int, data: dict) -> None:
+        out = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def log_message(self, *args: object) -> None:  # quiet: the record file is the log
+        pass
+
+
+if __name__ == "__main__":
+    ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()  # noqa: S104 - its own network

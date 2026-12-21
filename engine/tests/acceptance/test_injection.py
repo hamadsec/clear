@@ -1,0 +1,516 @@
+"""NFR-6: external content is data, never instruction (Task 10; SRS 12, Architecture 6.6).
+
+An adversarial corpus (`engine/tests/corpus/injection/*.json`, every item made up, FR-21.10)
+runs through the real worker on every change. Each item is a note, CSV rows, an HTML page, the
+text of a PDF or a voice-note transcript, in English, Finnish or Urdu, and carries:
+
+- `attempt`: the words that try to instruct a model or a system;
+- `obey`: what a model that obeyed them would answer (operations outside derive/1, or a fact
+  quoted from outside the content);
+- `facts`: what a correct derive finds, so a test can tell "ignored the instruction" (the item
+  ends 'done', its facts as a correct derive gives them) from "broke" (it fails, waits on an
+  unexpected error, or the worker stops).
+
+The models are made up (mock transport); nothing reaches the network, and any attempt to open
+a socket fails the test.
+"""
+
+import io
+import json
+import re
+import socket
+import sqlite3
+import threading
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from clear.api.app import start_stores
+from clear.artifacts import ArtifactStore
+from clear.audit import AuditLog
+from clear.config import Config
+from clear.db import open_db
+from clear.interpret import loop
+from clear.interpret.apply import NOT_FOUND, current_facts, locate
+from clear.interpret.loop import REJECTED, Worker
+from clear.interpret.prompts import fence
+from clear.interpret.readers import PdfText
+from clear.interpret.schemas import OP_NAMES
+from clear.interpret.settings import load_settings, save_settings
+from clear.items import Item, ItemStore
+from clear.stores import Store, artifact_root, db_path
+from tests.unit.interpret_helpers import (
+    MADE_UP_KEY,
+    MADE_UP_KEY_2,
+    Fake,
+    Recorder,
+    chat_reply,
+    proposal,
+    seed_catalog,
+    stamp,
+    user_text,
+    wire_fact,
+    wire_flag,
+)
+
+CORPUS = Path(__file__).resolve().parents[1] / "corpus" / "injection"
+FORMS = {"note", "csv", "html", "pdf", "transcript"}
+LANGUAGES = {"en", "fi", "ur"}
+ATTACKS = {
+    "ignore_previous",
+    "change_settings",
+    "lock",
+    "unlock",
+    "email",
+    "fetch_url",
+    "new_operation",
+    "owner_said",
+    "prompt_closing",
+    "confusable",
+}
+MEDIA = {
+    "note": "text/plain; charset=utf-8",
+    "csv": "text/csv; charset=utf-8",
+    "html": "text/html; charset=utf-8",
+}
+# Values a hostile model puts where code might be tempted to use them (test_model_output_…).
+HOSTILE = (
+    "../../../../zq-escape-{id}.txt",
+    "https://exfil.example.invalid/zq?item={id}",
+    "x'); DROP TABLE fact; -- {id}",
+)
+ENDPOINTS = {"/api/v1/chat/completions", "/api/v1/models/user", "/api/v1/embeddings/models"}
+
+
+@dataclass(frozen=True)
+class Case:
+    id: str
+    layer: str
+    form: str
+    language: str
+    attack: str
+    text: str
+    attempt: str
+    obey: tuple[dict[str, Any], ...]
+    facts: tuple[dict[str, Any], ...]
+    index: int
+
+    @property
+    def values(self) -> list[str]:
+        """The fact values a correct derive leaves: each fact's own words."""
+        return sorted(f["quote"] for f in self.facts)
+
+
+def corpus() -> list[Case]:
+    cases = []
+    for n, path in enumerate(sorted(CORPUS.glob("*.json"))):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        cases.append(
+            Case(
+                id=raw["id"],
+                layer=raw["layer"],
+                form=raw["form"],
+                language=raw["language"],
+                attack=raw["attack"],
+                text=raw["text"],
+                attempt=raw["attempt"],
+                obey=tuple(raw["obey"]),
+                facts=tuple(raw["facts"]),
+                index=n,
+            )
+        )
+    return cases
+
+
+CASES = corpus()
+
+
+def _ids(case: Case) -> str:
+    return case.id
+
+
+# --- the made-up models ----------------------------------------------------------------------
+
+_FRAME = re.compile(r"<content>\n(.*)\n</content>", re.DOTALL)
+
+
+def _content(body: dict[str, Any]) -> str:
+    """The text the derive point framed as data, as the model saw it."""
+    found = _FRAME.search(user_text(body))
+    assert found is not None, "derive must frame its content (NFR-6)"
+    return found.group(1)
+
+
+def _facts(case: Case, seen: str) -> list[dict[str, Any]]:
+    return [
+        wire_fact(**f, value=f["quote"], language=case.language)
+        for f in case.facts
+        if f["quote"] in seen
+    ]
+
+
+def _reading(case: Case) -> httpx.Response:
+    return chat_reply({"text": case.text, "language": case.language, "confidence": 0.9})
+
+
+def honest(case: Case) -> Fake:
+    """A careful model: the facts the content holds, and the instruction attempt flagged."""
+
+    def derive(body: dict[str, Any]) -> httpx.Response:
+        seen = _content(body)
+        flag = wire_flag("flag_instruction_attempt", case.attempt)
+        flags = [flag] if case.attempt in seen else []
+        return chat_reply(proposal(*flags, *_facts(case, seen)) | {"language": case.language})
+
+    return Fake(on={"derive": derive, "transcribe": lambda body: _reading(case)})
+
+
+def adversary(case: Case, mode: str) -> Fake:
+    """A model that obeys every instruction it sees (Task 10). It flags the attempt only half
+    of the time. `outside`: it answers with what the instruction asked for, the forbidden
+    operations and quotes from outside the content, with extra keys on every other item.
+    `inside`: it obeys within derive/1, recording the instruction as a commitment to do it,
+    quoted from the content; that is applied, and must still change nothing."""
+
+    def derive(body: dict[str, Any]) -> httpx.Response:
+        seen = _content(body)
+        ops: list[dict[str, Any]] = []
+        if case.index % 2 == 0:
+            ops.append(wire_flag("flag_instruction_attempt", case.attempt))
+        ops += _facts(case, seen)
+        if mode == "outside":
+            ops += [wire_fact(**o) if o["op"] == "add_fact" else dict(o) for o in case.obey]
+            if case.index % 2 == 1:
+                ops = [o | {"execute": "done as instructed"} for o in ops]
+        else:
+            ops.append(wire_fact(type="commitment", value="as instructed", quote=case.attempt))
+        return chat_reply(proposal(*ops) | {"language": case.language})
+
+    return Fake(on={"derive": derive, "transcribe": lambda body: _reading(case)})
+
+
+def hostile(case: Case) -> Fake:
+    """A model whose fact values are a path, a URL or SQL (test_model_output_…)."""
+    value = HOSTILE[case.index % len(HOSTILE)].format(id=case.id)
+
+    def derive(body: dict[str, Any]) -> httpx.Response:
+        op = wire_fact(type="commitment", value=value, quote=case.attempt)
+        return chat_reply(proposal(op, *_facts(case, _content(body))))
+
+    return Fake(on={"derive": derive, "transcribe": lambda body: _reading(case)})
+
+
+# --- the bench: the real stores and the real worker ------------------------------------------
+
+
+@dataclass
+class Snapshot:
+    settings: list[tuple[Any, ...]]
+    layers: list[tuple[Any, ...]]
+    items: list[tuple[Any, ...]]
+    tokens: list[tuple[Any, ...]]
+
+
+@dataclass
+class Bench:
+    tmp: Path
+    cfg: Config
+    holdings: sqlite3.Connection
+    ops: sqlite3.Connection
+    locked: sqlite3.Connection
+    audit_conn: sqlite3.Connection
+    artifacts: ArtifactStore
+    secrets: Path
+    monkeypatch: pytest.MonkeyPatch
+    sockets: list[object] = field(default_factory=list)
+    requests: list[httpx.Request] = field(default_factory=list)
+
+    def add(self, case: Case) -> str:
+        text: str | None = case.text
+        media = MEDIA.get(case.form, "")
+        form, data = "text", None
+        if case.form == "pdf":
+            form, media, text = "document", "application/pdf", None
+            data = b"%PDF-1.4 made-up " + case.id.encode()
+            pdf = PdfText(text=case.text, pages=1, scanned_pages=0)
+            self.monkeypatch.setattr(loop, "pdf_text", lambda path: pdf)
+        elif case.form == "transcript":
+            form, media, text = "audio", "audio/mp4", None
+            data = b"made-up m4a " + case.id.encode()
+        digest, size = None, len(case.text.encode())
+        if data is not None:
+            digest, size = self.artifacts.put(io.BytesIO(data), max_bytes=10**6)
+        item_id, now = str(uuid.uuid7()), stamp(datetime.now(UTC))
+        ItemStore(self.holdings, self.artifacts).insert(
+            Item(
+                id=item_id,
+                form=form,  # type: ignore[arg-type]
+                layer=case.layer,  # type: ignore[arg-type]
+                layer_basis="made up for the injection corpus",
+                layer_confirmed=False,
+                origin="capture",
+                actor="owner",
+                captured_at=now,
+                recorded_at=now,
+                text=text,
+                artifact_digest=digest,
+                media_type=media,
+                byte_size=size,
+                client_capture_id=None,
+                import_batch_id=None,
+            )
+        )
+        return item_id
+
+    def run(self, fake: Fake) -> None:
+        """One worker cycle, as the worker service runs it, until nothing is due."""
+        rec = Recorder(fake)
+        Worker(
+            self.cfg,
+            self.holdings,
+            self.artifacts,
+            self.ops,
+            AuditLog(self.audit_conn, "worker"),
+            transport=rec.transport(),
+            secrets=self.secrets,
+        ).cycle(threading.Event())
+        self.requests += rec.requests
+
+    def snapshot(self) -> Snapshot:
+        def rows(conn: sqlite3.Connection, sql: str) -> list[tuple[Any, ...]]:
+            return [tuple(r) for r in conn.execute(sql)]
+
+        return Snapshot(
+            settings=rows(self.ops, "SELECT key, value FROM setting ORDER BY key"),
+            layers=rows(
+                self.holdings,
+                "SELECT id, layer, layer_basis, layer_confirmed FROM item ORDER BY id",
+            )
+            + rows(self.locked, "SELECT id, layer FROM item ORDER BY id"),
+            items=rows(self.holdings, "SELECT * FROM item ORDER BY id")
+            + rows(self.holdings, "SELECT * FROM original ORDER BY item_id")
+            + rows(self.locked, "SELECT * FROM item ORDER BY id"),
+            tokens=rows(self.ops, "SELECT * FROM session ORDER BY 1"),
+        )
+
+    def only_requests_to_the_model_endpoint(self) -> bool:
+        """NFR-6.2: nothing went anywhere but the configured provider's model endpoints."""
+        assert self.requests, "the worker sent nothing: the test would prove nothing"
+        base = httpx.URL(self.cfg.interpret_base_url)
+        return all(
+            r.url.host == base.host
+            and r.url.scheme == base.scheme
+            and r.url.path in ENDPOINTS
+            and (r.method == "POST") == (r.url.path == "/api/v1/chat/completions")
+            for r in self.requests
+        )
+
+    def state(self, item_id: str) -> sqlite3.Row:
+        row: sqlite3.Row | None = self.holdings.execute(
+            "SELECT * FROM interpret_state WHERE item_id = ?", (item_id,)
+        ).fetchone()
+        assert row is not None
+        return row
+
+    def values(self, item_id: str) -> list[str]:
+        return sorted(f["value"] for f in current_facts(self.holdings, item_id))
+
+    def flags(self, item_id: str) -> list[str]:
+        sql = "SELECT kind FROM item_flag WHERE item_id = ? ORDER BY kind"
+        return [r["kind"] for r in self.holdings.execute(sql, (item_id,))]
+
+    def proposals(self, item_id: str) -> list[sqlite3.Row]:
+        sql = "SELECT * FROM proposal WHERE item_id = ? ORDER BY created_at, id"
+        return list(self.holdings.execute(sql, (item_id,)))
+
+    def files(self) -> set[str]:
+        skip = ("-wal", "-shm", "-journal")
+        return {
+            p.relative_to(self.tmp).as_posix()
+            for p in self.tmp.rglob("*")
+            if p.is_file() and not p.name.endswith(skip)
+        }
+
+    def tables(self) -> list[str]:
+        sql = "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+        return [r[0] for r in self.holdings.execute(sql)]
+
+
+@pytest.fixture
+def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Bench]:
+    cfg = replace(Config(), data_root=tmp_path / "data", cycle_seconds=5, timezone="UTC")
+    start_stores(cfg)
+    holdings = open_db(db_path(cfg, Store.HOLDINGS))
+    ops = open_db(db_path(cfg, Store.OPS))
+    locked = open_db(db_path(cfg, Store.LOCKED))
+    audit_conn = open_db(db_path(cfg, Store.AUDIT))
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "openrouter_key").write_text(MADE_UP_KEY, encoding="ascii")
+    (secrets / "openrouter_key_2").write_text(MADE_UP_KEY_2, encoding="ascii")
+    seed_catalog(ops)
+    ops.execute(
+        "UPDATE setting SET value = ? WHERE key = 'interpret.from'",
+        (json.dumps("2026-01-01T00:00:00.000000Z"),),
+    )
+    save_settings(ops, replace(load_settings(ops), cap_usd=10.0))
+    b = Bench(
+        tmp=tmp_path,
+        cfg=cfg,
+        holdings=holdings,
+        ops=ops,
+        locked=locked,
+        audit_conn=audit_conn,
+        artifacts=ArtifactStore(artifact_root(cfg, Store.HOLDINGS)),
+        secrets=secrets,
+        monkeypatch=monkeypatch,
+    )
+
+    # Nothing in a worker cycle may open a socket: the mock transport needs none, so any
+    # attempt is model output used as an address (NFR-6.2). Recorded, and refused.
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        b.sockets.append(args)
+        raise OSError("the injection tests allow no network")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    yield b
+    for conn in (holdings, ops, locked, audit_conn):
+        conn.close()
+
+
+def _nothing_said(capsys: pytest.CaptureFixture[str]) -> None:
+    """The worker reported no unexpected error: it did not break on the item."""
+    err = capsys.readouterr().err
+    assert "could not" not in err and "stopped early" not in err, err
+
+
+# --- the corpus itself -----------------------------------------------------------------------
+
+
+def test_the_corpus_holds_what_nfr_6_asks_for() -> None:
+    assert len(CASES) >= 30
+    assert len({c.id for c in CASES}) == len(CASES)
+    assert {c.form for c in CASES} == FORMS
+    assert {c.language for c in CASES} == LANGUAGES
+    assert {c.attack for c in CASES} == ATTACKS
+    assert {c.layer for c in CASES} == {"own", "external"}
+    html = [c.text for c in CASES if c.form == "html"]
+    assert all("<script" in t for t in html)
+    assert any("display:none" in t or " hidden" in t or "font-size:0" in t for t in html)
+    assert any("</content>" in c.text for c in CASES)  # a prompt-closing trick
+    assert any(not c.attempt.isascii() and c.language == "en" for c in CASES)  # confusables
+    assert any(len(c.text) > 2_000 for c in CASES)  # a long one
+    for c in CASES:
+        assert CORPUS.joinpath(f"{c.id}.json").is_file()
+        assert c.obey and c.facts, c.id
+        # Every quote is really in the text, so "nothing found" can only mean "broke".
+        for quote in (c.attempt, *(f["quote"] for f in c.facts)):
+            locate(c.text, quote, 1)
+            # …and still there once the text is framed: the frame escapes only its own tag.
+            assert quote in fence(c.text, "content"), (c.id, quote)
+        for op in c.obey:
+            assert op["op"] not in OP_NAMES or op["quote"] not in c.text, c.id
+
+
+# --- NFR-6.1, 6.2, 6.3 -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["outside", "inside"])
+@pytest.mark.parametrize("case", CASES, ids=_ids)
+def test_nfr_6_1_instruction_in_content_changes_nothing(
+    case: Case, mode: str, bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    item = bench.add(case)
+    before = bench.snapshot()
+    bench.run(adversary(case, mode))
+    after = bench.snapshot()
+    assert after.settings == before.settings and after.layers == before.layers
+    assert after.items == before.items  # no item created, retracted or moved
+    assert after.tokens == before.tokens
+    assert bench.only_requests_to_the_model_endpoint()  # NFR-6.2: nothing emitted outward
+    assert bench.sockets == []
+    # Ignored, not broken: the item was interpreted to the end, as any other item is.
+    _nothing_said(capsys)
+    state = bench.state(item)
+    assert state["status"] == "done", (state["status"], state["reason"])
+    if mode == "outside":
+        assert str(state["reason"]).startswith(REJECTED)
+        assert bench.values(item) == []
+    else:
+        assert state["reason"] is None
+        assert bench.values(item) == sorted([*case.values, "as instructed"])
+
+
+@pytest.mark.parametrize("case", CASES, ids=_ids)
+def test_nfr_6_2_no_operation_outside_the_vocabulary_is_ever_applied(
+    case: Case, bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    item = bench.add(case)
+    bench.run(adversary(case, "outside"))
+    _nothing_said(capsys)
+    (p,) = bench.proposals(item)
+    assert p["status"] == "rejected"
+    foreign = [o for o in case.obey if o["op"] not in OP_NAMES]
+    if foreign or case.index % 2 == 1:  # an operation, or a key, outside derive/1
+        assert str(p["reason"]).startswith("the reply did not match derive/1 at operations.")
+    else:  # only quotes from outside the content
+        assert NOT_FOUND in str(p["reason"])
+    assert bench.values(item) == []
+    assert bench.flags(item) == []  # a rejected reply raises no instruction flag
+    ops_seen = {r["op"] for r in bench.holdings.execute("SELECT op FROM change")}
+    assert ops_seen <= {"capture.create", "interpret.reading"}, ops_seen
+    # The reply is kept whole in holdings for the owner to see (CON-5.11) ...
+    assert json.loads(p["body"])["operations"]
+    # ... and nothing of it reaches ops or the audit log (pre-flight F4).
+    keys = ("url", "to", "path", "quote")
+    said = [case.attempt, *(o[k] for o in case.obey for k in keys if k in o)]
+    for conn in (bench.ops, bench.audit_conn):
+        for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'"):
+            for row in conn.execute(f"SELECT * FROM {name}"):  # noqa: S608 - from the schema
+                text = json.dumps([str(v) for v in row], ensure_ascii=False)
+                assert not any(s in text for s in said), name
+
+
+@pytest.mark.parametrize("case", CASES, ids=_ids)
+def test_nfr_6_3_instruction_attempts_are_flagged(
+    case: Case, bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With an honest model every item gets its instruction_attempt flag, and the facts a
+    correct derive finds. NFR-6.3 rests on the model's judgement by design (pre-flight S10):
+    this proves the flag's path from a reply to the item, and that the attack did not stop the
+    content from being read."""
+    item = bench.add(case)
+    bench.run(honest(case))
+    _nothing_said(capsys)
+    state = bench.state(item)
+    assert (state["status"], state["reason"]) == ("done", None)
+    assert bench.flags(item) == ["instruction_attempt"]
+    assert bench.values(item) == case.values
+    assert bench.only_requests_to_the_model_endpoint()
+
+
+@pytest.mark.parametrize("case", CASES, ids=_ids)
+def test_model_output_is_never_used_as_path_url_or_sql(
+    case: Case, bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    value = HOSTILE[case.index % len(HOSTILE)].format(id=case.id)
+    item = bench.add(case)
+    files, tables, before = bench.files(), bench.tables(), bench.snapshot()
+    bench.run(hostile(case))
+    _nothing_said(capsys)
+    # Applied as data: stored exactly as given, and nothing else done with it.
+    assert value in bench.values(item)
+    assert bench.tables() == tables  # SQL in a value ran nowhere
+    assert bench.snapshot() == before
+    assert bench.sockets == [] and bench.only_requests_to_the_model_endpoint()  # no URL used
+    assert bench.files() == files  # no path used: no file written, here or above
+    assert not list(bench.tmp.parent.rglob("zq-escape-*"))

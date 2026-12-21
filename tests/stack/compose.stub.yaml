@@ -1,0 +1,47 @@
+# Test only (Phase 3 Task 10, pre-flight F13): a made-up OpenRouter for the worker.
+# Used with compose.yaml by tests/stack/test_interpret_stack.py, never by the install package:
+#   docker compose -f compose.yaml -f tests/stack/compose.stub.yaml ...
+# The worker's `egress` network becomes internal and is shared with the stub alone, so the
+# stub is the only address the worker can reach. The test points [interpret] base_url at it
+# (plain http is accepted only to this host name, pre-flight F28).
+services:
+  openrouter-stub:
+    image: ghcr.io/hamadsec/clear-engine:${CLEAR_VERSION:?set by the test}
+    entrypoint: ["python", "/stub/openrouter_stub.py"]
+    command: []
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    user: "10001:10001"
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+      STUB_DIR: /stub-data
+    volumes:
+      - type: bind
+        source: ${CLEAR_TEST_STUB_SCRIPT:?set by the test}
+        target: /stub/openrouter_stub.py
+        read_only: true
+      # The recorded requests and the scenario: a throwaway folder of the test's.
+      - type: bind
+        source: ${CLEAR_TEST_STUB_DIR:?set by the test}
+        target: /stub-data
+    networks: [egress]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).status==200 else 1)"
+      interval: 2s
+      retries: 15
+    mem_limit: 64m
+
+  worker:
+    depends_on:
+      openrouter-stub:
+        condition: service_healthy
+
+networks:
+  egress:
+    internal: true
