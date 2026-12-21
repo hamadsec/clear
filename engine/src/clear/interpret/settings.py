@@ -8,6 +8,7 @@ import json
 import math
 import re
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, cast, get_args
@@ -183,11 +184,10 @@ def _stored(ops: sqlite3.Connection) -> dict[str, str]:
     return {str(r["key"]): str(r["value"]) for r in rows}
 
 
-def _decode(raw: str) -> Any:
-    try:
-        return json.loads(raw)
-    except ValueError:
-        raise _Damaged from None
+def _decode(raw: str | None) -> Any:
+    if raw is None:
+        raise _Damaged
+    return json.loads(raw)  # any error is turned into _Damaged by _parse
 
 
 def _points(raw: str | None) -> dict[Point, PointSetting]:
@@ -258,6 +258,16 @@ def _layers(raw: str | None) -> frozenset[Layer]:
     return cast(frozenset[Layer], layers)
 
 
+def _parse[T](parse: Callable[[str | None], T], raw: str | None) -> T:
+    """Run one setting's parser. Any exception at all (TypeError from an unhashable item,
+    OverflowError from a huge number, RecursionError from deep nesting, ...) means that setting
+    is damaged: no stored value can crash the worker."""
+    try:
+        return parse(raw)
+    except Exception as e:
+        raise _Damaged from e
+
+
 def load_settings(ops: sqlite3.Connection) -> InterpretSettings:
     """The settings as stored, with the defaults where unset.
 
@@ -267,8 +277,8 @@ def load_settings(ops: sqlite3.Connection) -> InterpretSettings:
     """
     stored = _stored(ops)
     try:
-        start = _decode(stored[K_FROM])
-    except KeyError, _Damaged:
+        start = _parse(_decode, stored.get(K_FROM))
+    except _Damaged:
         start = None
     if not isinstance(start, str):
         # Written by ops migration 0002 (pre-flight F10); a default here would move each load.
@@ -276,22 +286,22 @@ def load_settings(ops: sqlite3.Connection) -> InterpretSettings:
     damaged: list[str] = []
     all_off = False
     try:
-        points = _points(stored.get(K_POINTS))
+        points = _parse(_points, stored.get(K_POINTS))
     except _Damaged:
         damaged.append(DAMAGED_POINTS)
         points, all_off = dict(DEFAULTS), True
     try:
-        policy = _policy(stored.get(K_POLICY))
+        policy = _parse(_policy, stored.get(K_POLICY))
     except _Damaged:
         damaged.append(DAMAGED_POLICY)
         policy, all_off = DEFAULT_POLICY, True
     try:
-        cap = _cap(stored.get(K_CAP))
+        cap = _parse(_cap, stored.get(K_CAP))
     except _Damaged:
         damaged.append(DAMAGED_CAP)
         cap = None  # no cap set: nothing is sent (NFR-9.1)
     try:
-        layers = _layers(stored.get(K_LAYERS))
+        layers = _parse(_layers, stored.get(K_LAYERS))
     except _Damaged:
         damaged.append(DAMAGED_LAYERS)
         layers = frozenset()

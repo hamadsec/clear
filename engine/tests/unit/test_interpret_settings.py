@@ -311,3 +311,29 @@ def test_review_m2_any_damaged_setting_fails_closed_and_is_reported(
         assert s.layers == frozenset() and "layers" in s.damaged[0]
     save_settings(ops, replace(s, points=good.points))
     assert not load_settings(ops).damaged
+
+
+@pytest.mark.parametrize(
+    ("key", "raw", "closed"),
+    [
+        ("interpret.layers", "[[1]]", "layers"),  # unhashable: TypeError in frozenset
+        ("interpret.layers", '[{"a": 1}]', "layers"),
+        ("interpret.cap_usd", "1" * 400, "cap"),  # OverflowError in float
+        ("interpret.cap_usd", "[" * 100_000 + "]" * 100_000, "cap"),  # RecursionError
+        ("interpret.points", "[" * 100_000 + "]" * 100_000, "points"),
+        ("interpret.policy", '{"zdr": true, "data_collection": "deny", "ignore": [[1]]}', "policy"),
+        ("interpret.points", '{"read": {"model": [], "key_slot": {}, "enabled": true}}', "points"),
+    ],
+)
+def test_review_no_stored_value_can_crash_the_worker(
+    ops: sqlite3.Connection, key: str, raw: str, closed: str
+) -> None:
+    _store(ops, key, raw)
+    s = load_settings(ops)
+    assert len(s.damaged) == 1
+    if closed in ("points", "policy"):
+        assert _all_off(s)
+    elif closed == "cap":
+        assert s.cap_usd is None
+    else:
+        assert s.layers == frozenset()
