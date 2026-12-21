@@ -3,11 +3,14 @@ text through the standard library. Every hostile input is made up and generated 
 
 import ast
 import io
+import json
 import pyexpat
 import struct
+import subprocess
 import sys
 import time
 import traceback
+import tracemalloc
 import zipfile
 import zlib
 from dataclasses import replace
@@ -142,8 +145,17 @@ def text_page(writer: PdfWriter, text: str) -> None:
     page[NameObject("/Contents")] = writer._add_object(content)
 
 
-def image_page(writer: PdfWriter) -> None:
-    """A page that is only a picture: a 2x2 grey image, as a scanner would leave it."""
+def inline_image_page(writer: PdfWriter) -> None:
+    """A page whose only content is an inline 2x2 grey image (BI ... ID ... EI)."""
+    page = writer.add_blank_page(612, 792)
+    content = DecodedStreamObject()
+    content.set_data(b"q 500 0 0 700 50 50 cm BI /W 2 /H 2 /CS /G /BPC 8 ID \x00\x80\x80\xff EI Q")
+    page[NameObject("/Contents")] = writer._add_object(content)
+
+
+def image_page(writer: PdfWriter, caption: str = "") -> None:
+    """A page that is only a picture: a 2x2 grey image, as a scanner would leave it, with an
+    optional short typed caption."""
     page = writer.add_blank_page(612, 792)
     image = DecodedStreamObject()
     image.set_data(b"\x00\x80\x80\xff")
@@ -157,11 +169,24 @@ def image_page(writer: PdfWriter) -> None:
             NameObject("/BitsPerComponent"): NumberObject(8),
         }
     )
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
     page[NameObject("/Resources")] = DictionaryObject(
-        {NameObject("/XObject"): DictionaryObject({NameObject("/Im0"): writer._add_object(image)})}
+        {
+            NameObject("/XObject"): DictionaryObject(
+                {NameObject("/Im0"): writer._add_object(image)}
+            ),
+            NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)}),
+        }
     )
     content = DecodedStreamObject()
-    content.set_data(b"q 500 0 0 700 50 50 cm /Im0 Do Q")
+    text = f"BT /F1 12 Tf 72 30 Td ({caption}) Tj ET" if caption else ""
+    content.set_data(f"q 500 0 0 700 50 50 cm /Im0 Do Q {text}".encode("ascii"))
     page[NameObject("/Contents")] = writer._add_object(content)
 
 
@@ -195,12 +220,25 @@ def test_scanned_pdf_detected(tmp_path: Path) -> None:
     assert result.text.startswith("A made-up typed cover page")
 
 
-def test_a_page_with_under_20_characters_counts_as_scanned(tmp_path: Path) -> None:
+def test_a_short_page_counts_as_scanned_only_when_it_draws_an_image(tmp_path: Path) -> None:
+    # Review I1 (lead's ruling, against the brief's "< 20 characters"): a cover, a divider or a
+    # blank page draws no image, so it is not a scan, and the PDF is not sent to the scan model.
     w = PdfWriter()
-    text_page(w, "p. 1   of   2")  # 9 non-space characters: a page number, nothing else
-    image_page(w)
+    text_page(w, "A made-up typed page with plenty of text on it")
+    text_page(w, "Chapter 2")  # a divider: 8 non-space characters, no image
+    w.add_blank_page(612, 792)  # a blank page
+    result = pdf_text(write_pdf(tmp_path / "t.pdf", w))
+    assert (result.pages, result.scanned_pages) == (3, 0)
+    assert result.text.startswith("A made-up typed page")
+
+
+def test_a_short_page_with_an_image_counts_as_scanned(tmp_path: Path) -> None:
+    w = PdfWriter()
+    text_page(w, "A made-up typed page with plenty of text on it")
+    image_page(w, caption="p. 2")
+    inline_image_page(w)
     result = pdf_text(write_pdf(tmp_path / "n.pdf", w))
-    assert (result.pages, result.scanned_pages) == (2, 2)
+    assert (result.pages, result.scanned_pages) == (3, 2)
 
 
 def test_review_focus_2_encrypted_pdf_not_readable(tmp_path: Path) -> None:
@@ -300,7 +338,7 @@ def test_child_reply_that_is_not_ours_is_not_readable(
 def test_review_focus_2_pdf_decompression_bomb_is_contained(tmp_path: Path) -> None:
     """A page whose content stream inflates to 400 MB of zeros, from 400 KB. pypdf stops
     inflating at its own 75 MB limit, inside the child's 256 MiB address space; the parent
-    passes only the path. The page has no text, so it counts as scanned."""
+    passes only the path. The page has no text and no image: blank, not a scan."""
     w = PdfWriter()
     page = w.add_blank_page(612, 792)
     bomb = zlib.compressobj(9)
@@ -312,7 +350,7 @@ def test_review_focus_2_pdf_decompression_bomb_is_contained(tmp_path: Path) -> N
     page[NameObject("/Contents")] = w._add_object(stream)
     path = write_pdf(tmp_path / "bomb.pdf", w)
     assert path.stat().st_size < 1_000_000
-    assert pdf_text(path) == PdfText(text="", pages=1, scanned_pages=1)
+    assert pdf_text(path) == PdfText(text="", pages=1, scanned_pages=0)
 
 
 def test_review_focus_2_pdf_child_out_of_memory_is_too_large(
@@ -378,6 +416,9 @@ def test_pdf_child_imports_only_the_standard_library_and_pypdf() -> None:
         "sys",
         "pypdf",
         "__future__",
+        "typing",
+        "codecs",
+        "importlib",
     }
 
 
@@ -410,8 +451,6 @@ def test_pdf_child_is_first_for_the_oom_killer(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    import subprocess
-
     done = subprocess.run(  # noqa: S603
         [sys.executable, "-I", str(script), str(pdf), str(256 << 20), "300", "100"],
         capture_output=True,
@@ -641,3 +680,104 @@ def test_no_file_content_rides_along_a_not_readable(
         assert error.__context__ is None and error.__cause__ is None
         assert MARKER not in "".join(traceback.format_exception(error))
         assert MARKER not in repr(vars(error))
+
+
+# --- review fixes: nesting, the child's environment and reach --------------------------------
+
+
+@pytest.mark.parametrize("tag", ["w:p", "w:r", "a"])
+def test_review_c1_deeply_nested_docx_refused_fast_and_small(tmp_path: Path, tag: str) -> None:
+    """100,000 unclosed nested elements, 500 KB of XML in a few KB of zip: refused at the depth
+    bound, so neither expat's open-tag stack nor ours grows (the worker has 192 MB)."""
+    path = write_docx(tmp_path / "deep.docx", document_xml(f"<{tag}>" * 100_000))
+    assert path.stat().st_size < 50_000
+    tracemalloc.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(NotReadable) as e:
+            docx_text(path)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert e.value.reason == "too large or too complex to read"
+    assert time.monotonic() - started < 2
+    assert peak < 8 * 1024 * 1024, peak
+
+
+def test_docx_at_a_real_depth_is_read(tmp_path: Path) -> None:
+    # A table in a table in a text box: Word's real nesting is far under the bound.
+    inner = "<w:p><w:r><w:t>deep</w:t></w:r></w:p>"
+    for _ in range(20):
+        inner = f"<w:tbl><w:tr><w:tc>{inner}</w:tc></w:tr></w:tbl>"
+    assert docx_text(write_docx(tmp_path / "ok.docx", document_xml(inner))) == "deep"
+
+
+def test_docx_parse_time_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(readers, "DOCX_PARSE_SECONDS", 0)
+    path = write_docx(tmp_path / "t.docx", document_xml("<w:p/>" * 20_000))
+    with pytest.raises(NotReadable) as e:
+        docx_text(path)
+    assert e.value.reason == "too large or too complex to read"
+
+
+def test_pdf_child_gets_no_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Review M3: nothing of the worker's environment reaches the child.
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-made-up")
+    monkeypatch.setenv("CLEAR_MADE_UP_SECRET", "made-up")
+    fake_child(
+        tmp_path,
+        monkeypatch,
+        "import json, os\nprint(json.dumps({'error': 'unreadable', 'env': sorted(os.environ)}))\n",
+    )
+    seen = tmp_path / "seen.json"
+    real_parse = readers._parse_child
+
+    def keep(raw: bytes) -> PdfText:
+        seen.write_bytes(raw)
+        return real_parse(raw)
+
+    monkeypatch.setattr(readers, "_parse_child", keep)
+    with pytest.raises(NotReadable):
+        pdf_text(tmp_path / "any.pdf")
+    env = json.loads(seen.read_bytes())["env"]
+    assert set(env) <= {"LANG", "LC_CTYPE"}, env
+
+
+def test_pdf_child_cannot_open_a_file_or_socket_once_the_pdf_is_loaded(tmp_path: Path) -> None:
+    """Review M3: the child runs as the worker's user, so it could read the key file. Once the
+    PDF is loaded it seals itself (RLIMIT_NOFILE at its lowest free descriptor): pypdf then
+    cannot open any file, the key file included, nor a socket."""
+    secret = tmp_path / "made_up_key_file"
+    secret.write_text("sk-or-made-up", encoding="ascii")
+    w = PdfWriter()
+    text_page(w, "Made-up text long enough to count as a typed page")
+    pdf = write_pdf(tmp_path / "x.pdf", w)
+    child = (INTERPRET / "_pdf_child.py").read_text(encoding="utf-8")
+    probe = (
+        "        import socket\n"
+        "        _seal()\n"
+        "        for _try in (lambda: open(" + repr(str(secret)) + ").read(),\n"
+        "                     lambda: socket.socket()):\n"
+        "            try:\n"
+        "                _try()\n"
+        "                sys.stderr.write('open;')\n"
+        "            except OSError:\n"
+        "                sys.stderr.write('sealed;')\n"
+        "        sys.stderr.flush()\n"
+    )
+    assert child.count("        _seal()\n") == 1
+    script = tmp_path / "probe.py"
+    script.write_text(child.replace("        _seal()\n", probe), encoding="utf-8")
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-I", str(script), str(pdf), str(256 << 20), "300", "100", "60"],
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.stderr.decode() == "sealed;sealed;", done.stdout
+    assert json.loads(done.stdout)["text"].startswith("Made-up text")
+
+
+def test_pdf_child_seals_before_reading_pages() -> None:
+    source = (INTERPRET / "_pdf_child.py").read_text(encoding="utf-8")
+    assert source.index("_seal()\n") < source.index(".extract_text(")

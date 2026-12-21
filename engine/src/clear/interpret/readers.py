@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -34,6 +35,11 @@ PDF_CHILD_SECONDS = 60
 # hostile directory of millions of entries is never held in memory.
 DOCX_MAX_ENTRIES = 10_000
 DOCX_DIR_MAX_BYTES = 1024 * 1024
+# Element nesting in word/document.xml. Word's own is far under 100 (tables in text boxes);
+# past this, expat's open-tag stack would grow with the input inside the worker (review C1).
+DOCX_MAX_DEPTH = 256
+# Wall time for the in-process Word parse, checked between 64 KiB chunks.
+DOCX_PARSE_SECONDS = 30
 
 PDF_CHILD = Path(__file__).with_name("_pdf_child.py")
 WORD = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -118,7 +124,7 @@ def child_command(path: Path) -> list[str]:
 
 def pdf_text(path: Path) -> PdfText:
     """The text of a PDF, read by pypdf in a child process. Raises NotReadable."""
-    out_cap = TEXT_MAX_CHARS * 4 + 65536
+    out_cap = TEXT_MAX_CHARS * 6 + 65536  # JSON escaping: at worst 6 bytes a character
     # Output goes to an unnamed temporary file, not a pipe: the child's RLIMIT_FSIZE bounds it,
     # and the parent reads at most out_cap + 1 bytes. stderr (pypdf's warnings) is discarded.
     with tempfile.TemporaryFile() as out:
@@ -126,6 +132,8 @@ def pdf_text(path: Path) -> PdfText:
         try:
             returncode = subprocess.run(  # noqa: S603  our own script, by path, no shell
                 child_command(path),
+                # No environment from the worker (review M3); C.UTF-8 pins stdout's encoding.
+                env={"LANG": "C.UTF-8"},
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=subprocess.DEVNULL,
@@ -197,6 +205,10 @@ class _Refused(Exception):
     pass
 
 
+class _TooDeep(Exception):
+    pass
+
+
 class _WordText:
     """An ElementTree parser target that keeps only paragraph text. Nothing else is built, so
     memory follows the text kept (at most about `max_chars`), not the size of the XML."""
@@ -210,6 +222,7 @@ class _WordText:
         self.in_t = 0
         self.skip = 0
         self.done = False  # past the cap: nothing more is kept
+        self.depth = 0
 
     def _add(self, s: str) -> None:
         if self.open and not self.skip and self.size <= self.max_chars:
@@ -217,6 +230,9 @@ class _WordText:
             self.size += len(s)
 
     def start(self, tag: str, attrib: dict[str, str]) -> None:
+        self.depth += 1
+        if self.depth > DOCX_MAX_DEPTH:
+            raise _TooDeep
         if tag == _FALLBACK:
             self.skip += 1
         elif tag in _P:
@@ -229,6 +245,7 @@ class _WordText:
             self._add("\n")
 
     def end(self, tag: str) -> None:
+        self.depth -= 1
         if tag == _FALLBACK:
             self.skip -= 1
         elif tag in _P and self.open:
@@ -300,7 +317,7 @@ def docx_text(path: Path) -> str:
         return _docx_text(path)
     except NotReadable as e:
         reason = e.reason
-    except MemoryError:
+    except MemoryError, _TooDeep:
         reason = TOO_LARGE
     except (
         _Refused,
@@ -336,10 +353,11 @@ def _docx_text(path: Path) -> str:
             # engine image's expat is at least 2.7.2 (test_expat_is_safe_version).
             parser = ET.XMLParser(target=target)  # noqa: S314
             read = 0
+            deadline = time.monotonic() + DOCX_PARSE_SECONDS
             with z.open(info) as part:
                 while chunk := part.read(_READ_CHUNK):
                     read += len(chunk)
-                    if read > DOCX_XML_MAX_BYTES:
+                    if read > DOCX_XML_MAX_BYTES or time.monotonic() >= deadline:
                         raise NotReadable(TOO_LARGE)
                     parser.feed(chunk)
             parser.close()
