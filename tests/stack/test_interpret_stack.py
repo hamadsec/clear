@@ -1056,3 +1056,52 @@ def test_worker_memory_at_the_caps(writer: StubStack, tmp_path: Path) -> None:
     assert end_restarts == start_restarts, "the worker's container restarted"
     assert children["docx_hostile"]["rc"] == 3, children  # its own cap: "too large"
     assert children["pdf_30_pages"]["rc"] == 0 and children["docx_full_text"]["rc"] == 0
+
+
+# Runs in the worker's container, as a reading child would: marked first for the OOM killer
+# (oom_score_adj 1000), with or without the PDF child's address-space cap, it then asks for more
+# memory than the container has. Prints how it ended; a kill by the kernel prints nothing.
+GREEDY = """
+import resource, sys
+from clear.interpret.readers import PDF_CHILD_MEMORY
+with open('/proc/self/oom_score_adj', 'w') as f:
+    f.write('1000')
+if sys.argv[1] == 'capped':
+    resource.setrlimit(resource.RLIMIT_AS, (PDF_CHILD_MEMORY, PDF_CHILD_MEMORY))
+held = []
+try:
+    for _ in range(64):  # 64 x 8 MiB = 512 MiB, past the worker's whole limit
+        held.append(bytearray(8 * 1024 * 1024))
+except MemoryError:
+    print('memory-error', len(held) * 8)
+    sys.exit(3)
+print('never-stopped')
+"""
+
+
+@pytest.mark.pc
+def test_f17_at_the_final_caps_a_child_dies_not_the_worker(writer: StubStack) -> None:
+    """Pre-flight F17 at the limits set: with the worker holding what it keeps after a send at
+    the cap, a child past the container's limit is the one the kernel kills, and a child under
+    the PDF cap stops at that cap by itself. The worker goes on reading."""
+    s = writer.stack
+    c = s.client()
+    wait_for_memory("the F17 check")
+    voice = b"made-up m4a " + bytes(SEND_CAP - 12)
+    first = _capture_file(c, "made-up voice note", "audio/mp4", voice)
+    _wait(writer, lambda: _interpretation(c, first)["state"] == "done", "the voice note")
+    before, killed = restarts(s), oom_kills(s)
+    capped = s.compose("exec", "-T", "worker", "python", "-c", GREEDY, "capped")
+    print(f"capped child: rc {capped.returncode}, {capped.stdout.strip()}", flush=True)
+    assert capped.returncode == 3 and capped.stdout.startswith("memory-error"), capped.stdout
+    assert oom_kills(s) == killed  # its own cap stopped it, before the container's limit
+    greedy = s.compose("exec", "-T", "worker", "python", "-c", GREEDY, "uncapped")
+    print(f"uncapped child: rc {greedy.returncode}, oom kills +{oom_kills(s) - killed}", flush=True)
+    assert greedy.returncode == 137 and "never-stopped" not in greedy.stdout, greedy.stdout
+    assert oom_kills(s) == killed + 1
+    assert restarts(s) == before, "the worker's container restarted"
+    note = c.post("/v1/captures", data={"text": "Made-up note after the kill, about Tampere."})
+    assert note.status_code == 201, note.text
+    item = str(note.json()["id"])
+    _wait(writer, lambda: _interpretation(c, item)["state"] == "done", "a note after the kill")
+    assert restarts(s) == before

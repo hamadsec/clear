@@ -393,7 +393,7 @@ def test_limits_are_the_planned_values() -> None:
     assert readers.PDF_MAX_PAGES == 300
     assert readers.TEXT_MAX_CHARS == 1_000_000
     assert readers.DOCX_XML_MAX_BYTES == 30 * 1024 * 1024
-    assert readers.PDF_CHILD_MEMORY == 224 * 1024 * 1024  # Task 11, measured
+    assert readers.PDF_CHILD_MEMORY == 128 * 1024 * 1024  # the fix wave, measured
     assert readers.PDF_CHILD_SECONDS == 60
 
 
@@ -405,12 +405,12 @@ def test_read_child_runs_isolated_by_file_path(tmp_path: Path, kind: Any) -> Non
     assert command[:3] == [sys.executable, "-I", str(INTERPRET / "_read_child.py")]
     assert "-m" not in command
     assert command[3:5] == [kind, str(tmp_path / "x")]
-    assert json.loads(command[5])["memory"] in (224 << 20, 96 << 20)
+    assert json.loads(command[5])["memory"] in (128 << 20, 96 << 20)
 
 
 def test_word_child_memory_cap_sits_well_under_the_worker() -> None:
-    # Review C-A, Task 11: the Word child fits beside the worker's own peak (about 212 MB)
-    # under its 448 MB mem_limit (compose.yaml).
+    # Review C-A, Task 11: the Word child fits beside what the worker keeps (about 60 MB)
+    # under its 192 MB mem_limit (compose.yaml).
     assert readers.DOCX_CHILD_MEMORY == 96 * 1024 * 1024
     assert readers.DOCX_CHILD_SECONDS == 30
 
@@ -707,7 +707,7 @@ def test_no_file_content_rides_along_a_not_readable(
 @pytest.mark.parametrize("tag", ["w:p", "w:r", "a"])
 def test_review_c1_deeply_nested_docx_refused_fast_and_small(tmp_path: Path, tag: str) -> None:
     """100,000 unclosed nested elements, 500 KB of XML in a few KB of zip: refused at the depth
-    bound, so neither expat's open-tag stack nor ours grows (the worker has 448 MB)."""
+    bound, so neither expat's open-tag stack nor ours grows (the worker has 192 MB)."""
     path = write_docx(tmp_path / "deep.docx", document_xml(f"<{tag}>" * 100_000))
     assert path.stat().st_size < 50_000
     tracemalloc.start()

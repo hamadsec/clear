@@ -25,17 +25,18 @@ ChildKind = Literal["pdf", "docx"]
 PDF_MAX_PAGES = 300
 TEXT_MAX_CHARS = 1_000_000
 DOCX_XML_MAX_BYTES = 30 * 1024 * 1024
-# The PDF child's address space. Measured in Task 11 (docs/measurements.md): the worker itself
-# peaks at about 212 MiB reading a voice note at the 20 MiB send cap and keeps most of it, so a
-# child must fit beside that under the worker's 448 MiB limit: 448 - 212 leaves 236; 224 MiB,
-# a multiple of 32 below it. A made-up 30-page PDF needs about 72 MiB resident.
-PDF_CHILD_MEMORY = 224 * 1024 * 1024
+# The PDF child's address space. Measured in the Phase 3 fix wave (docs/measurements.md): with a
+# sent file streamed, the worker peaks at about 94 MB (a voice note at the 20 MiB send cap) and
+# keeps about 60 MB, so a child must fit beside that under the worker's 192 MB limit: 192 - 60
+# leaves 132; 128 MiB, a multiple of 32 below it. A made-up 30-page PDF needs about 72 MiB
+# resident. Past the cap the child alone fails ("too large or too complex to read").
+PDF_CHILD_MEMORY = 128 * 1024 * 1024
 PDF_CHILD_SECONDS = 60
 # The Word child's address space. It starts at about 24 MB (Python with zipfile and
 # ElementTree, measured in the engine image) and a streamed parse of a real document needs a few
-# MB more, plus the text kept (at most TEXT_MAX_CHARS). 96 MiB fits beside the worker's own peak
-# (about 212 MiB) under its 448 MiB limit, so a hostile file that fills it cannot take the
-# worker's container past its limit.
+# MB more, plus the text kept (at most TEXT_MAX_CHARS). 96 MiB fits beside the about 60 MB the
+# worker keeps under its 192 MB limit, so a hostile file that fills it cannot take the worker's
+# container past its limit.
 DOCX_CHILD_MEMORY = 96 * 1024 * 1024
 DOCX_CHILD_SECONDS = 30
 # A Word file's directory: a real one has tens of entries. Checked before zipfile lists it.

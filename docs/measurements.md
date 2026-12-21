@@ -67,7 +67,7 @@ These are the peak values from `docker stats`, sampled about every three seconds
 | web (Caddy) | 12 MB | 17 MB | 64 MB |
 | **Total** | **130 MB** | **181 MB** | **480 MB** |
 
-(The worker's 64 MB was Phase 1's, before it read anything. Phase 3 measures it reading and sets 448 MB: see "The worker as a writer" below.)
+(The worker's 64 MB was Phase 1's, before it read anything. Phase 3 measures it reading and sets 192 MB: see "The worker as a writer" below.)
 
 Each limit is twice the observed peak, rounded up to the next 32 MB, and never below 48 MB. The backup peak above was measured between backups. The rerun below shows that backups also fit within 64 MB. The `restore` service runs only by hand with the stack stopped, so this test did not measure it; it keeps its 256 MB.
 
@@ -219,40 +219,45 @@ The same backlog (284 items to read) was imported, and the worker was killed wit
 
 ### The worker's memory, and the reading children at their caps (pre-flight F17)
 
-The worker read made-up files one at a time while its container's own cgroup was sampled every 0.1 s (`memory.current`). `docker stats`, sampled about once a second, misses short peaks: it showed 36 MB where the cgroup showed 68 MB on the PDF. Each reading child was also run alone in the worker's container with the worker's own command and caps, and its peak resident memory read from `getrusage`.
+The worker read made-up files one at a time while its container's own cgroup was sampled every 0.1 s (`memory.current`). `docker stats`, sampled about once a second, misses short peaks: it showed 36 MB where the cgroup showed 88 MB on the PDF. Each reading child was also run alone in the worker's container with the worker's own command and caps, and its peak resident memory read from `getrusage`.
 
-Measured with the worker's limit lifted to 512 MB for that run only, so no peak was cut off (host free 1.53 GiB):
+**First measured (Task 11), then fixed.** At first the worker held about 9 times a file it sent (the file, its base64 text, the data URL, the JSON text and the JSON bytes) and kept about 200 MB afterwards: 212 MB reading a 20 MiB voice note, so its limit went to 448 MB. The Phase 3 fix wave writes a request body as it is sent, 256 KiB of base64 at a time, and drops the file once the call returns. Measured again on 2026-12-21:
 
-| The worker reads | Worker container peak | Result |
-|---|---|---|
-| idle | 12 MB | |
-| a 30-page PDF (2.1 MB) | 68 MB | done, 80 facts |
-| a 12 MB photo | 112 MB | done |
-| a 20 MiB image (the send cap) | 186 MB | done |
-| a 20 MiB voice note (the send cap) | **212 MB** | done |
-| a PDF that inflates to 350 MB | 413 MB (212 kept from before, plus the child) | nothing to read |
-| a Word file of 1,000,000 characters | 227 MB | done, text cut at the cap |
-| a hostile Word file (2.4 million attributes) | 100 MB | "too large or too complex to read" |
+| The worker reads | Peak, limit lifted to 512 MB (host free 1.82 GiB) | Peak at the final 192 MB limit (host free 1.66 GiB) | Before the fix (Task 11) | Result |
+|---|---|---|---|---|
+| idle | 39 MB | | 12 MB | |
+| a 30-page PDF (2.1 MB) | 79 MB | 88 MB | 68 MB | done, 80 facts |
+| a 12 MB photo | 53 MB | 50 MB | 112 MB | done |
+| a 20 MiB image (the send cap) | 74 MB | 70 MB | 186 MB | done |
+| a 20 MiB voice note (the send cap) | **94 MB** | 90 MB | 212 MB | done |
+| a PDF that inflates to 350 MB | 266 MB (the child at the old 224 MiB cap) | 165 MB | 413 MB | nothing to read |
+| a Word file of 1,000,000 characters | 107 MB | 104 MB | 227 MB | done, text cut at the cap |
+| a hostile Word file (2.4 million attributes) | 98 MB | 94 MB | 100 MB | "too large or too complex to read" |
 
-| The child alone | Peak resident | Exit | Output it left in `/tmp` |
+(The idle figure was taken after the children below had run in the same container, so it includes some of their page cache.)
+
+| The child alone, at the final caps | Peak resident | Exit | Output it left in `/tmp` |
 |---|---|---|---|
 | PDF, 30 pages | 72 MB | 0 | 100 KB |
-| PDF bomb | 174 to 220 MB | 0 (pypdf's own inflate limits stop it first) | 58 to 70 B |
+| PDF bomb | 107 MB (203 MB under the old 224 MiB cap) | 0 (pypdf's own inflate limits stop it first) | 58 B |
 | Word, 1,000,000 characters | 46 MB | 0 | **1.47 MB**, the largest measured |
-| Word, hostile | 59 MB | 3, "too large" | 0 |
+| Word, hostile | 58 MB | 3, "too large" | 0 |
 
 The child's output goes to a temporary file in the worker's `/tmp`, which is memory (tmpfs). It is at most about 5.8 MiB (the child's own output cap), and the worker then reads it once into memory.
 
-**The worker keeps what it used.** Sending a 20 MiB file, the worker holds about 9 times the file in memory (base64, the JSON body and the HTTP client's copies), and afterwards it keeps about 200 MB of it: the next reads started from there. So a reading child must fit beside about 212 MB of the worker's own.
-
-**At the cap, the kernel kills the child, not the worker.** In a first run with the old 192 MB limit, the worker reached the limit sending the 20 MiB image and voice note and still finished both. Then, reading the PDF bomb with that memory still held, the kernel's OOM killer killed one process in the worker's container. The child is marked first to go (`oom_score_adj` 1000). The worker was not restarted, its start time did not change, it marked the PDF "too large or too complex to read", and it went on to read the next file.
+**What the worker keeps.** After a send at the cap the worker's container holds about 60 MB (the 350 MB PDF peaked at 165 MB: about 60 MB of the worker's own beside the child's 107 MB).
 
 **The limits set.**
 
-- **Worker `mem_limit` 448 MB** (was 192 MB): twice the worker's own peak of 212 MB, rounded up to the next 32 MB, never below 96 MB.
-- **PDF child cap lowered to 224 MiB** (was 256 MiB), so it fits beside the worker's 212 MB under 448 MB. The 30-page PDF needs 72 MB.
+- **Worker `mem_limit` 192 MB** (was 448 MB): twice the peak of the four files the rule names (the voice note, 94 MB), rounded up to the next 32 MB, never below 96 MB. The Word file of 1,000,000 characters (107 MB) also fits.
+- **PDF child cap 128 MiB** (was 224 MiB), so it fits beside the about 60 MB the worker keeps under 192 MB. The 30-page PDF needs 72 MB resident and reads. A child capped at 128 MiB could hold 72 MiB of data on top of Python before its own cap stopped it, so a real PDF much heavier than the made-up 30-page one may now be marked "too large or too complex to read" where it read before.
 - **Word child cap stays 96 MiB.**
 
-The capture and kill runs above ran with these limits.
+**At the final caps, a child dies and the worker does not** (`::test_f17_at_the_final_caps_a_child_dies_not_the_worker`, 2026-12-21, host free 2.02 GiB). With the worker holding what it keeps after reading a 20 MiB voice note, a process in the worker's container marked as a reading child is (`oom_score_adj` 1000):
 
-This raises the stack's allowed total by 256 MB, for one reason: the worker holds a sent file many times over and does not give the memory back. That is carried as an engine fix to the end of Phase 3. Once a send streams the file, or the memory is given back, this limit should come back down.
+- under the PDF child's address-space cap, stopped by that cap (a memory error, exit 3, after 72 MiB) with no OOM kill in the container;
+- without the cap, asking for 512 MB, killed by the kernel (exit 137, one OOM kill in the worker's cgroup). The worker's container was not restarted, its start time did not change, and it read the next note.
+
+In Task 11's first run, at the old 192 MB limit with the worker near that limit after its sends, the same happened to the real PDF child reading the 350 MB PDF.
+
+**Not rerun at 192 MB.** The capture and kill runs above (two and three writers, five kills) ran at the 448 MB limit, before the fix; they were not repeated at 192 MB. The worker's peaks in those runs (62 MB in `docker stats`) were under the new limit.
