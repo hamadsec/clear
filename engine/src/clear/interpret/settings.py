@@ -8,7 +8,7 @@ import json
 import math
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, cast, get_args
 
@@ -63,6 +63,9 @@ class InterpretSettings:
     cap_usd: float | None  # None: no cap set -> nothing is sent (NFR-9.1)
     layers: frozenset[Layer]  # FR-11.3, FR-19.4
     interpret_from: str  # items recorded before it are 'held' until queued
+    # Plain sentences, one per stored setting found damaged. Each damaged setting fails closed
+    # (nothing sent, nothing read); saving valid settings repairs it. Never written by a save.
+    damaged: tuple[str, ...] = ()
 
 
 # Defaults under owner decision D1 (b), 2026-12-21: zero data retention, no data collection,
@@ -116,15 +119,17 @@ def _check_point(point: str, p: PointSetting) -> None:
         raise ValueError(f"{point} must be switched on or off")
 
 
-def _check(s: InterpretSettings) -> None:
-    if not isinstance(s.points, dict) or set(s.points) != set(POINTS):
+def _check_points(points: object) -> None:
+    if not isinstance(points, dict) or set(points) != set(POINTS):
         raise ValueError(f"settings are needed for every point: {', '.join(POINTS)}")
     for point in POINTS:
-        p = s.points[point]
+        p = points[point]
         if not isinstance(p, PointSetting):
             raise ValueError(f"the setting for point {point} is not a point setting")
         _check_point(point, p)
-    pol = s.policy
+
+
+def _check_policy(pol: ProviderPolicy) -> None:
     if not isinstance(pol.zdr, bool):
         raise ValueError("zero data retention must be on or off")
     if pol.data_collection not in ("allow", "deny"):
@@ -136,7 +141,9 @@ def _check(s: InterpretSettings) -> None:
             "each provider to avoid must be an OpenRouter provider name like 'z-ai': "
             "lower-case letters, digits and dashes"
         )
-    cap = s.cap_usd
+
+
+def _check_cap(cap: object) -> None:
     if cap is not None and (
         isinstance(cap, bool)
         or not isinstance(cap, int | float)
@@ -144,65 +151,159 @@ def _check(s: InterpretSettings) -> None:
         or not 0 <= cap <= CAP_MAX_USD
     ):
         raise ValueError(f"the monthly limit must be between 0 and {CAP_MAX_USD:g} US dollars")
-    if not isinstance(s.layers, frozenset) or not s.layers <= READABLE_LAYERS:
+
+
+def _check_layers(layers: object) -> None:
+    if not isinstance(layers, frozenset) or not layers <= READABLE_LAYERS:
         raise ValueError("a model may read only the own and external layers")
+
+
+def _check(s: InterpretSettings) -> None:
+    _check_points(s.points)
+    _check_policy(s.policy)
+    _check_cap(s.cap_usd)
+    _check_layers(s.layers)
 
 
 # --- the ops store ---------------------------------------------------------------------------
 
+_UNTIL_SAVED = "until the settings are saved again"
+DAMAGED_POINTS = f"the stored point settings are damaged, so every point is off {_UNTIL_SAVED}"
+DAMAGED_POLICY = f"the stored provider policy is damaged, so every point is off {_UNTIL_SAVED}"
+DAMAGED_CAP = f"the stored monthly limit is damaged, so nothing is sent {_UNTIL_SAVED}"
+DAMAGED_LAYERS = f"the stored permitted layers are damaged, so no layer is read {_UNTIL_SAVED}"
 
-def _stored(ops: sqlite3.Connection) -> dict[str, Any]:
+
+class _Damaged(Exception):
+    """A stored value that does not parse or would not pass `save_settings`."""
+
+
+def _stored(ops: sqlite3.Connection) -> dict[str, str]:
     rows = ops.execute("SELECT key, value FROM setting WHERE key LIKE 'interpret.%'").fetchall()
-    return {str(r["key"]): json.loads(r["value"]) for r in rows}
+    return {str(r["key"]): str(r["value"]) for r in rows}
 
 
-def _point(point: Point, raw: object) -> PointSetting:
-    default = DEFAULTS[point]
-    if not isinstance(raw, dict):
-        raise ValueError(f"the stored setting for point {point} is damaged")
-    return PointSetting(
-        model=raw.get("model", default.model),
-        key_slot=raw.get("key_slot", default.key_slot),
-        enabled=raw.get("enabled", default.enabled),
-        scan_model=raw.get("scan_model", default.scan_model) if point == "read" else None,
+def _decode(raw: str) -> Any:
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise _Damaged from None
+
+
+def _points(raw: str | None) -> dict[Point, PointSetting]:
+    if raw is None:
+        return dict(DEFAULTS)
+    value = _decode(raw)
+    if not isinstance(value, dict):
+        raise _Damaged
+    points = dict(DEFAULTS)  # a point added by a later release starts at its default
+    for point in POINTS:
+        if point not in value:
+            continue
+        v = value[point]
+        # Every field save_settings writes must be there: a missing `enabled` never means on.
+        if not isinstance(v, dict) or not {"model", "key_slot", "enabled"} <= v.keys():
+            raise _Damaged
+        points[point] = PointSetting(
+            model=v["model"],
+            key_slot=v["key_slot"],
+            enabled=v["enabled"],
+            scan_model=v.get("scan_model") if point == "read" else None,
+        )
+    try:
+        _check_points(points)
+    except ValueError:
+        raise _Damaged from None
+    return points
+
+
+def _policy(raw: str | None) -> ProviderPolicy:
+    if raw is None:
+        return DEFAULT_POLICY
+    value = _decode(raw)
+    if not isinstance(value, dict) or set(value) != {"zdr", "data_collection", "ignore"}:
+        raise _Damaged
+    if not isinstance(value["ignore"], list):
+        raise _Damaged
+    policy = ProviderPolicy(
+        zdr=value["zdr"], data_collection=value["data_collection"], ignore=tuple(value["ignore"])
     )
+    try:
+        _check_policy(policy)
+    except ValueError:
+        raise _Damaged from None
+    return policy
+
+
+def _cap(raw: str | None) -> float | None:
+    value = None if raw is None else _decode(raw)
+    try:
+        _check_cap(value)
+    except ValueError:
+        raise _Damaged from None
+    return None if value is None else float(value)
+
+
+def _layers(raw: str | None) -> frozenset[Layer]:
+    if raw is None:
+        return DEFAULT_LAYERS
+    value = _decode(raw)
+    if not isinstance(value, list):
+        raise _Damaged
+    layers = frozenset(value)
+    try:
+        _check_layers(layers)
+    except ValueError:
+        raise _Damaged from None
+    return cast(frozenset[Layer], layers)
 
 
 def load_settings(ops: sqlite3.Connection) -> InterpretSettings:
-    """The settings as stored, with the defaults where unset. Raises ValueError if a stored
-    value would not pass `save_settings`, so a damaged setting is never acted on."""
+    """The settings as stored, with the defaults where unset.
+
+    A damaged stored value is never acted on, and never replaced by a default that would send
+    more: it fails closed (every point off, no layer read, or no cap) and is named in
+    `damaged`, for the status and the settings read to show. Saving valid settings repairs it.
+    """
     stored = _stored(ops)
-    start = stored.get(K_FROM)
+    try:
+        start = _decode(stored[K_FROM])
+    except KeyError, _Damaged:
+        start = None
     if not isinstance(start, str):
         # Written by ops migration 0002 (pre-flight F10); a default here would move each load.
         raise RuntimeError("the ops store has not been migrated: interpret.from is missing")
-    raw_points = stored.get(K_POINTS, {})
-    raw_points = raw_points if isinstance(raw_points, dict) else {}
-    points = {p: _point(p, raw_points[p]) if p in raw_points else DEFAULTS[p] for p in POINTS}
-    raw_policy = stored.get(K_POLICY)
-    if raw_policy is None:
-        policy = DEFAULT_POLICY
-    elif isinstance(raw_policy, dict) and isinstance(raw_policy.get("ignore"), list):
-        policy = ProviderPolicy(
-            zdr=raw_policy.get("zdr", DEFAULT_POLICY.zdr),
-            data_collection=raw_policy.get("data_collection", DEFAULT_POLICY.data_collection),
-            ignore=tuple(raw_policy["ignore"]),
-        )
-    else:
-        raise ValueError("the stored provider policy is damaged")
-    raw_layers = stored.get(K_LAYERS)
-    if raw_layers is None:
-        layers = DEFAULT_LAYERS
-    elif isinstance(raw_layers, list):
-        layers = cast(frozenset[Layer], frozenset(raw_layers))  # checked below
-    else:
-        raise ValueError("the stored permitted layers are damaged")
+    damaged: list[str] = []
+    all_off = False
+    try:
+        points = _points(stored.get(K_POINTS))
+    except _Damaged:
+        damaged.append(DAMAGED_POINTS)
+        points, all_off = dict(DEFAULTS), True
+    try:
+        policy = _policy(stored.get(K_POLICY))
+    except _Damaged:
+        damaged.append(DAMAGED_POLICY)
+        policy, all_off = DEFAULT_POLICY, True
+    try:
+        cap = _cap(stored.get(K_CAP))
+    except _Damaged:
+        damaged.append(DAMAGED_CAP)
+        cap = None  # no cap set: nothing is sent (NFR-9.1)
+    try:
+        layers = _layers(stored.get(K_LAYERS))
+    except _Damaged:
+        damaged.append(DAMAGED_LAYERS)
+        layers = frozenset()
+    if all_off:
+        points = {p: replace(v, enabled=False) for p, v in points.items()}
     s = InterpretSettings(
         points=points,
         policy=policy,
-        cap_usd=stored.get(K_CAP),
+        cap_usd=cap,
         layers=layers,
         interpret_from=start,
+        damaged=tuple(damaged),
     )
     _check(s)
     return s
@@ -210,7 +311,8 @@ def load_settings(ops: sqlite3.Connection) -> InterpretSettings:
 
 def save_settings(ops: sqlite3.Connection, s: InterpretSettings) -> None:
     """Validate and store every interpretation setting in one transaction. Refusals are
-    ValueError with a plain sentence, and then nothing is written. The caller is the api."""
+    ValueError with a plain sentence, and then nothing is written. The caller is the api.
+    Every interpretation setting but `interpret.from` is rewritten, which repairs any damage."""
     _check(s)
     points = {
         p: {"model": v.model, "key_slot": v.key_slot, "enabled": v.enabled}
@@ -245,20 +347,33 @@ def save_settings(ops: sqlite3.Connection, s: InterpretSettings) -> None:
 # --- keys ------------------------------------------------------------------------------------
 
 
-def read_key(slot: KeySlot, root: Path = Path("/run/secrets")) -> str | None:
-    """The key in `slot`, stripped; an empty or missing file means no key (FR-19.6).
-
-    The key is never put in an error message, a log, ops or the audit log."""
+def _load_key(slot: KeySlot, root: Path) -> tuple[str | None, str | None]:
+    """(key, None), or (None, a plain reason). The reason never holds any byte of the file."""
     try:
         raw = (root / KEY_FILES[slot]).read_bytes()
     except FileNotFoundError:
-        return None
+        raw = b""
+    except OSError:  # unreadable by the worker's user, a folder, an I/O error
+        return None, f"the {slot} key file cannot be read by Clear: check its permissions"
     try:
         key = raw.decode("ascii").strip()
     except UnicodeDecodeError:
-        raise ValueError(f"the {slot} key file is not plain text") from None
+        return None, f"the {slot} key file is not plain text"
     if not key:
-        return None
+        return None, f"there is no key in the {slot} slot"
     if not key.isprintable() or any(c.isspace() for c in key):
-        raise ValueError(f"the {slot} key file must hold the key alone, on one line")
-    return key
+        return None, f"the {slot} key file must hold the key alone, on one line"
+    return key, None
+
+
+def read_key(slot: KeySlot, root: Path = Path("/run/secrets")) -> str | None:
+    """The key in `slot`, stripped. An empty or missing file means no key (FR-19.6); so does
+    one that cannot be read or is not a single line, with the reason from `key_problem`.
+
+    Never raises, and the key is never put in a message, a log, ops or the audit log."""
+    return _load_key(slot, root)[0]
+
+
+def key_problem(slot: KeySlot, root: Path = Path("/run/secrets")) -> str | None:
+    """Why `slot` has no usable key, as a plain sentence; None when it has one."""
+    return _load_key(slot, root)[1]

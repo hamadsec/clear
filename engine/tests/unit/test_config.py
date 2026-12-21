@@ -143,6 +143,15 @@ def test_interpret_base_url_takes_https_or_a_compose_service(
         "http://example.invalid/api/v1",  # plain http off the Compose network: the key in clear
         "http://127.0.0.1:8080/api/v1",
         "http://[::1]:8080/api/v1",
+        # Dotless numeric hosts the resolver reads as IPv4 addresses (pre-flight F28 review M1).
+        "http://134744072/api/v1",
+        "http://0x7f000001/api/v1",
+        "http://017700000001/api/v1",
+        "http://0x08.0x08.0x08.0x08/api/v1",
+        "http://[::ffff:808:808]/api/v1",
+        # A dotless name that is not the stub can still resolve outside Compose (search domains).
+        "http://localhost:8080/api/v1",
+        "http://evil:8080/api/v1",
         "ftp://openrouter.ai/api/v1",
         "https:///api/v1",
         "https://user:pw@openrouter.ai/api/v1",

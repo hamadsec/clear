@@ -1,5 +1,7 @@
 """Model settings per point, the provider policy, the cap, permitted layers and the key slots."""
 
+import json
+import os
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
@@ -14,6 +16,7 @@ from clear.interpret.settings import (
     InterpretSettings,
     PointSetting,
     ProviderPolicy,
+    key_problem,
     load_settings,
     read_key,
     save_settings,
@@ -66,8 +69,9 @@ def test_fr_19_5_a_stored_layer_outside_own_and_external_is_never_loaded(
     ops.execute(
         "INSERT INTO setting (key, value) VALUES ('interpret.layers', '[\"own\", \"locked\"]')"
     )
-    with pytest.raises(ValueError, match="own and external"):
-        load_settings(ops)
+    s = load_settings(ops)
+    assert s.layers == frozenset()  # fails closed: no layer is read
+    assert any("layers" in d for d in s.damaged)
 
 
 def test_fr_19_6_empty_key_file_is_no_key(tmp_path: Path) -> None:
@@ -85,16 +89,36 @@ def test_read_key_strips_and_reads_each_slot_from_its_own_secret(tmp_path: Path)
 
 
 @pytest.mark.parametrize("raw", [b"made-up\xffkey", b"made-up key", b"made-up\nkey"])
-def test_a_key_file_that_is_not_one_plain_line_is_refused_without_showing_it(
+def test_a_key_file_that_is_not_one_plain_line_is_no_key_with_a_plain_reason(
     tmp_path: Path, raw: bytes
 ) -> None:
     (tmp_path / "openrouter_key").write_bytes(raw)
-    with pytest.raises(ValueError) as e:
-        read_key("main", tmp_path)
-    assert "made-up" not in str(e.value)
-    # No chained decode error either: its message would quote bytes of the file.
-    assert e.value.__cause__ is None
-    assert e.value.__context__ is None or e.value.__suppress_context__
+    assert read_key("main", tmp_path) is None
+    reason = key_problem("main", tmp_path)
+    assert reason is not None
+    assert "main key file" in reason
+    assert "made-up" not in reason
+
+
+def test_key_problem_names_no_key_and_nothing_for_a_good_key(tmp_path: Path) -> None:
+    assert key_problem("second", tmp_path) == "there is no key in the second slot"
+    (tmp_path / "openrouter_key").write_text("\n", encoding="ascii")
+    assert key_problem("main", tmp_path) == "there is no key in the main slot"
+    (tmp_path / "openrouter_key").write_text(MADE_UP_KEY, encoding="ascii")
+    assert key_problem("main", tmp_path) is None
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file; the dev image runs as 10001")
+def test_a_key_file_the_worker_cannot_read_is_no_key_not_a_crash(tmp_path: Path) -> None:
+    path = tmp_path / "openrouter_key"
+    path.write_text(MADE_UP_KEY, encoding="ascii")
+    path.chmod(0o000)
+    try:
+        assert read_key("main", tmp_path) is None
+        reason = key_problem("main", tmp_path)
+        assert reason == "the main key file cannot be read by Clear: check its permissions"
+    finally:
+        path.chmod(0o600)
 
 
 def test_nfr_9_1_no_cap_set_means_nothing_is_sent(ops: sqlite3.Connection) -> None:
@@ -211,3 +235,79 @@ def test_other_settings_are_left_alone(ops: sqlite3.Connection) -> None:
     save_settings(ops, replace(load_settings(ops), cap_usd=10.0))
     (raw,) = ops.execute("SELECT value FROM setting WHERE key = 'help.route'").fetchone()
     assert raw == '{"made": "up"}'
+
+
+def _store(ops: sqlite3.Connection, key: str, raw: str) -> None:
+    ops.execute(
+        "INSERT INTO setting (key, value) VALUES (?, ?) "
+        "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        (key, raw),
+    )
+
+
+def _turned_off(ops: sqlite3.Connection) -> InterpretSettings:
+    s = load_settings(ops)
+    points = dict(s.points)
+    points["transcribe"] = replace(points["transcribe"], enabled=False)
+    save_settings(ops, replace(s, points=points))
+    return load_settings(ops)
+
+
+def _all_off(s: InterpretSettings) -> bool:
+    return not any(p.enabled for p in s.points.values())
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "[]",  # not an object
+        "{not json",
+        '"text"',
+        json.dumps({"transcribe": {"model": "google/gemini-4-hydrogen", "key_slot": "main"}}),
+        json.dumps({"transcribe": {"model": "BAD", "key_slot": "main", "enabled": False}}),
+        json.dumps({"transcribe": "off"}),
+    ],
+)
+def test_review_m2_damaged_point_settings_fail_closed(ops: sqlite3.Connection, raw: str) -> None:
+    s = _turned_off(ops)
+    assert s.points["transcribe"].enabled is False and not s.damaged
+    _store(ops, "interpret.points", raw)
+    damaged = load_settings(ops)
+    assert _all_off(damaged)  # never back on: nothing is sent
+    assert damaged.damaged == (
+        "the stored point settings are damaged, so every point is off until the settings "
+        "are saved again",
+    )
+    # Saving valid settings repairs it.
+    save_settings(ops, s)
+    repaired = load_settings(ops)
+    assert repaired == s and not repaired.damaged
+
+
+@pytest.mark.parametrize(
+    ("key", "raw", "closed"),
+    [
+        ("interpret.policy", '{"zdr": "yes", "data_collection": "deny", "ignore": []}', "policy"),
+        ("interpret.policy", "{broken", "policy"),
+        ("interpret.cap_usd", '"ten"', "cap"),
+        ("interpret.cap_usd", "-5", "cap"),
+        ("interpret.layers", '"own"', "layers"),
+        ("interpret.layers", '["own", "locked"]', "layers"),
+    ],
+)
+def test_review_m2_any_damaged_setting_fails_closed_and_is_reported(
+    ops: sqlite3.Connection, key: str, raw: str, closed: str
+) -> None:
+    good = load_settings(ops)
+    _store(ops, key, raw)
+    s = load_settings(ops)
+    assert len(s.damaged) == 1
+    if closed == "policy":
+        assert _all_off(s) and s.policy == good.policy  # strictest policy, nothing sent
+        assert "provider policy" in s.damaged[0]
+    elif closed == "cap":
+        assert s.cap_usd is None and "monthly limit" in s.damaged[0]  # no cap: nothing sent
+    else:
+        assert s.layers == frozenset() and "layers" in s.damaged[0]
+    save_settings(ops, replace(s, points=good.points))
+    assert not load_settings(ops).damaged

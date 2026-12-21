@@ -36,5 +36,5 @@
 
 [interpret]
 # Where model calls are sent. For tests only: leave it as it is. Clear accepts only an
-# https:// address, or http:// to a Compose service name.
+# https:// address; plain http:// only to the test stub, openrouter-stub.
 # base_url = "https://openrouter.ai/api/v1"

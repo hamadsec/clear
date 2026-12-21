@@ -13,6 +13,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 MAX_UPLOAD_MB_CEILING = 60
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+# The one host the key may reach over plain http: the stack tests' stub, a Compose service on an
+# internal network. Any other dotless name could be a numeric IPv4 form or resolve through a
+# DNS search domain, so it is refused (Task 2 review M1).
+PLAIN_HTTP_HOSTS = frozenset({"openrouter-stub"})
 
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
@@ -62,12 +66,12 @@ _INT_FIELDS = {
 
 
 def _check_base_url(where: str, value: str) -> None:
-    """The key goes only to its provider (FR-19.3, pre-flight F28): https, or plain http to a
-    Compose service name (no dot, so never a host on the internet or an IP address)."""
+    """The key goes only to its provider (FR-19.3, pre-flight F28): https, or plain http only
+    to the stack tests' stub service. The value is not repeated: it could hold a password."""
     refusal = ConfigError(
-        f"{where} must be an https:// address, or http:// to a Compose service name such as "
-        "openrouter-stub, with no user name, query or fragment"
-    )  # The value is not repeated: it could hold a password.
+        f"{where} must be an https:// address (plain http:// only to the test stub "
+        "openrouter-stub), with no user name, query or fragment"
+    )
     try:
         url = urlsplit(value)
         host = url.hostname or ""
@@ -78,8 +82,8 @@ def _check_base_url(where: str, value: str) -> None:
         raise refusal
     if url.query or url.fragment or "@" in url.netloc:
         raise refusal
-    to_a_service = url.scheme == "http" and "." not in host and ":" not in host
-    if url.scheme != "https" and not to_a_service:
+    to_the_stub = url.scheme == "http" and host in PLAIN_HTTP_HOSTS
+    if url.scheme != "https" and not to_the_stub:
         raise refusal
 
 
