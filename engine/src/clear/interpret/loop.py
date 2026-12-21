@@ -111,6 +111,11 @@ CHUNKS_CUT = (
 )
 REJECTED = "one interpretation was rejected: "
 UNEXPECTED = "an unexpected error stopped this item"
+# An attempt is counted when an item is taken, before any paid step (review I1), so an item
+# that stops the worker itself (out of memory, a crash) backs off and in the end gives up.
+INTERRUPTED = "reading stopped part-way through; it is tried again later"
+CRASHED = "stopped the reader each time it was tried"
+SETTINGS_BUSY = "the interpretation settings could not be read just now; trying again next cycle"
 
 # The worker's status, recorded in its run rows for the api to show (Task 9).
 READY = "ready"
@@ -232,12 +237,64 @@ def interpret_cycle(
         return "idle"
     c.tried.add(item_id)
     c.items += 1
-    job = _Job(cfg, holdings, artifacts, ops, audit, or_, s, now, c, item_id)
+    prior = _claim(holdings, item_id, now)
+    if prior is None:  # gone, or given up after stopping the reader each time
+        return "did_one"
+    job = _Job(cfg, holdings, artifacts, ops, audit, or_, s, now, c, item_id, *prior)
     pause = job.run()
     if pause is not None:
         c.status = pause
         return "paused"
     return "did_one"
+
+
+def _claim(
+    holdings: sqlite3.Connection, item_id: str, now: datetime
+) -> tuple[int, str | None, str | None] | None:
+    """Count an attempt for the item and push its next try back, in its own committed write,
+    before anything is read or sent (review I1). Should the worker die on the item, the item is
+    then not first again at the restart: it waits its backoff, the next item goes on, and after
+    MAX_ATTEMPTS it is 'failed' with CRASHED. Every outcome then sets the state again; those that
+    count no attempt put back what is returned here: (attempts, next_try_at, reason) before.
+    None: the item has no state (gone) or has used up its attempts."""
+    with write_tx(holdings):
+        row = holdings.execute(
+            "SELECT attempts, next_try_at, reason FROM interpret_state WHERE item_id = ?",
+            (item_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        before = int(row["attempts"])
+        if before >= MAX_ATTEMPTS:
+            holdings.execute(
+                "UPDATE interpret_state SET status = 'failed', reason = ?, step = NULL, "
+                "next_try_at = NULL, updated_at = ? WHERE item_id = ?",
+                (CRASHED, stamp(now), item_id),
+            )
+            return None
+        attempts = before + 1
+        wait = BACKOFF[min(attempts, len(BACKOFF)) - 1]
+        holdings.execute(
+            "UPDATE interpret_state SET attempts = ?, next_try_at = ?, reason = ?, updated_at = ? "
+            "WHERE item_id = ?",
+            (attempts, stamp(now + wait), INTERRUPTED, stamp(now), item_id),
+        )
+    return before, row["next_try_at"], row["reason"]
+
+
+def _cuts(readings: list[Any]) -> list[str]:
+    """What the readings of a pass leave out, from what is stored with them, so a resumed pass
+    says it as a first pass does (carry 7, review I2). A page cut is keyed on the page count
+    (Task 5 review M2); a text cut on a code reading held at exactly TEXT_MAX_CHARS, the length
+    the readers cut to."""
+    if any((r["pages"] or 0) > PDF_MAX_PAGES for r in readings):
+        return [PAGES_CUT]
+    if any(
+        r["kind"] in ("pdf-text", "docx-text") and len(r["text"]) >= TEXT_MAX_CHARS
+        for r in readings
+    ):
+        return [TEXT_CUT]
+    return []
 
 
 class _Gone(Exception):
@@ -289,6 +346,9 @@ class _Job:
     now: datetime
     cycle: Cycle
     item_id: str
+    prior_attempts: int = 0  # the state before `_claim`, put back by outcomes that count none
+    prior_next: str | None = None
+    prior_reason: str | None = None
     point: Point = "derive"  # the point being called, for the reason if it fails
     model: str = ""
     notes: list[str] = field(default_factory=list)  # cuts, in order: the item's reason
@@ -340,9 +400,13 @@ class _Job:
         for r in current_readings(self.holdings, self.item_id):
             newest[r["kind"]] = r
         rows = sorted(newest.values(), key=lambda r: (r["created_at"], r["id"]))
-        if any(r["kind"] == "pdf-text" and (r["pages"] or 0) > PDF_MAX_PAGES for r in rows):
-            self.notes.append(PAGES_CUT)
+        self._note(*_cuts(rows))
         return [(str(r["id"]), str(r["text"])) for r in rows]
+
+    def _note(self, *sentences: str) -> None:
+        for sentence in sentences:
+            if sentence not in self.notes:
+                self.notes.append(sentence)
 
     def _need(self, point: Point, *, scan: bool = False) -> None:
         ps = self.s.points[point]
@@ -422,6 +486,7 @@ class _Job:
             records.append(_judged("transcript", out, reply))
         if not records:
             raise NotReadable(NO_TEXT)
+        self._note(*_cuts(records))
         sources: list[Source] = []
         for r in records:
             reading_id = record_reading(self.holdings, self.audit, item_id=item.id, **r)
@@ -446,14 +511,16 @@ class _Job:
         applied chunk supersedes what the interrupted pass applied."""
         pass_ids = frozenset(rid for rid, _ in sources if rid is not None)
         marks = _marks(pass_ids)
-        done = {
-            (r["reading_id"], r["chunk"])
-            for r in self.holdings.execute(
-                f"SELECT reading_id, chunk FROM proposal WHERE item_id = ? "  # noqa: S608
-                f"AND reading_id IN ({marks})",
-                (self.item_id, *pass_ids),
-            )
-        }
+        earlier = self.holdings.execute(
+            f"SELECT reading_id, chunk, status, reason FROM proposal "  # noqa: S608
+            f"WHERE item_id = ? AND reading_id IN ({marks}) ORDER BY created_at, id",
+            (self.item_id, *pass_ids),
+        ).fetchall()
+        done = {(r["reading_id"], r["chunk"]) for r in earlier}
+        # A resumed pass keeps the reasons of the chunks it already had rejected (review M2).
+        rejected: list[str] = [
+            str(r["reason"]) for r in earlier if r["status"] == "rejected" and r["reason"]
+        ]
         supersede = self._exists(
             f"SELECT 1 FROM proposal WHERE item_id = ? AND status = 'applied' "  # noqa: S608
             f"AND (reading_id IS NULL OR reading_id NOT IN ({marks})) LIMIT 1",
@@ -463,7 +530,6 @@ class _Job:
             f"AND reading_id IN ({marks}) LIMIT 1",
             pass_ids,
         )
-        rejected: list[str] = []
         for reading_id, text in sources:
             pieces = chunks(text)
             covered = pieces[-1][0] + len(pieces[-1][1]) if pieces else 0
@@ -564,6 +630,13 @@ class _Job:
                 if kind == "cap_reached" and self.s.cap_usd is not None:
                     spent = month_spent(self.ops, tz=self.cfg.timezone, now=self.now)
                     self.cycle.cap_block = (self.s.cap_usd, spent)
+                # The item is as it was before it was taken: a pause counts no attempt.
+                self._set(
+                    "waiting",
+                    reason=self.prior_reason,
+                    attempts=self.prior_attempts,
+                    next_try_at=self.prior_next,
+                )
                 return _pause_status(kind, self.s)
             if kind == "disabled":
                 self._wait(f"{self.point} is switched off")
@@ -583,13 +656,18 @@ class _Job:
 
     def _wait(self, reason: str) -> None:
         """Waiting a day with no attempt counted; saving the settings clears the wait."""
-        self._set("waiting", reason=reason, next_try_at=stamp(self.now + WAIT_A_DAY))
+        self._set(
+            "waiting",
+            reason=reason,
+            attempts=self.prior_attempts,
+            next_try_at=stamp(self.now + WAIT_A_DAY),
+        )
 
     def _retry(self, reason: str, retry_after_s: float | None) -> None:
         row = self.holdings.execute(
             "SELECT attempts FROM interpret_state WHERE item_id = ?", (self.item_id,)
         ).fetchone()
-        attempts = (int(row["attempts"]) if row is not None else 0) + 1
+        attempts = int(row["attempts"]) if row is not None else 1  # counted by `_claim`
         if attempts >= MAX_ATTEMPTS:
             self._set("failed", reason=reason, attempts=attempts)
             return
@@ -667,6 +745,7 @@ class Worker:
         self._catalog_ok: dict[KeySlot, datetime] = {}
         self._catalog_tried: dict[KeySlot, datetime] = {}
         self._key_seen: dict[KeySlot, str | None] = {}
+        self._calls_before = 0
 
     def cycle(self, stop: threading.Event) -> None:
         """Never raises: a failed cycle is reported in one line and tried again next cycle."""
@@ -681,10 +760,18 @@ class Worker:
 
     def _cycle(self, stop: threading.Event, started: datetime) -> None:
         settle_in_flight(self.ops, started)
+        # The cycle's calls are those after this row: by row order, not by clock, so a clock
+        # step (a VM resyncing its time) cannot drop a call from the run's cost.
+        self._calls_before = int(
+            self.ops.execute("SELECT coalesce(max(rowid), 0) FROM model_call").fetchone()[0]
+        )
         try:
             s = load_settings(self.ops)
-        except Exception:  # fail closed: read nothing, say so (carry 3)
+        except RuntimeError:  # fail closed: read nothing, say so (carry 3)
             self._record(started, SETTINGS_UNREADABLE, [FROM_DAMAGED], None)
+            return
+        except Exception:  # the ops store busy, say (review M4)
+            self._record(started, SETTINGS_UNREADABLE, [SETTINGS_BUSY], None)
             return
         mark_new(self.holdings, s, started)  # before any key, cap or catalog check (F10)
         or_ = OpenRouter(
@@ -719,6 +806,13 @@ class Worker:
         for slot in slots:
             key = or_.key(slot)
             seen = None if key is None else hashlib.sha256(key.encode()).hexdigest()
+            state = self.ops.execute(
+                "SELECT state FROM key_status WHERE key_slot = ?", (slot,)
+            ).fetchone()
+            if state is not None and state["state"] != "ok":
+                # A call refused the key, or ran out of credit, since the last refresh: ask
+                # again on the short retry, not a day later (review M5).
+                self._catalog_ok.pop(slot, None)
             ok_at, tried_at = self._catalog_ok.get(slot), self._catalog_tried.get(slot)
             due = (
                 slot not in self._key_seen
@@ -766,8 +860,8 @@ class Worker:
             cost = float(
                 self.ops.execute(
                     "SELECT coalesce(sum(cost_usd), 0.0) FROM model_call "
-                    "WHERE at >= ? AND item_id IS NOT NULL",
-                    (stamp(started),),
+                    "WHERE rowid > ? AND item_id IS NOT NULL",
+                    (self._calls_before,),
                 ).fetchone()[0]
             )
             with record_run(self.ops, "worker", "interpret", started=started) as run:

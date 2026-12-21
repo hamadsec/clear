@@ -183,6 +183,10 @@ def test_the_worker_interprets_a_new_note(cfg: Config, tmp_path: Path) -> None:
     (secrets / "openrouter_key_2").write_text("", encoding="ascii")
     ops = _ops(cfg)
     seed_catalog(ops)
+    ops.execute(  # a fixed start moment: the test does not depend on two clocks agreeing
+        "UPDATE setting SET value = ? WHERE key = 'interpret.from'",
+        (json.dumps("2026-01-01T00:00:00.000000Z"),),
+    )
     save_settings(ops, replace(load_settings(ops), cap_usd=5.0))
     holdings = open_db(db_path(cfg, Store.HOLDINGS))
     when = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")

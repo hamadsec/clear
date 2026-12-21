@@ -352,6 +352,11 @@ def run(tmp_path: Path) -> Iterator[Run]:
     (secrets / "openrouter_key").write_text(MADE_UP_KEY, encoding="ascii")
     (secrets / "openrouter_key_2").write_text(MADE_UP_KEY_2, encoding="ascii")
     seed_catalog(ops)
+    # A fixed start moment, so no test depends on two clocks (SQLite's and Python's) agreeing.
+    ops.execute(
+        "UPDATE setting SET value = ? WHERE key = 'interpret.from'",
+        (json.dumps("2026-01-01T00:00:00.000000Z"),),
+    )
     save_settings(ops, replace(load_settings(ops), cap_usd=10.0))
     fake = Fake()
     r = Run(
@@ -935,7 +940,8 @@ def test_f8_a_crash_after_chunk_0_resumes_without_duplicates(run: Run) -> None:
     run.fake.on["derive"] = derive
     with pytest.raises(Killed):
         run.drain()
-    run.drain()  # the worker starts again
+    assert run.drain().items == 0  # a crash counts as an attempt: not retried at once (I1)
+    run.drain(at(11))  # the worker starts again, after the first backoff
     assert len(run.sent("read")) == 1  # read once, not paid for twice
     assert len(run.sent("derive")) == 3  # chunk 0 is not derived again
     assert [r["kind"] for r in current_readings(run.holdings, item)] == ["image-text"]
@@ -958,8 +964,9 @@ def test_f8_a_crashed_text_pass_leaves_one_set_of_facts(run: Run) -> None:
     run.fake.on["derive"] = derive
     with pytest.raises(Killed):
         run.drain()
-    run.drain()
+    run.drain(at(11))
     assert run.quotes(item) == ["Aino Virtanen", "Tampere"]
+    assert run.state(item)["attempts"] == 0  # type: ignore[index]
 
 
 def test_reinterpreting_replaces_and_a_rejected_pass_keeps_the_old(run: Run) -> None:
@@ -1128,3 +1135,134 @@ def test_the_heartbeat_is_kept_between_the_chunks_of_a_long_item(run: Run) -> No
     )
     worker.cycle(threading.Event())
     assert len(run.sent("derive")) == 3 and len(beats) >= 3
+
+
+# --- review fixes: a crashing item (I1), cuts on resume (I2), M1, M2, M5 ---------------------
+
+
+def test_i1_an_item_that_kills_the_worker_gives_up_and_lets_others_go(run: Run) -> None:
+    other = run.add(recorded_at=stamp(datetime.now(UTC)))
+    bad = run.image()  # newer: picked first
+
+    def kill(body: dict[str, Any]) -> httpx.Response:
+        raise Killed
+
+    run.fake.on["read"] = kill
+    start = datetime.now(UTC)
+    for minute in (0, 1, 11, 12, 71, 72, 71 + 361, 2000):
+        try:
+            run.drain(at(minute, start))  # each drain is the worker after a restart
+        except Killed:
+            pass
+        if minute == 1:  # the crashed item waits; the next item goes on
+            assert run.state(other)["status"] == "done"  # type: ignore[index]
+    assert len(run.sent("read")) == MAX_ATTEMPTS  # one call per attempt, then no more
+    row = run.state(bad)
+    assert row is not None and row["status"] == "failed"
+    assert row["reason"] == loop.CRASHED and row["attempts"] == MAX_ATTEMPTS
+
+
+def test_m1_the_third_backoff_is_used(run: Run) -> None:
+    item = run.image()
+    run.fake.on["read"] = lambda b: (_ for _ in ()).throw(Killed)
+    start = datetime.now(UTC)
+    for minute in (0, 11):
+        with pytest.raises(Killed):
+            run.drain(at(minute, start))
+    with pytest.raises(Killed):
+        run.drain(at(71, start))
+    row = run.state(item)
+    assert row is not None and row["next_try_at"] == stamp(at(71, start) + BACKOFF[2])
+
+
+def _cut_word(run: Run, monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setattr(loop, "TEXT_MAX_CHARS", 40)
+    text = "Aino Virtanen visits Tampere".ljust(40, ".")
+    monkeypatch.setattr(loop, "docx_read", lambda path: (text, True))
+    return run.docx("ignored")
+
+
+def _cut_text_pdf(run: Run, monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setattr(loop, "TEXT_MAX_CHARS", 40)
+    text = "Aino Virtanen visits Tampere".ljust(40, ".")
+    monkeypatch.setattr(
+        loop, "pdf_text", lambda path: PdfText(text, pages=3, scanned_pages=0, truncated=True)
+    )
+    return run.pdf()
+
+
+def _cut_scanned_pdf(run: Run, monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setattr(
+        loop, "pdf_text", lambda path: PdfText("", pages=301, scanned_pages=301, truncated=True)
+    )
+    return run.pdf()
+
+
+@pytest.mark.parametrize(
+    "make,cut",
+    [
+        (_cut_word, loop.TEXT_CUT),
+        (_cut_text_pdf, loop.TEXT_CUT),
+        (_cut_scanned_pdf, PAGES_CUT),
+    ],
+)
+@pytest.mark.parametrize("resumed", [False, True])
+def test_i2_a_cut_is_never_forgotten(
+    run: Run,
+    monkeypatch: pytest.MonkeyPatch,
+    make: Callable[[Run, pytest.MonkeyPatch], str],
+    cut: str,
+    resumed: bool,
+) -> None:
+    item = make(run, monkeypatch)
+    calls: list[int] = []
+
+    def derive(body: dict[str, Any]) -> httpx.Response:
+        calls.append(1)
+        if resumed and len(calls) == 1:
+            return httpx.Response(429, json={})
+        return chat_reply(derive_for(user_text(body)))
+
+    run.fake.on["derive"] = derive
+    start = datetime.now(UTC)
+    run.drain(start)
+    if resumed:
+        assert run.state(item)["status"] == "waiting"  # type: ignore[index]
+        run.drain(at(11, start))
+    row = run.state(item)
+    assert row is not None and row["status"] == "done" and row["reason"] == cut
+
+
+def test_m2_a_resumed_pass_keeps_an_earlier_rejection(run: Run) -> None:
+    long = "Aino Virtanen " + "sana " * 6_000 + "Tampere"
+    run.fake.on["read"] = lambda b: chat_reply({"text": long, "language": "fi", "confidence": 1})
+    item = run.image()
+    calls: list[int] = []
+
+    def derive(body: dict[str, Any]) -> httpx.Response:
+        calls.append(1)
+        if len(calls) == 1:
+            return chat_reply(proposal(wire_fact(quote="not in the text")))
+        if len(calls) == 2:
+            return httpx.Response(429, json={})
+        return chat_reply(derive_for(user_text(body)))
+
+    run.fake.on["derive"] = derive
+    start = datetime.now(UTC)
+    run.drain(start)
+    run.drain(at(11, start))
+    row = run.state(item)
+    assert row is not None and row["status"] == "done"
+    assert row["reason"] == (
+        "one interpretation was rejected: operation 1: quote not found in the content"
+    )
+
+
+def test_m5_a_call_time_401_is_rechecked_within_minutes(run: Run) -> None:
+    run.add()
+    worker = run.worker()
+    worker.cycle(threading.Event())  # refreshes the catalog: key ok
+    run.ops.execute("UPDATE key_status SET state = 'invalid' WHERE key_slot = 'main'")
+    run.add()
+    worker.cycle(threading.Event())  # paused: key_invalid; the refresh is now due again soon
+    assert worker._catalog_ok.get("main") is None
