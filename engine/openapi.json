@@ -100,6 +100,46 @@
         "title": "CaptureOut",
         "type": "object"
       },
+      "ChangeSummary": {
+        "description": "CON-5.14: changes to the holdings in a period, by how they were made.",
+        "properties": {
+          "by_op": {
+            "items": {
+              "$ref": "#/components/schemas/OpCount"
+            },
+            "title": "By Op",
+            "type": "array"
+          },
+          "code": {
+            "title": "Code",
+            "type": "integer"
+          },
+          "judgement": {
+            "title": "Judgement",
+            "type": "integer"
+          },
+          "judgement_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "judgement / (code + judgement); null: none",
+            "title": "Judgement Share"
+          }
+        },
+        "required": [
+          "code",
+          "judgement",
+          "judgement_share",
+          "by_op"
+        ],
+        "title": "ChangeSummary",
+        "type": "object"
+      },
       "ErrorBody": {
         "properties": {
           "error": {
@@ -128,6 +168,169 @@
           "message"
         ],
         "title": "ErrorDetail",
+        "type": "object"
+      },
+      "FactView": {
+        "description": "A fact derived by a model and checked by code (FR-3.2 to FR-3.4). The span is in the\nitem's text, or in the reading named by reading_id.",
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "derived": {
+            "const": true,
+            "title": "Derived",
+            "type": "boolean"
+          },
+          "derived_at": {
+            "title": "Derived At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "iso_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Iso Date"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "proposal_id": {
+            "title": "Proposal Id",
+            "type": "string"
+          },
+          "reading_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reading Id"
+          },
+          "span_end": {
+            "title": "Span End",
+            "type": "integer"
+          },
+          "span_start": {
+            "title": "Span Start",
+            "type": "integer"
+          },
+          "type": {
+            "enum": [
+              "date",
+              "amount",
+              "person",
+              "place",
+              "commitment"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "value",
+          "iso_date",
+          "amount",
+          "currency",
+          "span_start",
+          "span_end",
+          "reading_id",
+          "proposal_id",
+          "confidence",
+          "language",
+          "model",
+          "derived_at",
+          "derived"
+        ],
+        "title": "FactView",
+        "type": "object"
+      },
+      "FlagView": {
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "risk",
+              "instruction_attempt"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "seen": {
+            "title": "Seen",
+            "type": "boolean"
+          },
+          "source": {
+            "enum": [
+              "word_list",
+              "derive"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "source",
+          "at",
+          "seen"
+        ],
+        "title": "FlagView",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -499,6 +702,319 @@
         "title": "ImportWithReport",
         "type": "object"
       },
+      "InterpretSettingsIn": {
+        "additionalProperties": false,
+        "description": "Every setting, whole: what is sent is what is stored, after `save_settings` checks it.\nAnything unknown, missing or of the wrong type is refused and nothing is changed.",
+        "properties": {
+          "cap_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "US dollars a calendar month; null sends nothing",
+            "title": "Cap Usd"
+          },
+          "layers": {
+            "items": {
+              "enum": [
+                "own",
+                "external"
+              ],
+              "type": "string"
+            },
+            "maxItems": 2,
+            "title": "Layers",
+            "type": "array"
+          },
+          "points": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PointSettingIn"
+            },
+            "propertyNames": {
+              "enum": [
+                "derive",
+                "choose",
+                "read",
+                "transcribe",
+                "embed"
+              ]
+            },
+            "title": "Points",
+            "type": "object"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/PolicyIn"
+          }
+        },
+        "required": [
+          "points",
+          "policy",
+          "cap_usd",
+          "layers"
+        ],
+        "title": "InterpretSettingsIn",
+        "type": "object"
+      },
+      "InterpretSettingsOut": {
+        "properties": {
+          "cap_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cap Usd"
+          },
+          "damaged": {
+            "description": "stored settings found damaged: each fails closed until saved again",
+            "items": {
+              "type": "string"
+            },
+            "title": "Damaged",
+            "type": "array"
+          },
+          "interpret_from": {
+            "description": "items recorded before it are held until queued",
+            "title": "Interpret From",
+            "type": "string"
+          },
+          "layers": {
+            "items": {
+              "enum": [
+                "own",
+                "external"
+              ],
+              "type": "string"
+            },
+            "title": "Layers",
+            "type": "array"
+          },
+          "points": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PointOut"
+            },
+            "propertyNames": {
+              "enum": [
+                "derive",
+                "choose",
+                "read",
+                "transcribe",
+                "embed"
+              ]
+            },
+            "title": "Points",
+            "type": "object"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/PolicyOut"
+          }
+        },
+        "required": [
+          "points",
+          "policy",
+          "cap_usd",
+          "layers",
+          "interpret_from",
+          "damaged"
+        ],
+        "title": "InterpretSettingsOut",
+        "type": "object"
+      },
+      "Interpretation": {
+        "description": "One item's interpretation. A locked item has none: its state is \"locked: never sent to\nAI\" and every list is empty (FR-19.5).",
+        "properties": {
+          "facts": {
+            "items": {
+              "$ref": "#/components/schemas/FactView"
+            },
+            "title": "Facts",
+            "type": "array"
+          },
+          "flags": {
+            "items": {
+              "$ref": "#/components/schemas/FlagView"
+            },
+            "title": "Flags",
+            "type": "array"
+          },
+          "item_id": {
+            "title": "Item Id",
+            "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "the item's language, as its newest pass found it",
+            "title": "Language"
+          },
+          "proposals": {
+            "items": {
+              "$ref": "#/components/schemas/ProposalView"
+            },
+            "title": "Proposals",
+            "type": "array"
+          },
+          "readings": {
+            "items": {
+              "$ref": "#/components/schemas/ReadingView"
+            },
+            "title": "Readings",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "state": {
+            "enum": [
+              "locked: never sent to AI",
+              "not started",
+              "held",
+              "waiting",
+              "done",
+              "nothing_to_read",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "state",
+          "reason",
+          "language",
+          "readings",
+          "facts",
+          "proposals",
+          "flags"
+        ],
+        "title": "Interpretation",
+        "type": "object"
+      },
+      "InterpretationOverview": {
+        "properties": {
+          "cap_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null: no monthly limit set, so nothing is sent",
+            "title": "Cap Usd"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/StateCounts"
+          },
+          "enabled": {
+            "description": "at least one point is switched on",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "key_slots": {
+            "additionalProperties": {
+              "enum": [
+                "absent",
+                "ok",
+                "invalid",
+                "out_of_credit",
+                "unreachable",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "propertyNames": {
+              "enum": [
+                "main",
+                "second"
+              ]
+            },
+            "title": "Key Slots",
+            "type": "object"
+          },
+          "last_error_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error Kind"
+          },
+          "month_spent_usd": {
+            "description": "this calendar month, in the install time zone; show it rounded to cents",
+            "title": "Month Spent Usd",
+            "type": "number"
+          },
+          "points": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PointOut"
+            },
+            "propertyNames": {
+              "enum": [
+                "derive",
+                "choose",
+                "read",
+                "transcribe",
+                "embed"
+              ]
+            },
+            "title": "Points",
+            "type": "object"
+          },
+          "problems": {
+            "description": "damaged settings and unusable keys, in plain sentences; never a key",
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "status": {
+            "description": "\"off: no key\", \"paused: monthly limit reached\", \"paused: no monthly limit set\", \"paused: <error kind>\" (as the worker last found it), \"running\" (items wait to be read) or \"idle\"",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "counts",
+          "month_spent_usd",
+          "cap_usd",
+          "enabled",
+          "points",
+          "key_slots",
+          "last_error_kind",
+          "problems"
+        ],
+        "title": "InterpretationOverview",
+        "type": "object"
+      },
       "ItemOut": {
         "properties": {
           "actor": {
@@ -768,6 +1284,444 @@
         "title": "Meta",
         "type": "object"
       },
+      "OpCount": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "mechanism": {
+            "enum": [
+              "code",
+              "judgement"
+            ],
+            "title": "Mechanism",
+            "type": "string"
+          },
+          "op": {
+            "title": "Op",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "mechanism",
+          "count"
+        ],
+        "title": "OpCount",
+        "type": "object"
+      },
+      "PointOut": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "key_slot": {
+            "enum": [
+              "main",
+              "second"
+            ],
+            "title": "Key Slot",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "scan_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan Model"
+          }
+        },
+        "required": [
+          "model",
+          "scan_model",
+          "key_slot",
+          "enabled"
+        ],
+        "title": "PointOut",
+        "type": "object"
+      },
+      "PointSettingIn": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "key_slot": {
+            "enum": [
+              "main",
+              "second"
+            ],
+            "title": "Key Slot",
+            "type": "string"
+          },
+          "model": {
+            "maxLength": 200,
+            "title": "Model",
+            "type": "string"
+          },
+          "scan_model": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan Model"
+          }
+        },
+        "required": [
+          "model",
+          "key_slot",
+          "enabled"
+        ],
+        "title": "PointSettingIn",
+        "type": "object"
+      },
+      "PolicyIn": {
+        "additionalProperties": false,
+        "properties": {
+          "data_collection": {
+            "enum": [
+              "allow",
+              "deny"
+            ],
+            "title": "Data Collection",
+            "type": "string"
+          },
+          "ignore": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Ignore",
+            "type": "array"
+          },
+          "zdr": {
+            "title": "Zdr",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "zdr",
+          "data_collection",
+          "ignore"
+        ],
+        "title": "PolicyIn",
+        "type": "object"
+      },
+      "PolicyOut": {
+        "properties": {
+          "data_collection": {
+            "enum": [
+              "allow",
+              "deny"
+            ],
+            "title": "Data Collection",
+            "type": "string"
+          },
+          "ignore": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Ignore",
+            "type": "array"
+          },
+          "zdr": {
+            "title": "Zdr",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "zdr",
+          "data_collection",
+          "ignore"
+        ],
+        "title": "PolicyOut",
+        "type": "object"
+      },
+      "ProposalReverted": {
+        "properties": {
+          "facts_removed": {
+            "title": "Facts Removed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "facts_removed"
+        ],
+        "title": "ProposalReverted",
+        "type": "object"
+      },
+      "ProposalView": {
+        "description": "What a model proposed for one chunk, and what code made of it. Its body is never sent.",
+        "properties": {
+          "chunk": {
+            "title": "Chunk",
+            "type": "integer"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "reading_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reading Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "enum": [
+              "applied",
+              "rejected",
+              "superseded",
+              "reverted"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "chunk",
+          "reading_id",
+          "status",
+          "reason",
+          "model",
+          "provider",
+          "language",
+          "created_at"
+        ],
+        "title": "ProposalView",
+        "type": "object"
+      },
+      "QueueIn": {
+        "additionalProperties": false,
+        "description": "Exactly one of: every held item (all), or the held items of one import batch.",
+        "properties": {
+          "all": {
+            "default": false,
+            "title": "All",
+            "type": "boolean"
+          },
+          "batch_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch Id"
+          }
+        },
+        "title": "QueueIn",
+        "type": "object"
+      },
+      "Queued": {
+        "properties": {
+          "queued": {
+            "title": "Queued",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "queued"
+        ],
+        "title": "Queued",
+        "type": "object"
+      },
+      "ReadingView": {
+        "description": "Text read out of a photo, a scan, a recording or a document. Derived, never the owner's\nown words (FR-3.4).",
+        "properties": {
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "derived": {
+            "const": true,
+            "title": "Derived",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "pdf-text",
+              "docx-text",
+              "image-text",
+              "scan-text",
+              "transcript"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "mechanism": {
+            "enum": [
+              "code",
+              "judgement"
+            ],
+            "title": "Mechanism",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "pages": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pages"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "mechanism",
+          "model",
+          "provider",
+          "confidence",
+          "language",
+          "pages",
+          "text",
+          "created_at",
+          "derived"
+        ],
+        "title": "ReadingView",
+        "type": "object"
+      },
+      "Reinterpreting": {
+        "properties": {
+          "item_id": {
+            "title": "Item Id",
+            "type": "string"
+          },
+          "state": {
+            "const": "waiting",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "state"
+        ],
+        "title": "Reinterpreting",
+        "type": "object"
+      },
       "Reverted": {
         "properties": {
           "artifacts_removed": {
@@ -959,6 +1913,39 @@
         "title": "SignIn",
         "type": "object"
       },
+      "StateCounts": {
+        "properties": {
+          "done": {
+            "title": "Done",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "held": {
+            "title": "Held",
+            "type": "integer"
+          },
+          "nothing_to_read": {
+            "title": "Nothing To Read",
+            "type": "integer"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "held",
+          "waiting",
+          "done",
+          "nothing_to_read",
+          "failed"
+        ],
+        "title": "StateCounts",
+        "type": "object"
+      },
       "Status": {
         "properties": {
           "help_contacts": {
@@ -968,6 +1955,11 @@
               "due for review"
             ],
             "title": "Help Contacts",
+            "type": "string"
+          },
+          "interpretation": {
+            "description": "\"off: no key\", \"paused: monthly limit reached\", \"paused: no monthly limit set\", \"paused: <error kind>\" (as the worker last found it), \"running\" (items wait to be read) or \"idle\"",
+            "title": "Interpretation",
             "type": "string"
           },
           "interrupted_import": {
@@ -1014,7 +2006,8 @@
           "last_backup",
           "last_restore_drill",
           "interrupted_import",
-          "help_contacts"
+          "help_contacts",
+          "interpretation"
         ],
         "title": "Status",
         "type": "object"
@@ -1211,6 +2204,81 @@
           }
         },
         "summary": "Create Capture"
+      }
+    },
+    "/v1/changes/summary": {
+      "get": {
+        "description": "CON-5.14: how many changes to the holdings in [from, to) were made by code and how many\nby judgement. Either end may be left open.",
+        "operationId": "get_changes_summary_v1_changes_summary_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Get Changes Summary"
       }
     },
     "/v1/health": {
@@ -1455,6 +2523,103 @@
         "summary": "Get Import"
       }
     },
+    "/v1/interpretation": {
+      "get": {
+        "operationId": "get_interpretation_overview_v1_interpretation_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InterpretationOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Interpretation Overview"
+      }
+    },
+    "/v1/interpretation/queue": {
+      "post": {
+        "description": "Owner decision D4: the held backlog is read only when queued, all or by import batch.",
+        "operationId": "post_queue_v1_interpretation_queue_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueueIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Queued"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Post Queue"
+      }
+    },
     "/v1/items": {
       "get": {
         "operationId": "get_items_v1_items_get",
@@ -1643,6 +2808,65 @@
         "summary": "Get Item"
       }
     },
+    "/v1/items/{item_id}/interpretation": {
+      "get": {
+        "operationId": "get_interpretation_v1_items__item_id__interpretation_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Interpretation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Interpretation"
+      }
+    },
     "/v1/items/{item_id}/original": {
       "get": {
         "operationId": "get_original_v1_items__item_id__original_get",
@@ -1712,6 +2936,86 @@
         "summary": "Get Original"
       }
     },
+    "/v1/items/{item_id}/reinterpret": {
+      "post": {
+        "description": "FR-3.5, FR-19.9: read and derive the item again from its kept original. The current\ninterpretation stays until the new one applies; a rejected new one leaves it in place.",
+        "operationId": "post_reinterpret_v1_items__item_id__reinterpret_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reinterpreting"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Reinterpret"
+      }
+    },
     "/v1/meta": {
       "get": {
         "operationId": "meta_v1_meta_get",
@@ -1728,6 +3032,86 @@
           }
         },
         "summary": "Meta"
+      }
+    },
+    "/v1/proposals/{proposal_id}": {
+      "delete": {
+        "description": "CON-5.13: undo one interpretation as a unit, bringing back what it replaced. Undoing one\nalready undone changes nothing (facts_removed 0).",
+        "operationId": "delete_proposal_v1_proposals__proposal_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "proposal_id",
+            "required": true,
+            "schema": {
+              "title": "Proposal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalReverted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Proposal"
       }
     },
     "/v1/runs": {
@@ -1894,6 +3278,111 @@
           }
         },
         "summary": "Start Session"
+      }
+    },
+    "/v1/settings/interpretation": {
+      "get": {
+        "operationId": "get_interpret_settings_v1_settings_interpretation_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InterpretSettingsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Interpret Settings"
+      },
+      "put": {
+        "description": "Every setting at once, checked by save_settings: a refusal changes nothing. Saving\nrepairs a damaged stored setting, and lets every waiting item be tried at once. Facts\nalready derived stay as they are (FR-19.9): reinterpreting is the owner's choice.",
+        "operationId": "put_interpret_settings_v1_settings_interpretation_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InterpretSettingsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InterpretSettingsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Put Interpret Settings"
       }
     },
     "/v1/status": {

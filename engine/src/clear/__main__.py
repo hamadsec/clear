@@ -7,7 +7,7 @@ import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from clear import __version__
 from clear.auth import WeakPassphrase, set_passphrase
@@ -612,6 +612,458 @@ def _import_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> 
     rev.add_argument("--yes", action="store_true", help="do not ask before undoing")
 
 
+# ----- interpret and settings (Phase 3) ------------------------------------------------------
+# Thin wrappers over the functions the contract routes use, for the owner until Phase 6.
+# `estimate` and `try` run in the worker's container (it alone holds the keys and the files);
+# `queue`, `show` and `settings` in the api's. Output names counts, settings and fixed
+# sentences; `show` and `try` print interpretations, which are the owner's to see.
+
+SECRETS = Path("/run/secrets")
+OWNER_ACTOR = "owner"
+SERVICE_API = "api"
+SERVICE_WORKER = "worker"
+
+# For `interpret try`: what each made-up sample file is, by its extension.
+_TRY_TYPES = {
+    ".txt": "text/plain",
+    ".md": "text/plain",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".pdf": "application/pdf",
+    ".m4a": "audio/mp4",
+    ".mp4": "audio/mp4",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".aac": "audio/aac",
+    ".flac": "audio/flac",
+}
+_PLAN_WORDS = {
+    "derive_text": "notes and other text",
+    "pdf": "PDFs",
+    "docx": "Word files",
+    "read_image": "photos",
+    "transcribe": "voice notes",
+    "nothing": "nothing to read",
+}
+
+
+def _transport() -> Any:
+    """The HTTP transport for `interpret try`; None is the real one. Tests replace this."""
+    return None
+
+
+def _store(cfg: Config, store: Store, *, readonly: bool = False) -> sqlite3.Connection:
+    from clear.migrate import require_schema
+
+    path = db_path(cfg, store)
+    if not path.exists():
+        raise SchemaMismatch(f"Clear has no {store.value} store yet: start the api first.")
+    conn = open_db(path, readonly=readonly)
+    try:
+        require_schema(conn, store)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _usd(value: float) -> str:
+    return f"${value:,.2f}"
+
+
+def _interpret_estimate(held: bool, batch: str | None) -> int:
+    from clear.artifacts import ArtifactStore
+    from clear.interpret.estimate import estimate
+    from clear.stores import artifact_root
+
+    if batch is not None and not held:
+        raise _Refused("A batch is estimated among the held items: give --held with --batch.")
+    cfg = load_config()
+    holdings = _store(cfg, Store.HOLDINGS, readonly=True)
+    try:
+        ops = _store(cfg, Store.OPS, readonly=True)
+        try:
+            artifacts = ArtifactStore(artifact_root(cfg, Store.HOLDINGS), readonly=True)
+            e = estimate(holdings, artifacts, ops, held=held, batch_id=batch)
+        finally:
+            ops.close()
+    finally:
+        holdings.close()
+    which = "held" if held else "waiting"
+    if batch is not None:
+        which += f" in import {batch}"
+    print(f"{_count(e.items, 'item')} {which}:")
+    for plan, words in _PLAN_WORDS.items():
+        if plan in e.by_plan:
+            print(f"  {words}: {e.by_plan[plan]}")
+    print(f"  Characters of text read by code: {e.characters:,}")
+    print(f"  PDF pages: {e.pdf_pages:,}, of them scanned: {e.scanned_pages:,}")
+    print(f"  Photos: {e.images:,}. Audio: {_mb(e.audio_bytes)}")
+    if e.not_readable:
+        print(f"  Not readable or too large to send: {_count(e.not_readable, 'item')}")
+    print(f"Model calls: about {e.calls:,}")
+    print(f"Cost: between {_usd(e.usd_low)} and {_usd(e.usd_high)} (deliberately high)")
+    for note in e.unpriced:
+        print(f"  Not priced: {note}")
+    print("Nothing was sent.")
+    return 0
+
+
+def _try_result(point: str, reply: Any, body: dict[str, Any]) -> None:
+    print(
+        json.dumps(
+            {
+                "point": point,
+                "model": reply.model,
+                "provider": reply.provider,
+                "cost_usd": reply.cost_usd,
+                "seconds": round(reply.seconds, 2),
+                **body,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
+def _interpret_try(point: str, file: str) -> int:
+    from datetime import UTC, datetime
+
+    from clear.audit import AuditLog
+    from clear.interpret.apply import Rejected, check
+    from clear.interpret.openrouter import ModelError, OpenRouter
+    from clear.interpret.points import (
+        DERIVE_CHUNK_CHARS,
+        BadProposal,
+        audio_format,
+        derive,
+        read_image,
+        read_scan,
+        transcribe,
+    )
+    from clear.interpret.readers import NotReadable, pdf_text
+    from clear.interpret.settings import load_settings
+
+    path = Path(file)
+    media_type = _TRY_TYPES.get(path.suffix.lower())
+    wanted = {
+        "derive": ("text/",),
+        "read": ("image/", "application/pdf"),
+        "transcribe": ("audio/",),
+    }[point]
+    if media_type is None or not media_type.startswith(wanted):
+        raise _Refused(
+            f"The {point} point cannot take {path.name or 'that'}. Nothing was sent. It takes: "
+            + ", ".join(sorted(e for e, t in _TRY_TYPES.items() if t.startswith(wanted)))
+        )
+    if not path.is_file():
+        raise _Refused(f"There is no file {path}. Nothing was sent.")
+    cfg = load_config()
+    ops = _store(cfg, Store.OPS)
+    try:
+        audit_conn = _store(cfg, Store.AUDIT)
+        try:
+            s = load_settings(ops)
+            or_ = OpenRouter(
+                cfg,
+                ops,
+                AuditLog(audit_conn, SERVICE_WORKER),
+                s,
+                transport=_transport(),
+                secrets=SECRETS,
+            )
+            try:
+                if point == "derive":
+                    text = path.read_text(encoding="utf-8")
+                    if not text.strip() or len(text) > DERIVE_CHUNK_CHARS:
+                        raise _Refused(
+                            f"A sample for derive holds 1 to {DERIVE_CHUNK_CHARS:,} characters. "
+                            "Nothing was sent."
+                        )
+                    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+                    try:
+                        p, reply = derive(
+                            or_, item_id=None, digest=None, text=text, captured_at=now, chunk=0
+                        )
+                    except BadProposal as e:
+                        _try_result(point, e.reply, {"check": e.reason, "reply": e.reply.data})
+                        return 0
+                    try:
+                        check(p, source=text, offset=0)
+                        verdict = "every operation passes the code's rules"
+                    except Rejected as e:
+                        verdict = f"rejected: {e.reason}"
+                    _try_result(
+                        point, reply, {"check": verdict, "reply": p.model_dump(mode="json")}
+                    )
+                    return 0
+                data = path.read_bytes()
+                if point == "transcribe":
+                    out, reply = transcribe(
+                        or_,
+                        item_id=None,
+                        digest=None,
+                        audio=data,
+                        audio_format=audio_format(media_type),
+                    )
+                elif media_type == "application/pdf":
+                    pages = pdf_text(path).pages
+                    out, reply = read_scan(or_, item_id=None, digest=None, pdf=data, pages=pages)
+                else:
+                    out, reply = read_image(
+                        or_, item_id=None, digest=None, data=data, media_type=media_type
+                    )
+                _try_result(point, reply, {"reply": out.model_dump(mode="json")})
+                return 0
+            except NotReadable as e:
+                raise _Refused(f"{e.reason}. Nothing was sent.") from None
+            except ModelError as e:
+                print(f"The {point} call did not succeed: {e}", file=sys.stderr)
+                return 1
+            finally:
+                or_.close()
+        finally:
+            audit_conn.close()
+    finally:
+        ops.close()
+
+
+def _api_stores(cfg: Config) -> dict[Store, sqlite3.Connection]:
+    conns: dict[Store, sqlite3.Connection] = {}
+    try:
+        for store in (Store.HOLDINGS, Store.LOCKED, Store.AUDIT, Store.OPS):
+            conns[store] = _store(cfg, store)
+    except BaseException:
+        for c in conns.values():
+            c.close()
+        raise
+    return conns
+
+
+def _interpret_queue(all_held: bool, batch: str | None) -> int:
+    from clear.audit import AuditLog
+    from clear.interpret.queue import queue_held
+
+    if all_held == (batch is not None):
+        raise _Refused("Say --all (every held item) or --batch ID (one import's held items).")
+    conns = _api_stores(load_config())
+    try:
+        AuditLog(conns[Store.AUDIT], SERVICE_API).append(
+            actor=OWNER_ACTOR, purpose="owner", op="interpret.queue"
+        )
+        n = queue_held(conns[Store.HOLDINGS], batch_id=batch, all_held=all_held)
+    finally:
+        for c in conns.values():
+            c.close()
+    print(f"Queued {_count(n, 'held item')} to be read, newest first.")
+    return 0
+
+
+def _interpret_show(item_id: str) -> int:
+    from clear.audit import AuditLog
+    from clear.interpret import overview
+
+    conns = _api_stores(load_config())
+    try:
+        audit = AuditLog(conns[Store.AUDIT], SERVICE_API)
+        locked = (
+            conns[Store.LOCKED].execute("SELECT 1 FROM item WHERE id = ?", (item_id,)).fetchone()
+        )
+        if locked is not None:
+            shown: dict[str, Any] | None = overview.locked_view(item_id)
+        else:
+            shown = overview.item_interpretation(conns[Store.HOLDINGS], item_id)
+        if shown is not None:
+            audit.append(actor=OWNER_ACTOR, purpose="view", op="interpret.read", item_id=item_id)
+    finally:
+        for c in conns.values():
+            c.close()
+    if shown is None:
+        raise _Refused(f"There is no item {item_id}.")
+    print(json.dumps(shown, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _settings_doc(ops: sqlite3.Connection) -> dict[str, Any]:
+    from clear.api.schemas import InterpretSettingsOut
+    from clear.help.route import help_route
+    from clear.interpret.settings import load_settings
+
+    s = InterpretSettingsOut.of(load_settings(ops)).model_dump(mode="json")
+    route = help_route(ops)
+    return {
+        "interpret": s,
+        "help": {
+            "route": None
+            if route is None
+            else {
+                "contacts": [{"label": c.label, "number": c.number} for c in route.contacts],
+                "reviewed_on": route.reviewed_on,
+                "stale": route.stale,
+            }
+        },
+    }
+
+
+def _settings_show() -> int:
+    cfg = load_config()
+    ops = _store(cfg, Store.OPS, readonly=True)
+    try:
+        doc = _settings_doc(ops)
+    finally:
+        ops.close()
+    print(json.dumps(doc, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _value(text: str) -> Any:
+    """A JSON value, or the text itself: `10` is a number, `false` a boolean, `null` nothing,
+    and `google/gemini-4-hydrogen` a string."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+_SETTABLE = (
+    "interpret.points.<point>.<field>, interpret.policy[.<field>], interpret.cap_usd, "
+    "interpret.layers, interpret.points, help.route"
+)
+
+
+def _settings_set(key: str, raw: str) -> int:
+    from pydantic import ValidationError
+
+    from clear.api.schemas import InterpretSettingsIn
+    from clear.audit import AuditLog
+    from clear.help.route import Contact, save_help_route
+    from clear.interpret.queue import try_waiting_now
+    from clear.interpret.settings import save_settings
+
+    value = _value(raw)
+    parts = key.split(".")
+    conns = _api_stores(load_config())
+    try:
+        ops = conns[Store.OPS]
+        audit = AuditLog(conns[Store.AUDIT], SERVICE_API)
+        if key == "help.route":
+            if not isinstance(value, dict) or set(value) != {"contacts", "reviewed_on"}:
+                raise _Refused(
+                    'help.route is {"contacts": [{"label": ..., "number": ...}], '
+                    '"reviewed_on": "YYYY-MM-DD"}. Nothing was changed.'
+                )
+            contacts = value["contacts"]
+            if not isinstance(contacts, list) or not all(
+                isinstance(c, dict) and set(c) == {"label", "number"} for c in contacts
+            ):
+                raise _Refused(
+                    'Each contact is {"label": ..., "number": ...}. Nothing was changed.'
+                )
+            audit.append(actor=OWNER_ACTOR, purpose="owner", op="settings.change")
+            try:
+                save_help_route(
+                    ops,
+                    tuple(Contact(label=c["label"], number=c["number"]) for c in contacts),
+                    value["reviewed_on"],
+                )
+            except ValueError as e:
+                raise _Refused(f"Nothing was changed: {e}.") from None
+            print("Saved the route to help.")
+            return 0
+        doc = _settings_doc(ops)["interpret"]
+        interpret_from = doc.pop("interpret_from")
+        doc.pop("damaged")
+        if parts[0] != "interpret" or len(parts) < 2 or parts[1] not in doc or len(parts) > 4:
+            raise _Refused(
+                f"Unknown setting {key}. The settings are: {_SETTABLE}. Nothing was changed."
+            )
+        target: Any = doc
+        for name in parts[1:-1]:
+            if not isinstance(target, dict) or name not in target:
+                raise _Refused(f"Unknown setting {key}. Nothing was changed.")
+            target = target[name]
+        if not isinstance(target, dict) or (len(parts) > 2 and parts[-1] not in target):
+            raise _Refused(f"Unknown setting {key}. Nothing was changed.")
+        target[parts[-1]] = value
+        try:
+            s = InterpretSettingsIn.model_validate(doc).to_settings(interpret_from)
+        except ValidationError as e:
+            where = ".".join(str(p) for p in e.errors(include_url=False)[0]["loc"])
+            raise _Refused(f"Nothing was changed: interpret.{where} is not valid.") from None
+        audit.append(actor=OWNER_ACTOR, purpose="owner", op="settings.change")
+        try:
+            save_settings(ops, s)
+        except ValueError as e:
+            raise _Refused(f"Nothing was changed: {e}.") from None
+        try_waiting_now(conns[Store.HOLDINGS])
+    finally:
+        for c in conns.values():
+            c.close()
+    print(f"Saved {key}.")
+    return 0
+
+
+def _interpret(args: argparse.Namespace) -> int:
+    import sqlite3
+
+    from clear.db import StoreBusy, is_busy
+
+    try:
+        if args.command == "settings":
+            if args.action == "show":
+                return _settings_show()
+            return _settings_set(args.key, args.value)
+        if args.action == "estimate":
+            return _interpret_estimate(args.held, args.batch)
+        if args.action == "try":
+            return _interpret_try(args.point, args.file)
+        if args.action == "queue":
+            return _interpret_queue(args.all, args.batch)
+        return _interpret_show(args.item)
+    except (_Refused, SchemaMismatch, UnsafeFilesystem) as err:
+        print(" ".join(str(err).split()), file=sys.stderr)
+        return 2
+    except sqlite3.OperationalError as err:
+        busy = isinstance(err, StoreBusy) or is_busy(err)
+        said = "Clear's database is busy; try again in a minute." if busy else None
+        print(said or f"The {args.command} command failed: {type(err).__name__}.", file=sys.stderr)
+        return 1
+    except Exception as err:
+        # The class only: a message may hold content, and this line may be pasted somewhere.
+        print(f"The {args.command} command failed: {type(err).__name__}.", file=sys.stderr)
+        return 1
+
+
+def _interpret_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    it = sub.add_parser("interpret", help="see and steer interpretation (Phase 3)")
+    actions = it.add_subparsers(dest="action", required=True)
+    est = actions.add_parser(
+        "estimate", help="(worker) count and price what would be read; sends nothing"
+    )
+    est.add_argument("--held", action="store_true", help="the held items instead of waiting ones")
+    est.add_argument("--batch", help="with --held: only the held items of this import")
+    tr = actions.add_parser(
+        "try", help="(worker) run one point on a made-up sample file; metered, stores nothing"
+    )
+    tr.add_argument("--point", required=True, choices=["derive", "read", "transcribe"])
+    tr.add_argument("--file", required=True, help="a made-up sample inside the container")
+    q = actions.add_parser("queue", help="(api) let held items be read: --all or --batch ID")
+    q.add_argument("--all", action="store_true", help="every held item")
+    q.add_argument("--batch", help="the held items of one import (from 'import list')")
+    sh = actions.add_parser("show", help="(api) print an item's interpretation")
+    sh.add_argument("item", help="the item's id")
+    st = sub.add_parser("settings", help="(api) show or change the interpretation settings")
+    st_actions = st.add_subparsers(dest="action", required=True)
+    st_actions.add_parser("show", help="print every setting")
+    sset = st_actions.add_parser("set", help="change one setting, checked before it is saved")
+    sset.add_argument("key", help=_SETTABLE)
+    sset.add_argument("value", help="a JSON value, or plain text for a model name")
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="clear")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -627,6 +1079,7 @@ def main(argv: list[str]) -> int:
     restore_cmd = sub.add_parser("restore", help="restore a backup into an empty data folder")
     restore_cmd.add_argument("--set", dest="set_name", help="the set to restore (default: newest)")
     _import_parser(sub)
+    _interpret_parser(sub)
     args = parser.parse_args(argv)
     if args.command == "version":
         print(__version__)
@@ -650,6 +1103,8 @@ def main(argv: list[str]) -> int:
         return _openapi()
     elif args.command == "import":
         return _import(args)
+    elif args.command in ("interpret", "settings"):
+        return _interpret(args)
     return 0
 
 

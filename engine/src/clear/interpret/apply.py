@@ -55,6 +55,13 @@ class Located:
     end: int
 
 
+@dataclass(frozen=True)
+class Undone:
+    """What one revert removed: the facts of every proposal it undid."""
+
+    facts_removed: int
+
+
 class Rejected(Exception):
     """A proposal that breaks a rule. `reason` is a fixed sentence, never content."""
 
@@ -757,7 +764,7 @@ def _unit(conn: sqlite3.Connection, proposal_id: str, item_id: str) -> tuple[lis
 
 def revert_proposal(
     conn: sqlite3.Connection, audit: AuditLog, proposal_id: str, *, actor: str
-) -> bool:
+) -> Undone | None:
     """Undo one applied proposal as a unit (CON-5.13), returning the item to what came before.
 
     - Its facts go and it becomes 'reverted' ("reverted by the owner"), with a `change` row
@@ -773,7 +780,8 @@ def revert_proposal(
       raised one, or goes. A risk flag never goes with a revert (FR-16.8): it moves to another
       proposal that raised risk if there is one, and otherwise stays as it is.
 
-    False if the proposal is not applied or its item is gone, pending or locked."""
+    None if the proposal is not applied or its item is gone, pending or locked: then nothing
+    is changed, so a revert repeated is harmless."""
     row = conn.execute("SELECT item_id FROM proposal WHERE id = ?", (proposal_id,)).fetchone()
     item_id = None if row is None else row["item_id"]
     audit.append(actor=actor, purpose="owner", op="interpret.revert", item_id=item_id)
@@ -782,12 +790,13 @@ def revert_proposal(
             "SELECT item_id, status FROM proposal WHERE id = ?", (proposal_id,)
         ).fetchone()
         if row is None or row["status"] != "applied" or not _item_text(conn, row["item_id"])[0]:
-            return False
+            return None
         item_id = row["item_id"]
         unit, restores = _unit(conn, proposal_id, item_id)
         now = _now()
+        removed = 0
         for pid in unit:
-            conn.execute("DELETE FROM fact WHERE proposal_id = ?", (pid,))
+            removed += conn.execute("DELETE FROM fact WHERE proposal_id = ?", (pid,)).rowcount
             conn.execute(
                 "UPDATE proposal SET status = 'reverted', reason = ? WHERE id = ?", (REVERTED, pid)
             )
@@ -833,7 +842,7 @@ def revert_proposal(
             "reason = excluded.reason, next_try_at = NULL, updated_at = excluded.updated_at",
             (item_id, None if restores else UNDONE, now),
         )
-    return True
+    return Undone(facts_removed=removed)
 
 
 def _move_flags(conn: sqlite3.Connection, item_id: str, unit: list[str]) -> None:

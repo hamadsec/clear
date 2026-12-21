@@ -43,6 +43,33 @@ def not_found() -> ApiError:
     return ApiError(404, "not_found", "There is nothing here.")
 
 
+def locked_item() -> ApiError:
+    return ApiError(
+        409, "locked", "This item is locked. Locked items are never sent to AI, so it is not read."
+    )
+
+
+def not_applied() -> ApiError:
+    return ApiError(
+        409,
+        "not_applied",
+        "Only an interpretation in use can be undone; this one was rejected or replaced.",
+    )
+
+
+def invalid_settings(message: str) -> ApiError:
+    """A refusal from save_settings: a plain sentence of Clear's own, never stored content."""
+    return ApiError(422, "invalid_settings", f"Nothing was changed: {message}.")
+
+
+def settings_unreadable() -> ApiError:
+    return ApiError(
+        503,
+        "settings_unreadable",
+        "Clear could not read its interpretation settings. Restart the api to repair them.",
+    )
+
+
 def storage_unavailable() -> ApiError:
     return ApiError(
         503,

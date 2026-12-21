@@ -21,6 +21,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/changes/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Changes Summary
+         * @description CON-5.14: how many changes to the holdings in [from, to) were made by code and how many
+         *     by judgement. Either end may be left open.
+         */
+        get: operations["get_changes_summary_v1_changes_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/health": {
         parameters: {
             query?: never;
@@ -111,6 +132,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/interpretation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Interpretation Overview */
+        get: operations["get_interpretation_overview_v1_interpretation_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/interpretation/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Queue
+         * @description Owner decision D4: the held backlog is read only when queued, all or by import batch.
+         */
+        post: operations["post_queue_v1_interpretation_queue_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/items": {
         parameters: {
             query?: never;
@@ -146,6 +204,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/items/{item_id}/interpretation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Interpretation */
+        get: operations["get_interpretation_v1_items__item_id__interpretation_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/items/{item_id}/original": {
         parameters: {
             query?: never;
@@ -157,6 +232,27 @@ export interface paths {
         get: operations["get_original_v1_items__item_id__original_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/items/{item_id}/reinterpret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Reinterpret
+         * @description FR-3.5, FR-19.9: read and derive the item again from its kept original. The current
+         *     interpretation stays until the new one applies; a rejected new one leaves it in place.
+         */
+        post: operations["post_reinterpret_v1_items__item_id__reinterpret_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -175,6 +271,27 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/proposals/{proposal_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Proposal
+         * @description CON-5.13: undo one interpretation as a unit, bringing back what it replaced. Undoing one
+         *     already undone changes nothing (facts_removed 0).
+         */
+        delete: operations["delete_proposal_v1_proposals__proposal_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -211,6 +328,29 @@ export interface paths {
         post: operations["start_session_v1_session_post"];
         /** End Session */
         delete: operations["end_session_v1_session_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/settings/interpretation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Interpret Settings */
+        get: operations["get_interpret_settings_v1_settings_interpretation_get"];
+        /**
+         * Put Interpret Settings
+         * @description Every setting at once, checked by save_settings: a refusal changes nothing. Saving
+         *     repairs a damaged stored setting, and lets every waiting item be tried at once. Facts
+         *     already derived stay as they are (FR-19.9): reinterpreting is the owner's choice.
+         */
+        put: operations["put_interpret_settings_v1_settings_interpretation_put"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -272,6 +412,23 @@ export interface components {
             /** Recorded At */
             recorded_at: string;
         };
+        /**
+         * ChangeSummary
+         * @description CON-5.14: changes to the holdings in a period, by how they were made.
+         */
+        ChangeSummary: {
+            /** By Op */
+            by_op: components["schemas"]["OpCount"][];
+            /** Code */
+            code: number;
+            /** Judgement */
+            judgement: number;
+            /**
+             * Judgement Share
+             * @description judgement / (code + judgement); null: none
+             */
+            judgement_share: number | null;
+        };
         /** ErrorBody */
         ErrorBody: {
             error: components["schemas"]["ErrorDetail"];
@@ -282,6 +439,66 @@ export interface components {
             code: string;
             /** Message */
             message: string;
+        };
+        /**
+         * FactView
+         * @description A fact derived by a model and checked by code (FR-3.2 to FR-3.4). The span is in the
+         *     item's text, or in the reading named by reading_id.
+         */
+        FactView: {
+            /** Amount */
+            amount: string | null;
+            /** Confidence */
+            confidence: number;
+            /** Currency */
+            currency: string | null;
+            /**
+             * Derived
+             * @constant
+             */
+            derived: true;
+            /** Derived At */
+            derived_at: string;
+            /** Id */
+            id: string;
+            /** Iso Date */
+            iso_date: string | null;
+            /** Language */
+            language: string | null;
+            /** Model */
+            model: string;
+            /** Proposal Id */
+            proposal_id: string;
+            /** Reading Id */
+            reading_id: string | null;
+            /** Span End */
+            span_end: number;
+            /** Span Start */
+            span_start: number;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "date" | "amount" | "person" | "place" | "commitment";
+            /** Value */
+            value: string;
+        };
+        /** FlagView */
+        FlagView: {
+            /** At */
+            at: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "risk" | "instruction_attempt";
+            /** Seen */
+            seen: boolean;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "word_list" | "derive";
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -407,6 +624,115 @@ export interface components {
              */
             state: "running" | "verifying" | "complete" | "reverting" | "reverted" | "interrupted";
         };
+        /**
+         * InterpretSettingsIn
+         * @description Every setting, whole: what is sent is what is stored, after `save_settings` checks it.
+         *     Anything unknown, missing or of the wrong type is refused and nothing is changed.
+         */
+        InterpretSettingsIn: {
+            /**
+             * Cap Usd
+             * @description US dollars a calendar month; null sends nothing
+             */
+            cap_usd: number | null;
+            /** Layers */
+            layers: ("own" | "external")[];
+            /** Points */
+            points: {
+                [key: string]: components["schemas"]["PointSettingIn"];
+            };
+            policy: components["schemas"]["PolicyIn"];
+        };
+        /** InterpretSettingsOut */
+        InterpretSettingsOut: {
+            /** Cap Usd */
+            cap_usd: number | null;
+            /**
+             * Damaged
+             * @description stored settings found damaged: each fails closed until saved again
+             */
+            damaged: string[];
+            /**
+             * Interpret From
+             * @description items recorded before it are held until queued
+             */
+            interpret_from: string;
+            /** Layers */
+            layers: ("own" | "external")[];
+            /** Points */
+            points: {
+                [key: string]: components["schemas"]["PointOut"];
+            };
+            policy: components["schemas"]["PolicyOut"];
+        };
+        /**
+         * Interpretation
+         * @description One item's interpretation. A locked item has none: its state is "locked: never sent to
+         *     AI" and every list is empty (FR-19.5).
+         */
+        Interpretation: {
+            /** Facts */
+            facts: components["schemas"]["FactView"][];
+            /** Flags */
+            flags: components["schemas"]["FlagView"][];
+            /** Item Id */
+            item_id: string;
+            /**
+             * Language
+             * @description the item's language, as its newest pass found it
+             */
+            language: string | null;
+            /** Proposals */
+            proposals: components["schemas"]["ProposalView"][];
+            /** Readings */
+            readings: components["schemas"]["ReadingView"][];
+            /** Reason */
+            reason: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "locked: never sent to AI" | "not started" | "held" | "waiting" | "done" | "nothing_to_read" | "failed";
+        };
+        /** InterpretationOverview */
+        InterpretationOverview: {
+            /**
+             * Cap Usd
+             * @description null: no monthly limit set, so nothing is sent
+             */
+            cap_usd: number | null;
+            counts: components["schemas"]["StateCounts"];
+            /**
+             * Enabled
+             * @description at least one point is switched on
+             */
+            enabled: boolean;
+            /** Key Slots */
+            key_slots: {
+                [key: string]: "absent" | "ok" | "invalid" | "out_of_credit" | "unreachable" | "unknown";
+            };
+            /** Last Error Kind */
+            last_error_kind: string | null;
+            /**
+             * Month Spent Usd
+             * @description this calendar month, in the install time zone; show it rounded to cents
+             */
+            month_spent_usd: number;
+            /** Points */
+            points: {
+                [key: string]: components["schemas"]["PointOut"];
+            };
+            /**
+             * Problems
+             * @description damaged settings and unusable keys, in plain sentences; never a key
+             */
+            problems: string[];
+            /**
+             * Status
+             * @description "off: no key", "paused: monthly limit reached", "paused: no monthly limit set", "paused: <error kind>" (as the worker last found it), "running" (items wait to be read) or "idle"
+             */
+            status: string;
+        };
         /** ItemOut */
         ItemOut: {
             /** Actor */
@@ -501,6 +827,168 @@ export interface components {
             /** Engine */
             engine: string;
         };
+        /** OpCount */
+        OpCount: {
+            /** Count */
+            count: number;
+            /**
+             * Mechanism
+             * @enum {string}
+             */
+            mechanism: "code" | "judgement";
+            /** Op */
+            op: string;
+        };
+        /** PointOut */
+        PointOut: {
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Key Slot
+             * @enum {string}
+             */
+            key_slot: "main" | "second";
+            /** Model */
+            model: string;
+            /** Scan Model */
+            scan_model: string | null;
+        };
+        /** PointSettingIn */
+        PointSettingIn: {
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Key Slot
+             * @enum {string}
+             */
+            key_slot: "main" | "second";
+            /** Model */
+            model: string;
+            /** Scan Model */
+            scan_model?: string | null;
+        };
+        /** PolicyIn */
+        PolicyIn: {
+            /**
+             * Data Collection
+             * @enum {string}
+             */
+            data_collection: "allow" | "deny";
+            /** Ignore */
+            ignore: string[];
+            /** Zdr */
+            zdr: boolean;
+        };
+        /** PolicyOut */
+        PolicyOut: {
+            /**
+             * Data Collection
+             * @enum {string}
+             */
+            data_collection: "allow" | "deny";
+            /** Ignore */
+            ignore: string[];
+            /** Zdr */
+            zdr: boolean;
+        };
+        /** ProposalReverted */
+        ProposalReverted: {
+            /** Facts Removed */
+            facts_removed: number;
+        };
+        /**
+         * ProposalView
+         * @description What a model proposed for one chunk, and what code made of it. Its body is never sent.
+         */
+        ProposalView: {
+            /** Chunk */
+            chunk: number;
+            /** Created At */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Language */
+            language: string | null;
+            /** Model */
+            model: string;
+            /** Provider */
+            provider: string | null;
+            /** Reading Id */
+            reading_id: string | null;
+            /** Reason */
+            reason: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "applied" | "rejected" | "superseded" | "reverted";
+        };
+        /**
+         * QueueIn
+         * @description Exactly one of: every held item (all), or the held items of one import batch.
+         */
+        QueueIn: {
+            /**
+             * All
+             * @default false
+             */
+            all: boolean;
+            /** Batch Id */
+            batch_id?: string | null;
+        };
+        /** Queued */
+        Queued: {
+            /** Queued */
+            queued: number;
+        };
+        /**
+         * ReadingView
+         * @description Text read out of a photo, a scan, a recording or a document. Derived, never the owner's
+         *     own words (FR-3.4).
+         */
+        ReadingView: {
+            /** Confidence */
+            confidence: number | null;
+            /** Created At */
+            created_at: string;
+            /**
+             * Derived
+             * @constant
+             */
+            derived: true;
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "pdf-text" | "docx-text" | "image-text" | "scan-text" | "transcript";
+            /** Language */
+            language: string | null;
+            /**
+             * Mechanism
+             * @enum {string}
+             */
+            mechanism: "code" | "judgement";
+            /** Model */
+            model: string | null;
+            /** Pages */
+            pages: number | null;
+            /** Provider */
+            provider: string | null;
+            /** Text */
+            text: string;
+        };
+        /** Reinterpreting */
+        Reinterpreting: {
+            /** Item Id */
+            item_id: string;
+            /**
+             * State
+             * @constant
+             */
+            state: "waiting";
+        };
         /** Reverted */
         Reverted: {
             /** Artifacts Removed */
@@ -566,6 +1054,19 @@ export interface components {
             /** Passphrase */
             passphrase: string;
         };
+        /** StateCounts */
+        StateCounts: {
+            /** Done */
+            done: number;
+            /** Failed */
+            failed: number;
+            /** Held */
+            held: number;
+            /** Nothing To Read */
+            nothing_to_read: number;
+            /** Waiting */
+            waiting: number;
+        };
         /** Status */
         Status: {
             /**
@@ -573,6 +1074,11 @@ export interface components {
              * @enum {string}
              */
             help_contacts: "ok" | "not set" | "due for review";
+            /**
+             * Interpretation
+             * @description "off: no key", "paused: monthly limit reached", "paused: no monthly limit set", "paused: <error kind>" (as the worker last found it), "running" (items wait to be read) or "idle"
+             */
+            interpretation: string;
             /** Interrupted Import */
             interrupted_import: string | null;
             last_backup: components["schemas"]["LastRun"] | null;
@@ -697,6 +1203,47 @@ export interface operations {
             };
             /** @description Service Unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_changes_summary_v1_changes_summary_get: {
+        parameters: {
+            query?: {
+                from?: string | null;
+                to?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeSummary"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -936,6 +1483,95 @@ export interface operations {
             };
         };
     };
+    get_interpretation_overview_v1_interpretation_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InterpretationOverview"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    post_queue_v1_interpretation_queue_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueueIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Queued"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     get_items_v1_items_get: {
         parameters: {
             query?: {
@@ -1082,6 +1718,55 @@ export interface operations {
             };
         };
     };
+    get_interpretation_v1_items__item_id__interpretation_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Interpretation"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_original_v1_items__item_id__original_get: {
         parameters: {
             query?: never;
@@ -1140,6 +1825,73 @@ export interface operations {
             };
         };
     };
+    post_reinterpret_v1_items__item_id__reinterpret_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reinterpreting"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     meta_v1_meta_get: {
         parameters: {
             query?: never;
@@ -1156,6 +1908,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Meta"];
+                };
+            };
+        };
+    };
+    delete_proposal_v1_proposals__proposal_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProposalReverted"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -1314,6 +2133,104 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_interpret_settings_v1_settings_interpretation_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InterpretSettingsOut"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    put_interpret_settings_v1_settings_interpretation_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InterpretSettingsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InterpretSettingsOut"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

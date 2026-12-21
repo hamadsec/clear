@@ -4,10 +4,18 @@ import sqlite3
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from clear.help.route import HelpRoute
 from clear.imports.revert import batch_state
+from clear.interpret.settings import (
+    POINTS,
+    InterpretSettings,
+    KeySlot,
+    Point,
+    PointSetting,
+    ProviderPolicy,
+)
 from clear.items import Item
 
 RunResult = Literal["ok", "failed", "skipped", "nothing", "unfinished"]
@@ -136,12 +144,20 @@ class LastRun(BaseModel):
     result: RunResult
 
 
+_INTERPRETATION_STATUS = (
+    '"off: no key", "paused: monthly limit reached", "paused: no monthly limit set", '
+    '"paused: <error kind>" (as the worker last found it), "running" (items wait to be read) '
+    'or "idle"'
+)
+
+
 class Status(BaseModel):
     services: list[ServiceOut]
     last_backup: LastRun | None
     last_restore_drill: LastRun | None
     interrupted_import: str | None
     help_contacts: Literal["ok", "not set", "due for review"]
+    interpretation: str = Field(description=_INTERPRETATION_STATUS)
 
 
 class ImportOut(BaseModel):
@@ -206,3 +222,246 @@ class RunOut(BaseModel):
 
 class Runs(BaseModel):
     runs: list[RunOut]
+
+
+# --- interpretation (Phase 3) ----------------------------------------------------------------
+
+InterpretationState = Literal[
+    "locked: never sent to AI",
+    "not started",
+    "held",
+    "waiting",
+    "done",
+    "nothing_to_read",
+    "failed",
+]
+
+
+class ReadingView(BaseModel):
+    """Text read out of a photo, a scan, a recording or a document. Derived, never the owner's
+    own words (FR-3.4)."""
+
+    id: str
+    kind: Literal["pdf-text", "docx-text", "image-text", "scan-text", "transcript"]
+    mechanism: Literal["code", "judgement"]
+    model: str | None
+    provider: str | None
+    confidence: float | None
+    language: str | None
+    pages: int | None
+    text: str
+    created_at: str
+    derived: Literal[True]
+
+
+class FactView(BaseModel):
+    """A fact derived by a model and checked by code (FR-3.2 to FR-3.4). The span is in the
+    item's text, or in the reading named by reading_id."""
+
+    id: str
+    type: Literal["date", "amount", "person", "place", "commitment"]
+    value: str
+    iso_date: str | None
+    amount: str | None
+    currency: str | None
+    span_start: int
+    span_end: int
+    reading_id: str | None
+    proposal_id: str
+    confidence: float
+    language: str | None
+    model: str
+    derived_at: str
+    derived: Literal[True]
+
+
+class ProposalView(BaseModel):
+    """What a model proposed for one chunk, and what code made of it. Its body is never sent."""
+
+    id: str
+    chunk: int
+    reading_id: str | None
+    status: Literal["applied", "rejected", "superseded", "reverted"]
+    reason: str | None
+    model: str
+    provider: str | None
+    language: str | None
+    created_at: str
+
+
+class FlagView(BaseModel):
+    kind: Literal["risk", "instruction_attempt"]
+    source: Literal["word_list", "derive"]
+    at: str
+    seen: bool
+
+
+class Interpretation(BaseModel):
+    """One item's interpretation. A locked item has none: its state is "locked: never sent to
+    AI" and every list is empty (FR-19.5)."""
+
+    item_id: str
+    state: InterpretationState
+    reason: str | None
+    language: str | None = Field(description="the item's language, as its newest pass found it")
+    readings: list[ReadingView]
+    facts: list[FactView]
+    proposals: list[ProposalView]
+    flags: list[FlagView]
+
+
+class Reinterpreting(BaseModel):
+    item_id: str
+    state: Literal["waiting"]
+
+
+class ProposalReverted(BaseModel):
+    facts_removed: int
+
+
+class QueueIn(BaseModel):
+    """Exactly one of: every held item (all), or the held items of one import batch."""
+
+    model_config = ConfigDict(extra="forbid")
+    all: bool = False
+    batch_id: str | None = Field(default=None, max_length=64)
+
+
+class Queued(BaseModel):
+    queued: int
+
+
+class StateCounts(BaseModel):
+    held: int
+    waiting: int
+    done: int
+    nothing_to_read: int
+    failed: int
+
+
+class PointOut(BaseModel):
+    model: str
+    scan_model: str | None
+    key_slot: KeySlot
+    enabled: bool
+
+
+KeySlotState = Literal["absent", "ok", "invalid", "out_of_credit", "unreachable", "unknown"]
+
+
+class InterpretationOverview(BaseModel):
+    status: str = Field(description=_INTERPRETATION_STATUS)
+    counts: StateCounts
+    month_spent_usd: float = Field(
+        description="this calendar month, in the install time zone; show it rounded to cents"
+    )
+    cap_usd: float | None = Field(description="null: no monthly limit set, so nothing is sent")
+    enabled: bool = Field(description="at least one point is switched on")
+    points: dict[Point, PointOut]
+    key_slots: dict[KeySlot, KeySlotState]
+    last_error_kind: str | None
+    problems: list[str] = Field(
+        description="damaged settings and unusable keys, in plain sentences; never a key"
+    )
+
+
+_STRICT = ConfigDict(extra="forbid", strict=True)
+
+
+class PointSettingIn(BaseModel):
+    model_config = _STRICT
+    model: str = Field(max_length=200)
+    key_slot: KeySlot
+    enabled: bool
+    scan_model: str | None = Field(default=None, max_length=200)
+
+
+class PolicyIn(BaseModel):
+    model_config = _STRICT
+    zdr: bool
+    data_collection: Literal["allow", "deny"]
+    ignore: list[str] = Field(max_length=100)
+
+
+class InterpretSettingsIn(BaseModel):
+    """Every setting, whole: what is sent is what is stored, after `save_settings` checks it.
+    Anything unknown, missing or of the wrong type is refused and nothing is changed."""
+
+    model_config = _STRICT
+    points: dict[Point, PointSettingIn]
+    policy: PolicyIn
+    cap_usd: float | None = Field(description="US dollars a calendar month; null sends nothing")
+    layers: list[Literal["own", "external"]] = Field(max_length=2)
+
+    def to_settings(self, interpret_from: str) -> InterpretSettings:
+        return InterpretSettings(
+            points={
+                p: PointSetting(
+                    model=v.model, key_slot=v.key_slot, enabled=v.enabled, scan_model=v.scan_model
+                )
+                for p, v in self.points.items()
+            },
+            policy=ProviderPolicy(
+                zdr=self.policy.zdr,
+                data_collection=self.policy.data_collection,
+                ignore=tuple(self.policy.ignore),
+            ),
+            cap_usd=self.cap_usd,
+            layers=frozenset(self.layers),
+            interpret_from=interpret_from,
+        )
+
+
+class PolicyOut(BaseModel):
+    zdr: bool
+    data_collection: Literal["allow", "deny"]
+    ignore: list[str]
+
+
+class InterpretSettingsOut(BaseModel):
+    points: dict[Point, PointOut]
+    policy: PolicyOut
+    cap_usd: float | None
+    layers: list[Literal["own", "external"]]
+    interpret_from: str = Field(description="items recorded before it are held until queued")
+    damaged: list[str] = Field(
+        description="stored settings found damaged: each fails closed until saved again"
+    )
+
+    @classmethod
+    def of(cls, s: InterpretSettings) -> InterpretSettingsOut:
+        return cls(
+            points={
+                p: PointOut(
+                    model=s.points[p].model,
+                    scan_model=s.points[p].scan_model,
+                    key_slot=s.points[p].key_slot,
+                    enabled=s.points[p].enabled,
+                )
+                for p in POINTS
+            },
+            policy=PolicyOut(
+                zdr=s.policy.zdr,
+                data_collection=s.policy.data_collection,
+                ignore=list(s.policy.ignore),
+            ),
+            cap_usd=s.cap_usd,
+            layers=sorted(s.layers),
+            interpret_from=s.interpret_from,
+            damaged=list(s.damaged),
+        )
+
+
+class OpCount(BaseModel):
+    op: str
+    mechanism: Literal["code", "judgement"]
+    count: int
+
+
+class ChangeSummary(BaseModel):
+    """CON-5.14: changes to the holdings in a period, by how they were made."""
+
+    code: int
+    judgement: int
+    judgement_share: float | None = Field(description="judgement / (code + judgement); null: none")
+    by_op: list[OpCount]

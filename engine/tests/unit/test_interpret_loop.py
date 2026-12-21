@@ -11,7 +11,7 @@ import threading
 import uuid
 import zipfile
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -51,120 +51,33 @@ from clear.runs import last_run
 from clear.stores import Store, artifact_root, db_path
 from tests.unit.interpret_helpers import (
     CHAT_MODEL,
-    COMPLETION_USD,
-    EMBED_MODEL,
     MADE_UP_KEY,
     MADE_UP_KEY_2,
-    PROMPT_USD,
+    NOTE,
+    READ_TEXT,
+    SCAN_MODEL,
+    SPOKEN,
+    Fake,
     Recorder,
+    Reply,
     chat_reply,
+    derive_for,
+    proposal,
+    seed_catalog,
     stamp,
+    status_reply,
+    user_text,
+    wire_fact,
+    wire_flag,
 )
 
-SCAN_MODEL = "google/gemini-4-hydrogen"
 OWNER = Actor("owner", "owner")
 PASSPHRASE = "made-up passphrase for tests"  # noqa: S105 - test material
-NOTE = (
-    "Meeting with Aino Virtanen in Tampere on 3.1.2027. Lasku 1 234,50 € maksetaan. "
-    "I will call the plumber."
-)
-READ_TEXT = "Kuitti: Tampere 3.1.2027, yhteensä 1 234,50 €"
-SPOKEN = "Remember to call the plumber in Tampere"
 MARKER = "zq-made-up-marker-5520"  # must never reach ops, audit or stderr
-# Facts the fake model proposes for any of these quotes it finds in what it was sent.
-KNOWN: list[dict[str, Any]] = [
-    {"type": "person", "quote": "Aino Virtanen"},
-    {"type": "place", "quote": "Tampere"},
-    {"type": "date", "quote": "3.1.2027", "iso_date": "2027-01-03"},
-    {"type": "amount", "quote": "1 234,50 €", "amount": "1234.50", "currency": "EUR"},
-    {"type": "commitment", "quote": "call the plumber"},
-]
 
 
 class Killed(BaseException):
     """Stands for the worker's process dying mid-item."""
-
-
-def wire_fact(**kw: Any) -> dict[str, Any]:
-    base: dict[str, Any] = {
-        "op": "add_fact",
-        "type": "commitment",
-        "value": kw.get("quote"),
-        "quote": None,
-        "occurrence": None,
-        "iso_date": None,
-        "amount": None,
-        "currency": None,
-        "confidence": 0.9,
-        "language": "fi",
-    }
-    return base | kw
-
-
-def wire_flag(op: str, quote: str) -> dict[str, Any]:
-    return {k: None for k in wire_fact()} | {"op": op, "quote": quote}
-
-
-def proposal(*ops: dict[str, Any]) -> dict[str, Any]:
-    return {"vocabulary": "derive/1", "language": "fi", "operations": list(ops)}
-
-
-def user_text(body: dict[str, Any]) -> str:
-    content = body["messages"][-1]["content"]
-    return content if isinstance(content, str) else ""
-
-
-def derive_for(text: str, known: list[dict[str, Any]] = KNOWN) -> dict[str, Any]:
-    return proposal(*(wire_fact(**k) for k in known if k["quote"] in text))
-
-
-def catalog_model(mid: str, modalities: list[str]) -> dict[str, Any]:
-    return {
-        "id": mid,
-        "pricing": {"prompt": str(PROMPT_USD), "completion": str(COMPLETION_USD)},
-        "architecture": {"input_modalities": modalities},
-        "supported_parameters": ["structured_outputs"],
-    }
-
-
-Reply = Callable[[dict[str, Any]], httpx.Response]
-
-
-@dataclass
-class Fake:
-    """A made-up OpenRouter: answers by point; `on[point]` overrides one point's answer."""
-
-    on: dict[str, Reply] = field(default_factory=dict)
-    before: Callable[[httpx.Request], None] | None = None
-
-    def __call__(self, request: httpx.Request) -> httpx.Response:
-        if self.before is not None:
-            self.before(request)
-        if request.method == "GET":
-            if request.url.path.endswith("/embeddings/models"):
-                return httpx.Response(200, json={"data": [catalog_model(EMBED_MODEL, ["text"])]})
-            return httpx.Response(
-                200,
-                json={
-                    "data": [
-                        catalog_model(CHAT_MODEL, ["text", "image"]),
-                        catalog_model(SCAN_MODEL, ["text", "image", "file", "audio"]),
-                    ]
-                },
-            )
-        body = json.loads(request.content)
-        point = body["response_format"]["json_schema"]["name"]
-        if point in self.on:
-            return self.on[point](body)
-        if point == "derive":
-            return chat_reply(derive_for(user_text(body)))
-        if point == "read":
-            return chat_reply({"text": READ_TEXT, "language": "fi", "confidence": 0.8})
-        return chat_reply({"text": SPOKEN, "language": "en", "confidence": 0.9})
-
-
-def status_reply(status: int, headers: dict[str, str] | None = None) -> Reply:
-    return lambda body: httpx.Response(status, headers=headers or {}, json={"error": {}})
 
 
 @dataclass
@@ -317,27 +230,6 @@ class Run:
 
     def quotes(self, item_id: str) -> list[str]:
         return sorted(f["value"] for f in current_facts(self.holdings, item_id))
-
-
-def seed_catalog(ops: sqlite3.Connection) -> None:
-    now = stamp(datetime.now(UTC))
-    ops.executemany(
-        "INSERT OR REPLACE INTO model_catalog (key_slot, model, prompt_usd, completion_usd, "
-        "input_modalities, structured_outputs, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        [
-            ("main", CHAT_MODEL, PROMPT_USD, COMPLETION_USD, '["text","image"]', 1, now),
-            (
-                "main",
-                SCAN_MODEL,
-                PROMPT_USD,
-                COMPLETION_USD,
-                '["text","image","file","audio"]',
-                1,
-                now,
-            ),
-            ("second", EMBED_MODEL, PROMPT_USD, 0.0, '["text"]', 0, now),
-        ],
-    )
 
 
 @pytest.fixture

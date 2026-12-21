@@ -174,8 +174,7 @@ def test_the_worker_interprets_a_new_note(cfg: Config, tmp_path: Path) -> None:
     from clear.artifacts import ArtifactStore
     from clear.items import Item, ItemStore
     from clear.stores import artifact_root
-    from tests.unit.interpret_helpers import MADE_UP_KEY, Recorder
-    from tests.unit.test_interpret_loop import NOTE, Fake, seed_catalog
+    from tests.unit.interpret_helpers import MADE_UP_KEY, NOTE, Fake, Recorder, seed_catalog
 
     secrets = tmp_path / "secrets"
     secrets.mkdir()

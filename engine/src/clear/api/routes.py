@@ -21,13 +21,18 @@ from clear import __version__
 from clear.api.errors import (
     NOT_SET_UP_MESSAGE,
     ApiError,
+    invalid_settings,
+    locked_item,
+    not_applied,
     not_found,
     not_signed_in,
+    settings_unreadable,
     storage_unavailable,
 )
 from clear.api.form import read_capture_form
 from clear.api.schemas import (
     CaptureOut,
+    ChangeSummary,
     ErrorBody,
     Health,
     HelpRouteOut,
@@ -35,11 +40,19 @@ from clear.api.schemas import (
     ImportList,
     ImportOut,
     ImportWithReport,
+    Interpretation,
+    InterpretationOverview,
+    InterpretSettingsIn,
+    InterpretSettingsOut,
     ItemOut,
     ItemPage,
     ItemWithText,
     LastRun,
     Meta,
+    ProposalReverted,
+    Queued,
+    QueueIn,
+    Reinterpreting,
     Reverted,
     RunOut,
     RunResult,
@@ -82,6 +95,11 @@ from clear.imports.revert import (
     batch_state,
     revert_batch,
 )
+from clear.interpret import overview
+from clear.interpret.apply import revert_proposal
+from clear.interpret.queue import queue_held, reinterpret, try_waiting_now
+from clear.interpret.settings import InterpretSettings, load_settings, save_settings
+from clear.interpret.spend import month_spent
 from clear.items import Item, ItemStore
 from clear.layers import Actor
 from clear.runs import last_run, runs_on_day, status
@@ -500,6 +518,7 @@ async def get_status(db: Db, actor: Owner) -> Status:
             last_restore_drill=_last(last_run(ops, "backup", "restore_drill")),
             interrupted_import=_interrupted_import(db.conn(Store.HOLDINGS)),
             help_contacts=contacts_state(ops),
+            interpretation=overview.status_line(db.conn(Store.HOLDINGS), ops),
         )
 
     return await db.run(work)
@@ -617,3 +636,200 @@ async def delete_import(import_id: str, db: Db, actor: Owner) -> Reverted:
         raise ApiError(409, "import_running", str(e)) from None
     except RevertRefused as e:
         raise ApiError(409, "revert_refused", str(e)) from None
+
+
+# --- interpretation (Phase 3) ----------------------------------------------------------------
+# The api reads what the worker wrote and records the owner's choices; it never calls a model.
+# Each route's audit line is written before the work it records (an attempt), except a revert,
+# whose line revert_proposal writes itself (carry 2).
+
+
+def _settings(ops: sqlite3.Connection) -> InterpretSettings:
+    try:
+        return load_settings(ops)
+    except RuntimeError:  # interpret.from missing or damaged: the api's next start repairs it
+        raise settings_unreadable() from None
+
+
+@router.get(
+    "/items/{item_id}/interpretation", response_model=Interpretation, responses=_errors(404)
+)
+async def get_interpretation(item_id: str, db: Db, actor: Owner) -> Interpretation:
+    def work() -> dict[str, Any] | None:
+        stores = db.item_stores()
+        if stores[Store.LOCKED].get(item_id) is not None:
+            db.audit().append(
+                actor=actor.name, purpose="view", op="interpret.read", item_id=item_id
+            )
+            return overview.locked_view(item_id)
+        if stores[Store.HOLDINGS].get(item_id) is None:
+            return None
+        db.audit().append(actor=actor.name, purpose="view", op="interpret.read", item_id=item_id)
+        return overview.item_interpretation(db.conn(Store.HOLDINGS), item_id)
+
+    found = await db.run(work)
+    if found is None:
+        raise not_found()
+    return Interpretation.model_validate(found)
+
+
+@router.post(
+    "/items/{item_id}/reinterpret",
+    status_code=202,
+    response_model=Reinterpreting,
+    responses=_errors(403, 404, 409),
+)
+async def post_reinterpret(item_id: str, db: Db, actor: Owner) -> Reinterpreting:
+    """FR-3.5, FR-19.9: read and derive the item again from its kept original. The current
+    interpretation stays until the new one applies; a rejected new one leaves it in place."""
+
+    def work() -> bool:
+        stores = db.item_stores()
+        if stores[Store.LOCKED].get(item_id) is not None:
+            raise locked_item()
+        if stores[Store.HOLDINGS].get(item_id) is None:
+            return False
+        db.audit().append(actor=actor.name, purpose="owner", op="interpret.queue", item_id=item_id)
+        return reinterpret(db.conn(Store.HOLDINGS), item_id)
+
+    if not await db.run(work):
+        raise not_found()
+    return Reinterpreting(item_id=item_id, state="waiting")
+
+
+@router.delete(
+    "/proposals/{proposal_id}", response_model=ProposalReverted, responses=_errors(403, 404, 409)
+)
+async def delete_proposal(proposal_id: str, db: Db, actor: Owner) -> ProposalReverted:
+    """CON-5.13: undo one interpretation as a unit, bringing back what it replaced. Undoing one
+    already undone changes nothing (facts_removed 0)."""
+
+    def work() -> int:
+        holdings = db.conn(Store.HOLDINGS)
+        undone = revert_proposal(holdings, db.audit(), proposal_id, actor=actor.name)
+        if undone is not None:
+            return undone.facts_removed
+        status = overview.proposal_status(holdings, proposal_id)
+        if status is None:
+            raise not_found()
+        if status != "reverted":
+            raise not_applied()
+        return 0
+
+    return ProposalReverted(facts_removed=await db.run(work))
+
+
+@router.post("/interpretation/queue", response_model=Queued, responses=_errors(403, 422))
+async def post_queue(body: QueueIn, db: Db, actor: Owner) -> Queued:
+    """Owner decision D4: the held backlog is read only when queued, all or by import batch."""
+    if body.all == (body.batch_id is not None):
+        raise ApiError(
+            422,
+            "invalid_request",
+            'Queue either every held item ({"all": true}) or one import batch ("batch_id").',
+        )
+
+    def work() -> int:
+        db.audit().append(actor=actor.name, purpose="owner", op="interpret.queue")
+        return queue_held(db.conn(Store.HOLDINGS), batch_id=body.batch_id, all_held=body.all)
+
+    return Queued(queued=await db.run(work))
+
+
+@router.get("/interpretation", response_model=InterpretationOverview, responses=_errors(503))
+async def get_interpretation_overview(
+    request: Request, db: Db, actor: Owner
+) -> InterpretationOverview:
+    tz = _cfg(request).timezone
+
+    def work() -> InterpretationOverview:
+        ops, holdings = db.conn(Store.OPS), db.conn(Store.HOLDINGS)
+        db.audit().append(actor=actor.name, purpose="view", op="interpret.read")
+        s = _settings(ops)
+        _, worker_problems = overview.worker_report(ops)
+        return InterpretationOverview.model_validate(
+            {
+                "status": overview.status_line(holdings, ops),
+                "counts": overview.state_counts(holdings),
+                "month_spent_usd": round(month_spent(ops, tz=tz, now=datetime.now(UTC)), 6),
+                "cap_usd": s.cap_usd,
+                "enabled": any(p.enabled for p in s.points.values()),
+                "points": overview.points_view(s),
+                "key_slots": overview.key_slots(ops),
+                "last_error_kind": overview.last_error_kind(ops),
+                "problems": list(dict.fromkeys([*s.damaged, *worker_problems])),
+            }
+        )
+
+    return await db.run(work)
+
+
+@router.get("/settings/interpretation", response_model=InterpretSettingsOut, responses=_errors(503))
+async def get_interpret_settings(db: Db, actor: Owner) -> InterpretSettingsOut:
+    def work() -> InterpretSettingsOut:
+        db.audit().append(actor=actor.name, purpose="view", op="interpret.read")
+        return InterpretSettingsOut.of(_settings(db.conn(Store.OPS)))
+
+    return await db.run(work)
+
+
+@router.put(
+    "/settings/interpretation",
+    response_model=InterpretSettingsOut,
+    responses=_errors(403, 422, 503),
+)
+async def put_interpret_settings(
+    body: InterpretSettingsIn, db: Db, actor: Owner
+) -> InterpretSettingsOut:
+    """Every setting at once, checked by save_settings: a refusal changes nothing. Saving
+    repairs a damaged stored setting, and lets every waiting item be tried at once. Facts
+    already derived stay as they are (FR-19.9): reinterpreting is the owner's choice."""
+
+    def work() -> InterpretSettingsOut:
+        ops = db.conn(Store.OPS)
+        db.audit().append(actor=actor.name, purpose="owner", op="settings.change")
+        s = body.to_settings(_settings(ops).interpret_from)
+        try:
+            save_settings(ops, s)
+        except ValueError as e:
+            raise invalid_settings(str(e)) from None
+        try_waiting_now(db.conn(Store.HOLDINGS))
+        return InterpretSettingsOut.of(_settings(ops))
+
+    return await db.run(work)
+
+
+def _moment(value: str | None, name: str) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        moment = datetime.fromisoformat(value.strip())
+    except ValueError:
+        moment = None
+    if moment is None or moment.tzinfo is None:
+        raise ApiError(
+            422,
+            "invalid_request",
+            f"{name} must be an ISO-8601 time with a time zone, for example 2027-01-01T00:00:00Z.",
+        )
+    return moment
+
+
+@router.get("/changes/summary", response_model=ChangeSummary, responses=_errors(422))
+async def get_changes_summary(
+    db: Db,
+    actor: Owner,
+    start: Annotated[str | None, Query(alias="from", max_length=64)] = None,
+    end: Annotated[str | None, Query(alias="to", max_length=64)] = None,
+) -> ChangeSummary:
+    """CON-5.14: how many changes to the holdings in [from, to) were made by code and how many
+    by judgement. Either end may be left open."""
+    since, until = _moment(start, "from"), _moment(end, "to")
+
+    def work() -> ChangeSummary:
+        db.audit().append(actor=actor.name, purpose="view", op="interpret.read")
+        return ChangeSummary.model_validate(
+            overview.changes_summary(db.conn(Store.HOLDINGS), since, until)
+        )
+
+    return await db.run(work)

@@ -110,3 +110,37 @@ def queue_held(holdings: sqlite3.Connection, *, batch_id: str | None, all_held: 
         args.append(batch_id)
     with write_tx(holdings):
         return holdings.execute(sql, args).rowcount
+
+
+def reinterpret(holdings: sqlite3.Connection, item_id: str) -> bool:
+    """The owner's choice to interpret an item again from its kept original (FR-3.5, FR-19.9):
+    it waits, with no attempts, to be read anew (step 'read', pre-flight F8). Its current
+    interpretation stays until a new one applies; the worker supersedes it then, in the same
+    transaction. False if the item is not a visible, unlocked holdings item."""
+    now = stamp(datetime.now(UTC))
+    with write_tx(holdings):
+        found = holdings.execute(
+            f"SELECT 1 FROM item i WHERE i.id = ? AND {_VISIBLE} AND i.layer != 'locked'",  # noqa: S608
+            (item_id,),
+        ).fetchone()
+        if found is None:
+            return False
+        holdings.execute(
+            "INSERT INTO interpret_state (item_id, status, step, attempts, updated_at) "
+            "VALUES (?, 'waiting', 'read', 0, ?) ON CONFLICT (item_id) DO UPDATE SET "
+            "status = 'waiting', step = 'read', attempts = 0, next_try_at = NULL, reason = NULL, "
+            "updated_at = excluded.updated_at",
+            (item_id, now),
+        )
+    return True
+
+
+def try_waiting_now(holdings: sqlite3.Connection) -> int:
+    """Every waiting item may be tried at once: run after the owner saves the settings, so a
+    model changed or a point switched back on is tried without waiting out the day (Task 7)."""
+    with write_tx(holdings):
+        return holdings.execute(
+            "UPDATE interpret_state SET next_try_at = NULL, updated_at = ? "
+            "WHERE status = 'waiting' AND next_try_at IS NOT NULL",
+            (stamp(datetime.now(UTC)),),
+        ).rowcount

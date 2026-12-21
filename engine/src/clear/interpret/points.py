@@ -288,7 +288,13 @@ def _path(loc: tuple[int | str, ...]) -> str:
 
 
 def derive(
-    or_: OpenRouter, *, item_id: str, digest: str | None, text: str, captured_at: str, chunk: int
+    or_: OpenRouter,
+    *,
+    item_id: str | None,
+    digest: str | None,
+    text: str,
+    captured_at: str,
+    chunk: int,
 ) -> tuple[DeriveProposal, Reply]:
     """Facts and flags proposed for one chunk of text. Raises ModelError, or BadProposal for a
     reply outside 'derive/1'.
@@ -346,7 +352,7 @@ def _reading(
     or_: OpenRouter,
     *,
     point: Literal["read", "transcribe"],
-    item_id: str,
+    item_id: str | None,
     digest: str | None,
     prompt: str,
     part: dict[str, Any],
@@ -384,7 +390,7 @@ def _reading(
 
 
 def read_image(
-    or_: OpenRouter, *, item_id: str, digest: str | None, data: bytes, media_type: str
+    or_: OpenRouter, *, item_id: str | None, digest: str | None, data: bytes, media_type: str
 ) -> tuple[ReadingOut, Reply]:
     """The text in a photo, transcribed."""
     kind = _media_type(media_type)
@@ -404,7 +410,7 @@ def read_image(
 
 
 def read_scan(
-    or_: OpenRouter, *, item_id: str, digest: str | None, pdf: bytes, pages: int
+    or_: OpenRouter, *, item_id: str | None, digest: str | None, pdf: bytes, pages: int
 ) -> tuple[ReadingOut, Reply]:
     """The text of a scanned PDF, read natively by the read point's scan model (pre-flight F2),
     metered as point `read`. Each page counts as an image in the estimate (F31).
@@ -442,7 +448,7 @@ def read_scan(
 
 
 def transcribe(
-    or_: OpenRouter, *, item_id: str, digest: str | None, audio: bytes, audio_format: str
+    or_: OpenRouter, *, item_id: str | None, digest: str | None, audio: bytes, audio_format: str
 ) -> tuple[ReadingOut, Reply]:
     """A voice note, transcribed word for word. `audio_format` comes from `audio_format()`."""
     if audio_format not in _SENDABLE_AUDIO:
