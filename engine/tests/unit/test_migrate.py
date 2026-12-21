@@ -281,6 +281,33 @@ def test_phase_2_carry_indexes_exist(migrated: sqlite3.Connection) -> None:
     assert {"import_entry_by_item", "import_entry_by_same_as", "item_link_by_to"} <= names
 
 
+@pytest.mark.parametrize("store", [Store.HOLDINGS, Store.LOCKED])
+def test_every_key_a_delete_follows_is_indexed(tmp_path: Path, store: Store) -> None:
+    # A cascaded (or set-null) delete looks up children by the key; with no index on it, a
+    # large import revert scans each child table once per item while holding the write lock.
+    c = open_db(tmp_path / store.value / f"{store.value}.db")
+    migrate(c, store)
+    tables = [
+        r[0]
+        for r in c.execute(
+            "select name from sqlite_master where type = 'table' and name not like 'sqlite_%'"
+        )
+    ]
+    unindexed = []
+    for t in tables:
+        leading = {
+            col
+            for (idx,) in c.execute("select name from pragma_index_list(?)", (t,))
+            for (col,) in c.execute("select name from pragma_index_info(?) where seqno = 0", (idx,))
+        }
+        for fk in c.execute(
+            'select "from", on_delete from pragma_foreign_key_list(?)', (t,)
+        ).fetchall():
+            if fk[1] in ("CASCADE", "SET NULL") and fk[0] not in leading:
+                unindexed.append(f"{t}.{fk[0]}")
+    assert unindexed == []
+
+
 def test_interpretation_tables_exist_in_locked_too(tmp_path: Path) -> None:
     c = open_db(tmp_path / "locked" / "locked.db")
     assert migrate(c, Store.LOCKED)[-1] == "0003_interpret"

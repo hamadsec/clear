@@ -36,6 +36,10 @@ CREATE TABLE fact (
 CREATE INDEX fact_by_item ON fact(item_id);
 CREATE INDEX proposal_by_item ON proposal(item_id);
 CREATE INDEX reading_by_item ON reading(item_id);
+-- The keys a cascaded delete follows: without these, each deleted parent scans the child table.
+CREATE INDEX proposal_by_reading ON proposal(reading_id);
+CREATE INDEX fact_by_proposal ON fact(proposal_id);
+CREATE INDEX fact_by_reading ON fact(reading_id);
 CREATE TABLE item_flag (
   item_id TEXT NOT NULL REFERENCES item(id) ON DELETE CASCADE,
   kind TEXT NOT NULL CHECK (kind IN ('instruction_attempt','risk')),
@@ -44,6 +48,7 @@ CREATE TABLE item_flag (
   at TEXT NOT NULL, seen_at TEXT,
   PRIMARY KEY (item_id, kind, source)
 ) STRICT;
+CREATE INDEX item_flag_by_proposal ON item_flag(proposal_id);
 CREATE TABLE interpret_state (
   item_id TEXT PRIMARY KEY REFERENCES item(id) ON DELETE CASCADE,
   status TEXT NOT NULL CHECK (status IN ('held','waiting','done','nothing_to_read','failed')),
