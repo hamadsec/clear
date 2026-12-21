@@ -10,7 +10,7 @@ import re
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast, get_args
 
@@ -21,6 +21,9 @@ KeySlot = Literal["main", "second"]
 Layer = Literal["own", "external"]
 
 POINTS: tuple[Point, ...] = get_args(Point)
+# The points the worker's loop calls. `choose` and `embed` are used from Phase 4; a missing key in
+# the embed point's slot (the second, by default) therefore pauses nothing (Task 2 M3, F15).
+LOOP_POINTS: tuple[Point, ...] = ("derive", "read", "transcribe")
 KEY_SLOTS: tuple[KeySlot, ...] = get_args(KeySlot)
 # The only layers a model may ever read (FR-19.5, FR-11.4). Nothing else is accepted.
 READABLE_LAYERS: frozenset[Layer] = frozenset(get_args(Layer))
@@ -336,6 +339,27 @@ def load_settings(ops: sqlite3.Connection) -> InterpretSettings:
     )
     _check(s)
     return s
+
+
+def repair_interpret_from(ops: sqlite3.Connection, now: datetime) -> bool:
+    """Set a missing or damaged `interpret.from` to `now`; a valid one is left as it is. The
+    api runs this at each start, so restarting it is the repair the status names. `now` is the
+    safe side: every item recorded before the repair is held until the owner queues it, and
+    nothing already waiting or read changes. True if it was repaired."""
+    with write_tx(ops):
+        row = ops.execute("SELECT value FROM setting WHERE key = ?", (K_FROM,)).fetchone()
+        if row is not None:
+            try:
+                if is_moment(json.loads(row["value"])):
+                    return False
+            except ValueError, RecursionError:
+                pass
+        ops.execute(
+            "INSERT INTO setting (key, value) VALUES (?, ?) "
+            "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            (K_FROM, json.dumps(now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))),
+        )
+    return True
 
 
 def save_settings(ops: sqlite3.Connection, s: InterpretSettings) -> None:

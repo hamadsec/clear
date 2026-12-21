@@ -145,9 +145,10 @@ class LastRun(BaseModel):
 
 
 _INTERPRETATION_STATUS = (
-    '"off: no key", "paused: monthly limit reached", "paused: no monthly limit set", '
-    '"paused: <error kind>" (as the worker last found it), "running" (items wait to be read) '
-    'or "idle"'
+    'A plain sentence: "off: …" or "paused: …" (why nothing is read: no key, a key refused, '
+    "no credit, no monthly limit or none left, a damaged setting, every reading point off), "
+    '"running" (an item is due to be read now), "waiting: …" (items wait only for a later '
+    'try) or "idle"'
 )
 
 

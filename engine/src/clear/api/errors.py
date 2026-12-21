@@ -66,7 +66,9 @@ def settings_unreadable() -> ApiError:
     return ApiError(
         503,
         "settings_unreadable",
-        "Clear could not read its interpretation settings. Restart the api to repair them.",
+        "Clear could not read the moment its interpretation starts from. Restart the api to "
+        "repair it: it is then set to the time of the restart, and items recorded before then "
+        "wait until they are queued.",
     )
 
 

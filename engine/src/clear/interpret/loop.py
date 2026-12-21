@@ -89,6 +89,7 @@ from clear.interpret.readers import (
 )
 from clear.interpret.schemas import ReadingOut
 from clear.interpret.settings import (
+    LOOP_POINTS,
     POINTS,
     READABLE_LAYERS,
     InterpretSettings,
@@ -101,11 +102,16 @@ from clear.interpret.spend import month_spent
 from clear.items import _VISIBLE, Item, ItemStore
 from clear.runs import last_run, record_run
 
-__all__ = ["BACKOFF", "MAX_ATTEMPTS", "Cycle", "Worker", "interpret_cycle", "mark_new"]
+__all__ = [
+    "BACKOFF",
+    "LOOP_POINTS",
+    "MAX_ATTEMPTS",
+    "Cycle",
+    "Worker",
+    "interpret_cycle",
+    "mark_new",
+]
 
-# The points the loop calls. `choose` and `embed` are used from Phase 4; a missing key in the
-# embed point's slot (the second, by default) therefore pauses nothing here (Task 2 M3, F15).
-LOOP_POINTS: tuple[Point, ...] = ("derive", "read", "transcribe")
 WAIT_A_DAY = timedelta(days=1)
 CREDIT_RECHECK = timedelta(hours=1)  # a 402 is not billed; asked again at most hourly
 IN_FLIGHT_AGE = timedelta(minutes=5)  # past any live call (the client's 120 s, twice) + margin
@@ -131,10 +137,15 @@ READY = "ready"
 OFF_NO_KEY = "off: no key"
 NO_CAP = "paused: no monthly limit set"
 CAP_REACHED = "paused: monthly limit reached"
+# Plain words, never a kind's code (Task 7 M8).
+KEY_REFUSED = "paused: OpenRouter did not accept the key; check it, then it is tried again"
+OUT_OF_CREDIT = "paused: the OpenRouter account is out of credit; it is asked again hourly"
+NO_CATALOG = "paused: the list of models the key allows could not be fetched yet"
 SETTINGS_UNREADABLE = "paused: the interpretation settings cannot be read"
 FROM_DAMAGED = (
     "the stored moment interpretation starts from is missing or damaged, so nothing is read; "
-    "the api's next start repairs a missing one"
+    "restarting the api sets it to the time of the restart, and items recorded before then "
+    "wait until they are queued"
 )
 
 _PAUSE_KINDS = frozenset({"cap_reached", "no_key", "key_invalid", "out_of_credit"})
@@ -173,7 +184,7 @@ def _pause_status(kind: str, s: InterpretSettings) -> str:
         return OFF_NO_KEY
     if kind == "cap_reached":
         return NO_CAP if s.cap_usd is None else CAP_REACHED
-    return f"paused: {kind}"
+    return KEY_REFUSED if kind == "key_invalid" else OUT_OF_CREDIT  # the last two of _PAUSE_KINDS
 
 
 def _loop_slots(s: InterpretSettings) -> list[KeySlot]:
@@ -201,18 +212,18 @@ def _paused(
             "SELECT state, checked_at FROM key_status WHERE key_slot = ?", (slot,)
         ).fetchone()
         if row is not None and row["state"] == "invalid":
-            return "paused: key_invalid"
+            return KEY_REFUSED
         if (
             row is not None
             and row["state"] == "out_of_credit"
             and row["checked_at"] > stamp(now - CREDIT_RECHECK)
         ):
-            return "paused: out_of_credit"
+            return OUT_OF_CREDIT
         catalog = ops.execute(
             "SELECT 1 FROM model_catalog WHERE key_slot = ? LIMIT 1", (slot,)
         ).fetchone()
         if catalog is None:
-            return "paused: unavailable"
+            return NO_CATALOG
     if s.cap_usd is None:
         return NO_CAP
     spent = month_spent(ops, tz=cfg.timezone, now=now)

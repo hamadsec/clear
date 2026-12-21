@@ -19,6 +19,7 @@ from clear.api.routes import router
 from clear.artifacts import ArtifactStore
 from clear.config import Config
 from clear.db import check_filesystem, open_db
+from clear.interpret.settings import repair_interpret_from
 from clear.items import SWEEP_AGE, ItemStore
 from clear.migrate import migrate
 from clear.runs import beat
@@ -32,8 +33,8 @@ SIGN_IN_BODY_CAP = 4 * 1024
 
 
 def start_stores(cfg: Config) -> None:
-    """Refuse unsafe folders, migrate every store, settle any interrupted retract and sweep
-    stray files (pre-flight F7)."""
+    """Refuse unsafe folders, migrate every store, settle any interrupted retract, sweep stray
+    files (pre-flight F7) and repair a missing or damaged `interpret.from` (final review I2)."""
     for store in STORES:
         check_filesystem(db_path(cfg, store).parent)
     for store in STORES:
@@ -44,6 +45,11 @@ def start_stores(cfg: Config) -> None:
                 items = ItemStore(conn, ArtifactStore(artifact_root(cfg, store)))
                 items.recover()
                 items.sweep(older_than=SWEEP_AGE, now=datetime.now(UTC))
+            if store is Store.OPS and repair_interpret_from(conn, datetime.now(UTC)):
+                log.warning(
+                    "The moment interpretation starts from was missing or damaged. It is now "
+                    "the time of this start: items recorded before it wait until queued."
+                )
         finally:
             conn.close()
 

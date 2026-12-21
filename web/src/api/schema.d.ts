@@ -729,7 +729,7 @@ export interface components {
             problems: string[];
             /**
              * Status
-             * @description "off: no key", "paused: monthly limit reached", "paused: no monthly limit set", "paused: <error kind>" (as the worker last found it), "running" (items wait to be read) or "idle"
+             * @description A plain sentence: "off: …" or "paused: …" (why nothing is read: no key, a key refused, no credit, no monthly limit or none left, a damaged setting, every reading point off), "running" (an item is due to be read now), "waiting: …" (items wait only for a later try) or "idle"
              */
             status: string;
         };
@@ -1076,7 +1076,7 @@ export interface components {
             help_contacts: "ok" | "not set" | "due for review";
             /**
              * Interpretation
-             * @description "off: no key", "paused: monthly limit reached", "paused: no monthly limit set", "paused: <error kind>" (as the worker last found it), "running" (items wait to be read) or "idle"
+             * @description A plain sentence: "off: …" or "paused: …" (why nothing is read: no key, a key refused, no credit, no monthly limit or none left, a damaged setting, every reading point off), "running" (an item is due to be read now), "waiting: …" (items wait only for a later try) or "idle"
              */
             interpretation: string;
             /** Interrupted Import */

@@ -489,7 +489,9 @@ def test_fr_19_8_provider_errors_degrade_never_lose(
     assert row is not None and (row["status"], row["attempts"]) == (status, attempts)
     if wait is None:
         assert row["next_try_at"] is None
-        assert c.status == f"paused: {kind}"
+        assert (
+            c.status == {"key_invalid": loop.KEY_REFUSED, "out_of_credit": loop.OUT_OF_CREDIT}[kind]
+        )
     else:
         assert row["next_try_at"] == stamp(now + wait)
     if kind == "refused":
@@ -1281,3 +1283,95 @@ def test_m2_a_settings_save_clears_only_waits_a_setting_could_fix(run: Run) -> N
     assert try_waiting_now(run.holdings) == 1
     after = {i: run.state(i)["next_try_at"] for i in (limited, switched_off, audio)}  # type: ignore[index]
     assert after == {**before, switched_off: None}
+
+
+# --- the owner's status tells the truth (final review I2, Task 9 M5, Task 7 M8) --------------
+
+
+@pytest.mark.parametrize(
+    "answer,kind",
+    [(status_reply(401), "key_invalid"), (status_reply(402), "out_of_credit")],
+)
+def test_i2_a_pause_is_said_in_plain_words(run: Run, answer: Reply, kind: str) -> None:
+    run.add()
+    run.fake.on["derive"] = answer
+    c = Cycle()
+    assert run.cycle(cycle=c) == "paused"
+    assert c.status == {"key_invalid": loop.KEY_REFUSED, "out_of_credit": loop.OUT_OF_CREDIT}[kind]
+    assert c.status is not None and "_" not in c.status and kind not in c.status
+
+
+def test_i2_no_list_of_allowed_models_is_said_in_plain_words(run: Run) -> None:
+    run.add()
+    run.ops.execute("DELETE FROM model_catalog")
+    c = Cycle()
+    assert run.cycle(cycle=c) == "paused"
+    assert c.status == loop.NO_CATALOG and "unavailable" not in c.status
+
+
+def _status(run: Run) -> str:
+    from clear.interpret.overview import status_line
+
+    return status_line(run.holdings, run.ops)
+
+
+def test_i2_running_only_when_an_item_is_due(run: Run) -> None:
+    assert _status(run) == "idle"
+    item = run.add()
+    loop.mark_new(run.holdings, run.settings(), datetime.now(UTC))
+    assert _status(run) == "running"
+    # Parked a day: the read point switched off for a photo.
+    run.cycle()
+    assert run.state(item)["status"] == "done"  # type: ignore[index]
+    photo = run.image()
+    s = run.settings()
+    run.cycle(s=replace(s, points=s.points | {"read": replace(s.points["read"], enabled=False)}))
+    row = run.state(photo)
+    assert row is not None and row["status"] == "waiting" and row["next_try_at"] is not None
+    assert _status(run) == "waiting: 1 item is tried again later; nothing is due now"
+
+
+def test_i2_every_point_off_is_not_running(run: Run) -> None:
+    run.add()
+    off = run.settings()
+    run.save(points={p: replace(off.points[p], enabled=False) for p in POINTS})
+    run.drain()
+    assert _status(run) == "off: every reading point is switched off"
+
+
+def test_i2_damaged_settings_are_not_running(run: Run) -> None:
+    run.add()
+    run.ops.execute("UPDATE setting SET value = '[1' WHERE key = 'interpret.points'")
+    run.worker().cycle(threading.Event())  # every point off: items parked a day at a time
+    assert _status(run) == "paused: a stored setting is damaged; save the settings to repair it"
+    run.save()  # saving the settings repairs it
+    assert _status(run) != "paused: a stored setting is damaged; save the settings to repair it"
+
+
+@pytest.mark.parametrize("raw", [None, '""', '"zzz"'])
+def test_i2_restarting_the_api_repairs_the_start_moment(
+    run: Run, api: TestClient, raw: str | None
+) -> None:
+    if raw is None:
+        run.ops.execute("DELETE FROM setting WHERE key = 'interpret.from'")
+    else:
+        run.ops.execute("UPDATE setting SET value = ? WHERE key = 'interpret.from'", (raw,))
+    r = api.get("/v1/settings/interpretation")
+    assert r.status_code == 503
+    assert "Restart the api" in r.json()["error"]["message"]
+    assert api.get("/v1/status").json()["interpretation"].startswith("paused: ")
+    before = datetime.now(UTC)
+    start_stores(run.cfg)  # what the api's next start does, as the message says
+    s = load_settings(run.ops)
+    assert stamp(before) <= s.interpret_from <= stamp(datetime.now(UTC))
+    assert api.get("/v1/settings/interpretation").status_code == 200
+    # The safe side: anything recorded before the repair is held until queued.
+    old = run.add(recorded_at=stamp(before - timedelta(minutes=1)))
+    run.worker().cycle(threading.Event())
+    assert run.state(old)["status"] == "held"  # type: ignore[index]
+
+
+def test_i2_a_valid_start_moment_is_left_as_it_is(run: Run) -> None:
+    before = load_settings(run.ops).interpret_from
+    start_stores(run.cfg)
+    assert load_settings(run.ops).interpret_from == before

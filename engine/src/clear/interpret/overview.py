@@ -14,7 +14,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from clear.interpret.apply import current_facts, current_readings
-from clear.interpret.settings import KEY_SLOTS, POINTS, InterpretSettings
+from clear.interpret.settings import (
+    KEY_SLOTS,
+    LOOP_POINTS,
+    POINTS,
+    InterpretSettings,
+    load_settings,
+)
 from clear.items import _VISIBLE  # the one rule for which items readers may see
 from clear.runs import last_run
 
@@ -22,6 +28,12 @@ LOCKED = "locked: never sent to AI"
 NOT_STARTED = "not started"
 RUNNING = "running"
 IDLE = "idle"
+ALL_OFF = "off: every reading point is switched off"
+SETTINGS_DAMAGED = "paused: a stored setting is damaged; save the settings to repair it"
+SETTINGS_UNREADABLE = (
+    "paused: the moment interpretation starts from is missing or damaged; restart the api to "
+    "repair it"
+)
 STATES = ("held", "waiting", "done", "nothing_to_read", "failed")
 
 _FACT_COLUMNS = (
@@ -159,16 +171,45 @@ def worker_report(ops: sqlite3.Connection) -> tuple[str | None, list[str]]:
     )
 
 
-def status_line(holdings: sqlite3.Connection, ops: sqlite3.Connection) -> str:
-    """ "off: no key", "paused: <why>", "running" (items wait to be read) or "idle"."""
+def status_line(
+    holdings: sqlite3.Connection, ops: sqlite3.Connection, now: datetime | None = None
+) -> str:
+    """What interpretation is doing, in plain words (final review I2):
+
+    - "paused: …" when the settings cannot be read, or one of them is damaged (each fails
+      closed, so nothing would be read whatever the items' states);
+    - the worker's own "off: …" or "paused: …", as its last run recorded it;
+    - "off: every reading point is switched off";
+    - "running" only while an item is due to be read now;
+    - "waiting: …" while items wait only for a later try (a day for a point that is off or a
+      model refused, or a backoff);
+    - "idle" when nothing waits."""
+    try:
+        s = load_settings(ops)
+    except RuntimeError:
+        return SETTINGS_UNREADABLE
+    if s.damaged:
+        return SETTINGS_DAMAGED
     status, _ = worker_report(ops)
     if status is not None and status.startswith(("off:", "paused:")):
         return status
-    waiting = holdings.execute(
-        "SELECT 1 FROM interpret_state s JOIN item i ON i.id = s.item_id "  # noqa: S608
-        f"WHERE s.status = 'waiting' AND {_VISIBLE} LIMIT 1"
+    if not any(s.points[p].enabled for p in LOOP_POINTS):
+        return ALL_OFF
+    when = _stamp(now or datetime.now(UTC))
+    row = holdings.execute(
+        "SELECT count(*) AS n, "  # noqa: S608
+        "coalesce(sum(s.next_try_at IS NULL OR s.next_try_at <= ?), 0) AS due "
+        "FROM interpret_state s JOIN item i ON i.id = s.item_id "
+        f"WHERE s.status = 'waiting' AND {_VISIBLE} AND i.layer != 'locked'",
+        (when,),
     ).fetchone()
-    return RUNNING if waiting is not None else IDLE
+    waiting, due = int(row["n"]), int(row["due"])
+    if due:
+        return RUNNING
+    if waiting:
+        items = "1 item is" if waiting == 1 else f"{waiting:,} items are"
+        return f"waiting: {items} tried again later; nothing is due now"
+    return IDLE
 
 
 def key_slots(ops: sqlite3.Connection) -> dict[str, str]:

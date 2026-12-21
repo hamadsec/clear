@@ -996,7 +996,7 @@
             "type": "array"
           },
           "status": {
-            "description": "\"off: no key\", \"paused: monthly limit reached\", \"paused: no monthly limit set\", \"paused: <error kind>\" (as the worker last found it), \"running\" (items wait to be read) or \"idle\"",
+            "description": "A plain sentence: \"off: \u2026\" or \"paused: \u2026\" (why nothing is read: no key, a key refused, no credit, no monthly limit or none left, a damaged setting, every reading point off), \"running\" (an item is due to be read now), \"waiting: \u2026\" (items wait only for a later try) or \"idle\"",
             "title": "Status",
             "type": "string"
           }
@@ -1958,7 +1958,7 @@
             "type": "string"
           },
           "interpretation": {
-            "description": "\"off: no key\", \"paused: monthly limit reached\", \"paused: no monthly limit set\", \"paused: <error kind>\" (as the worker last found it), \"running\" (items wait to be read) or \"idle\"",
+            "description": "A plain sentence: \"off: \u2026\" or \"paused: \u2026\" (why nothing is read: no key, a key refused, no credit, no monthly limit or none left, a damaged setting, every reading point off), \"running\" (an item is due to be read now), \"waiting: \u2026\" (items wait only for a later try) or \"idle\"",
             "title": "Interpretation",
             "type": "string"
           },
