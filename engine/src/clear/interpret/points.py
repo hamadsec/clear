@@ -6,7 +6,6 @@ decides what may be read. Errors carry fixed sentences or field paths only, neve
 so nothing a model says can reach ops, the audit log or stderr (pre-flight F4).
 """
 
-import base64
 import json
 import re
 import sqlite3
@@ -16,7 +15,7 @@ from pydantic import ValidationError
 
 from clear.interpret import prompts
 from clear.interpret.catalog import allowed
-from clear.interpret.openrouter import ModelError, OpenRouter, Reply
+from clear.interpret.openrouter import Blob, ModelError, OpenRouter, Reply
 from clear.interpret.schemas import (
     KNOWN_NAMES,
     VOCABULARY,
@@ -244,8 +243,9 @@ def _check_size(data: bytes) -> None:
         raise ModelError("bad_request", reason=TOO_LARGE)
 
 
-def _data_url(media_type: str, data: bytes) -> str:
-    return f"data:{media_type};base64,{base64.b64encode(data).decode('ascii')}"
+def _data_url(media_type: str, data: bytes) -> Blob:
+    """A data URL, encoded only as the request is sent (Task 11 carry)."""
+    return Blob(f"data:{media_type};base64,", data)
 
 
 def _estimate(
@@ -461,7 +461,7 @@ def transcribe(
     _check_size(audio)
     part = {
         "type": "input_audio",
-        "input_audio": {"data": base64.b64encode(audio).decode("ascii"), "format": audio_format},
+        "input_audio": {"data": Blob("", audio), "format": audio_format},
     }
     return _reading(
         or_,

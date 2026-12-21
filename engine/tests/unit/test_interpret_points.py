@@ -2,9 +2,11 @@
 framed as data, and nothing from a reply in ops or audit but class names. Mock transport only."""
 
 import base64
+import hashlib
 import json
 import time
 import traceback
+import tracemalloc
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,7 +16,7 @@ import httpx
 import pytest
 
 from clear.interpret import points, prompts
-from clear.interpret.openrouter import ModelError
+from clear.interpret.openrouter import ModelError, OpenRouter
 from clear.interpret.points import BadProposal
 from clear.interpret.schemas import (
     ChooseOut,
@@ -669,6 +671,67 @@ def test_transcribe_sends_the_audio_and_checks_the_reply(env: Env) -> None:
             env.client(rec), item_id=ITEM, digest=DIGEST, audio=big, audio_format="m4a"
         )
     assert str(e.value) == "too large to send in one call" and len(rec.requests) == 1
+
+
+class _Streamed(httpx.BaseTransport):
+    """A provider that reads the request body as it arrives, keeping only its size, its
+    digest and the largest piece it came in."""
+
+    def __init__(self, reply: dict[str, Any]) -> None:
+        self.reply = reply
+        self.headers: httpx.Headers | None = None
+        self.sha = hashlib.sha256()
+        self.length = 0
+        self.largest = 0
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        self.headers = request.headers
+        for piece in request.stream:  # type: ignore[union-attr]
+            self.sha.update(piece)
+            self.length += len(piece)
+            self.largest = max(self.largest, len(piece))
+        return chat_reply(self.reply)
+
+
+@pytest.mark.parametrize("point", ["transcribe", "read_image", "read_scan"])
+def test_task_11_a_file_is_encoded_as_it_is_sent_not_held(env: Env, point: str) -> None:
+    """The worker held about 9 times a sent file (Task 11 carry): the base64 text, the JSON
+    text and its bytes, each whole. The body is now written as it is sent, in small pieces,
+    with its exact length, and the bytes sent are the same as before."""
+    data = bytes(range(256)) * (8 * 1024 * 1024 // 256)  # 8 MiB, made up
+    reading = {"text": "made-up text", "language": "en", "confidence": 0.9}
+    streamed = _Streamed(reading)
+    client = OpenRouter(
+        env.cfg, env.ops, env.audit, env.settings(), transport=streamed, secrets=env.secrets,
+    )  # fmt: skip
+
+    def send(or_: OpenRouter) -> None:
+        if point == "transcribe":
+            points.transcribe(or_, item_id=ITEM, digest=DIGEST, audio=data, audio_format="m4a")
+        elif point == "read_image":
+            points.read_image(or_, item_id=ITEM, digest=DIGEST, data=data, media_type="image/png")
+        else:
+            points.read_scan(or_, item_id=ITEM, digest=DIGEST, pdf=data, pages=1)
+
+    tracemalloc.start()
+    try:
+        send(client)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < len(data) // 4, f"{peak:,} bytes held to send {len(data):,}"
+    assert streamed.headers is not None
+    assert int(streamed.headers["content-length"]) == streamed.length
+    assert "transfer-encoding" not in streamed.headers
+    assert streamed.largest <= 1024 * 1024
+    # The same body, byte for byte, as a whole one would be.
+    rec = answering(reading)
+    send(env.client(rec))
+    whole = rec.requests[0].content
+    assert hashlib.sha256(whole).digest() == streamed.sha.digest()
+    assert len(whole) == streamed.length
+    sent = json.dumps(rec.bodies[0])
+    assert base64.b64encode(data).decode() in sent
 
 
 # --- chunks ----------------------------------------------------------------------------------

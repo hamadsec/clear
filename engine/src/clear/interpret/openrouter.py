@@ -11,13 +11,14 @@ Nothing here logs. No key, prompt, reply or provider error text is stored or rai
 errors hold identifiers, model names, costs, times and error kinds only.
 """
 
+import base64
 import json
 import math
 import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -175,6 +176,80 @@ def _tokens(usage: dict[str, Any], key: str) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+# --- the request body, written as it is sent (Task 11 carry) ----------------------------------
+
+_BLOB_PREFIX = re.compile(r"[A-Za-z0-9:;/,.+=-]*")  # needs no JSON escaping
+_BLOB_STEP = 3 * 64 * 1024  # bytes of the file per piece: 256 KiB of base64
+
+
+@dataclass(frozen=True, eq=False)
+class Blob:
+    """A JSON string, `prefix` and then `data` in base64, put into a request body in place of
+    building it. The body is written as it is sent, a few hundred KiB at a time, so a file
+    is held once, as its own bytes, and never also as base64 text, JSON text and JSON bytes
+    (the worker held about 9 times a sent file, Task 11)."""
+
+    prefix: str
+    data: bytes
+
+    def __post_init__(self) -> None:
+        if not _BLOB_PREFIX.fullmatch(self.prefix):
+            raise ValueError("a blob's prefix must need no JSON escaping")
+
+    def size(self) -> int:
+        return 2 + len(self.prefix) + 4 * ((len(self.data) + 2) // 3)
+
+    def pieces(self) -> Iterator[bytes]:
+        yield b'"' + self.prefix.encode("ascii")
+        view = memoryview(self.data)
+        for start in range(0, len(view), _BLOB_STEP):
+            yield base64.b64encode(view[start : start + _BLOB_STEP])
+        yield b'"'
+
+
+def _encode_body(body: dict[str, Any]) -> tuple[int, bytes | Iterator[bytes]]:
+    """The body's exact length, and its bytes: whole when it holds no Blob, else as pieces.
+    The JSON is that of `json.dumps` with each Blob's string in its place."""
+    blobs: list[Blob] = []
+    nonce = uuid.uuid4().hex
+
+    def swap(value: Any) -> Any:
+        if isinstance(value, Blob):
+            blobs.append(value)
+            return f"\x00{nonce}:{len(blobs) - 1}\x00"
+        if isinstance(value, dict):
+            return {k: swap(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [swap(v) for v in value]
+        return value
+
+    text = json.dumps(swap(body), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    if not blobs:
+        whole = text.encode("utf-8")
+        return len(whole), whole
+    parts: list[bytes | Blob] = []
+    rest = text
+    for n, blob in enumerate(blobs):
+        # A control character is always escaped by json.dumps, so this marker, with its
+        # random nonce, cannot also stand in any text of the body.
+        head, sep, rest = rest.partition(json.dumps(f"\x00{nonce}:{n}\x00"))
+        if not sep:
+            raise ValueError("a blob could not be placed in the request body")
+        parts += [head.encode("utf-8"), blob]
+    parts.append(rest.encode("utf-8"))
+    del text, rest
+    length = sum(p.size() if isinstance(p, Blob) else len(p) for p in parts)
+
+    def stream() -> Iterator[bytes]:
+        for p in parts:
+            if isinstance(p, Blob):
+                yield from p.pieces()
+            elif p:
+                yield p
+
+    return length, stream()
+
+
 class _Overrun(Exception):
     """A reply read past the deadline ('unavailable') or past its size ceiling ('not_json')."""
 
@@ -290,7 +365,12 @@ class OpenRouter:
         never read: nothing in it is used."""
         deadline = _clock() + TIMEOUT_S
         headers = {"Authorization": f"Bearer {key}", "Accept-Encoding": "identity"}
-        with self._http.stream(method, path, json=body, headers=headers) as response:
+        content: bytes | Iterator[bytes] | None = None
+        if body is not None:
+            length, content = _encode_body(body)
+            # The exact length: the body is sent as it is written, but never chunked.
+            headers |= {"Content-Type": "application/json", "Content-Length": str(length)}
+        with self._http.stream(method, path, content=content, headers=headers) as response:
             if response.status_code != 200:
                 return _Got(response.status_code, response.headers, b"")
             if response.headers.get("content-encoding", "identity").lower() != "identity":
