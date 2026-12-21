@@ -73,3 +73,41 @@ export function statusAfterDrain(
   if (outcome === "sign-in") return { text: SIGN_IN_TO_SAVE, sticky: false };
   return { text: savedAny ? SAVED : "", sticky: false };
 }
+
+// --- the route to help (FR-16.8) ----------------------------------------------------------
+
+export type HelpContact = { label: string; number: string };
+/** What the help panel shows. No contacts set: the generic line instead. */
+export type Help = { contacts: HelpContact[] };
+type RouteOut =
+  | { contacts: HelpContact[]; reviewed_on?: string | null; stale?: boolean }
+  | null
+  | undefined;
+
+// The words on screen. No other text, and no mention of what Clear found.
+export const HELP_HEADING = "You don't have to deal with this alone.";
+export const HELP_BODY =
+  "If you are thinking about harming yourself or ending your life, talk to someone now.";
+export const HELP_FALLBACK = "If you are in danger now, call your local emergency number.";
+export const HELP_CONTINUE = "Continue";
+
+const help = (route: RouteOut): Help => ({ contacts: route?.contacts ?? [] });
+
+/** A capture's answer carries `help_route` when typed text matched the word list. */
+export function helpOfCapture(body: { help_route?: RouteOut } | undefined): Help | null {
+  return body?.help_route ? help(body.help_route) : null;
+}
+
+/** On start: GET /v1/help-route says whether a sign of risk is waiting. */
+export function helpOnStart(answer: { show: boolean; route: RouteOut } | null): Help | null {
+  return answer?.show ? help(answer.route) : null;
+}
+
+/** The help route comes before anything else, "Saved" included, until Continue. */
+export function firstScreen(h: Help | null, status: Status): { help: Help } | { status: Status } {
+  return h ? { help: h } : { status };
+}
+
+export function telHref(number: string): string {
+  return `tel:${number.replace(/\s+/g, "")}`;
+}

@@ -27,8 +27,11 @@ from clear.api.errors import (
 )
 from clear.api.form import read_capture_form
 from clear.api.schemas import (
+    CaptureOut,
     ErrorBody,
     Health,
+    HelpRouteOut,
+    HelpRouteState,
     ImportList,
     ImportOut,
     ImportWithReport,
@@ -67,9 +70,11 @@ from clear.capture import (
     read_original,
     record_capture,
     retract,
+    shows_help_route,
 )
 from clear.config import Config
 from clear.db import open_db
+from clear.help.route import contacts_state, help_route, mark_seen, pending_risk
 from clear.imports.revert import (
     ImportRunning,
     NoSuchImport,
@@ -326,14 +331,14 @@ _CAPTURE_BODY: dict[str, Any] = {
 @router.post(
     "/captures",
     status_code=201,
-    response_model=ItemOut,
+    response_model=CaptureOut,
     responses={
-        200: {"model": ItemOut, "description": "Already stored under this client_capture_id"},
+        200: {"model": CaptureOut, "description": "Already stored under this client_capture_id"},
         **_errors(403, 413, 415, 422, 503),
     },
     openapi_extra=_CAPTURE_BODY,
 )
-async def create_capture(request: Request, response: Response, db: Db, actor: Owner) -> ItemOut:
+async def create_capture(request: Request, response: Response, db: Db, actor: Owner) -> CaptureOut:
     cfg = _cfg(request)
     loop = asyncio.get_running_loop()
     body = request.stream()
@@ -345,13 +350,14 @@ async def create_capture(request: Request, response: Response, db: Db, actor: Ow
         # Called on the request's worker thread: fetch the next piece from the event loop.
         return asyncio.run_coroutine_threadsafe(next_chunk(), loop).result()
 
-    def work() -> tuple[Item, bool]:
+    def work() -> tuple[Item, bool, HelpRouteOut | None]:
         form = read_capture_form(
             request.headers.get("content-type"), pull, text_cap=max_upload_bytes(cfg)
         )
         f = form.fields
-        return record_capture(
-            db.item_stores(),
+        stores = db.item_stores()
+        item, created = record_capture(
+            stores,
             db.audit(),
             cfg,
             actor=actor,
@@ -362,9 +368,14 @@ async def create_capture(request: Request, response: Response, db: Db, actor: Ow
             captured_at=_captured_at(f.get("captured_at")),
             client_capture_id=f.get("client_capture_id"),
         )
+        # FR-16.8: the route goes with the answer, so the page shows it before "Saved".
+        route = None
+        if shows_help_route(stores, item):
+            route = HelpRouteOut.of(help_route(db.conn(Store.OPS)))
+        return item, created, route
 
     try:
-        item, created = await db.run(work)
+        item, created, route = await db.run(work)
     except InvalidCapture as e:
         raise ApiError(422, "invalid_capture", str(e)) from None
     except UnsupportedType as e:
@@ -384,7 +395,7 @@ async def create_capture(request: Request, response: Response, db: Db, actor: Ow
         raise storage_unavailable() from None
     if not created:
         response.status_code = 200
-    return ItemOut.of(item)
+    return CaptureOut(**ItemOut.of(item).model_dump(), help_route=route)
 
 
 @router.get("/items", response_model=ItemPage, responses=_errors(422))
@@ -488,9 +499,29 @@ async def get_status(db: Db, actor: Owner) -> Status:
             last_backup=_last(last_run(ops, "backup", "backup")),
             last_restore_drill=_last(last_run(ops, "backup", "restore_drill")),
             interrupted_import=_interrupted_import(db.conn(Store.HOLDINGS)),
+            help_contacts=contacts_state(ops),
         )
 
     return await db.run(work)
+
+
+@router.get("/help-route", response_model=HelpRouteState, responses=_errors())
+async def get_help_route(db: Db, actor: Owner) -> HelpRouteState:
+    """FR-16.8: a sign of risk from interpretation (or a capture whose route was not yet
+    dismissed) shows the route the next time the page opens, before anything else."""
+
+    def work() -> HelpRouteState:
+        show = pending_risk(db.conn(Store.HOLDINGS), db.conn(Store.LOCKED))
+        route = help_route(db.conn(Store.OPS))
+        return HelpRouteState(show=show, route=HelpRouteOut.of(route) if route else None)
+
+    return await db.run(work)
+
+
+@router.post("/help-route/seen", status_code=204, response_class=Response, responses=_errors(403))
+async def help_route_seen(db: Db, actor: Owner) -> Response:
+    await db.run(lambda: mark_seen(db.conn(Store.HOLDINGS), db.conn(Store.LOCKED)))
+    return Response(status_code=204)
 
 
 def _interrupted_import(conn: sqlite3.Connection) -> str | None:

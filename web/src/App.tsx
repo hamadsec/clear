@@ -1,15 +1,18 @@
 // A stand-in for screens 1 and 14 (Architecture section 7), replaced whole in Phase 6.
 // No item list, no settings, no navigation.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { sendCapture, signedIn } from "./api/client";
+import { helpSeen, sendCapture, signedIn, waitingHelp } from "./api/client";
 import Capture from "./Capture";
 import {
   enqueue,
+  firstScreen,
   noStatus,
   statusAfterDrain,
   statusAfterEnqueue,
+  type Help,
   type NewCapture,
 } from "./capture-state";
+import HelpRoute from "./HelpRoute";
 import { backoffSeconds, drain, indexedDbStore, type Pending } from "./queue";
 import SignIn from "./SignIn";
 
@@ -19,10 +22,17 @@ export default function App() {
   const [session, setSession] = useState<"checking" | "in" | "out">("checking");
   const [status, setStatus] = useState(noStatus);
   const [refused, setRefused] = useState("");
+  // FR-16.8: the route to help, shown before anything else until Continue.
+  const [help, setHelp] = useState<Help | null>(null);
   const running = useRef(false);
   const again = useRef(false);
   const attempt = useRef(0);
   const timer = useRef<number | undefined>(undefined);
+
+  // Never clears a route a capture's answer has just opened.
+  const showWaitingHelp = (h: Help | null) => {
+    if (h) setHelp(h);
+  };
 
   // Sends the queue. "Saved" only when the queue is empty and something was saved (FR-1.4).
   const run = useCallback(async (): Promise<void> => {
@@ -35,13 +45,13 @@ export default function App() {
     let savedAny = false;
     const send = async (p: Pending) => {
       const result = await sendCapture(p);
-      if (result === "saved") savedAny = true;
+      if (result === "saved" || (typeof result === "object" && "help" in result)) savedAny = true;
       return result;
     };
     try {
       for (;;) {
         again.current = false;
-        const result = await drain(store, send, setRefused);
+        const result = await drain(store, send, setRefused, setHelp);
         if (result === "waiting") {
           attempt.current += 1;
           setStatus((st) => statusAfterDrain(st, result, savedAny));
@@ -74,7 +84,9 @@ export default function App() {
   }, [run]);
 
   useEffect(() => {
-    void signedIn().then((answer) => {
+    void signedIn().then(async (answer) => {
+      // A sign of risk found since the page was last open: the route first (FR-16.8).
+      if (answer === true) showWaitingHelp(await waitingHelp());
       // Unreachable: let capture go on; the queue keeps it and asks for sign-in on a 401.
       setSession(answer === false ? "out" : "in");
       now();
@@ -97,11 +109,25 @@ export default function App() {
     return kept;
   };
 
+  const screen = firstScreen(help, status);
+  if ("help" in screen) {
+    return (
+      <HelpRoute
+        help={screen.help}
+        onContinue={() => {
+          setHelp(null);
+          void helpSeen();
+        }}
+      />
+    );
+  }
+
   return (
     <>
       {session === "out" && (
         <SignIn
           onSignedIn={() => {
+            void waitingHelp().then(showWaitingHelp);
             setSession("in");
             now();
           }}
@@ -110,7 +136,7 @@ export default function App() {
       {session === "in" && <Capture onCapture={capture} />}
       {session !== "checking" && (
         <p className="status" role="status" aria-live="polite">
-          {status.text}
+          {screen.status.text}
         </p>
       )}
       {refused && (

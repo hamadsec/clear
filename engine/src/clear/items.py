@@ -4,6 +4,7 @@ import builtins
 import os
 import sqlite3
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -215,13 +216,18 @@ class ItemStore:
                     removed += 1
         return removed
 
-    def insert(self, item: Item) -> None:
-        """Write the item, its original and a change row in one transaction.
+    def insert(
+        self, item: Item, *, also: Callable[[sqlite3.Connection], None] | None = None
+    ) -> None:
+        """Write the item, its original and a change row in one transaction, with `also`
+        (the capture's risk flag) inside the same transaction.
 
         The caller has already put any artifact bytes in the artifact store.
         """
         with write_tx(self.conn):
             self.insert_rows(item, op="capture.create")
+            if also is not None:
+                also(self.conn)
 
     def insert_rows(self, item: Item, *, op: str) -> None:
         """The item, its original and a change row. The caller holds `write_tx`.

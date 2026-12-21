@@ -1,0 +1,229 @@
+"""The route to help (FR-16.8, Architecture 6.6).
+
+Two signs of risk raise an item's `risk` flag: a match against the word list at capture (typed
+text, locked text included, checked here by code) and a `flag_risk` in a derive proposal
+(Task 6). Either way the item is kept as it is and marked; the route to help is shown before
+anything else, and no notification is ever sent about it. Nothing is scored or trended.
+
+The crisis contacts are configuration with a review date, never strings in code. With none
+set, the page shows a generic line instead.
+
+No quote ever leaves the item's own store: the flag row holds the item's id and a time.
+"""
+
+import json
+import re
+import sqlite3
+import sys
+import tomllib
+import unicodedata
+from collections import deque
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from functools import cache
+from pathlib import Path
+from typing import Any, Literal
+
+from clear.db import write_tx
+
+WORDS_FILE = Path(__file__).with_name("words.toml")
+K_ROUTE = "help.route"
+STALE_AFTER = timedelta(days=92)  # quarterly re-check (FR-16.8)
+MAX_CONTACTS = 3
+MAX_LABEL = 40
+NUMBER = re.compile(r"^\+?[0-9][0-9 ]{1,19}$")
+DAY = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+
+ContactsState = Literal["ok", "not set", "due for review"]
+
+
+@dataclass(frozen=True)
+class Contact:
+    label: str
+    number: str
+
+
+@dataclass(frozen=True)
+class HelpRoute:
+    contacts: tuple[Contact, ...]
+    reviewed_on: str
+    stale: bool  # reviewed_on is more than 92 days ago
+
+
+# --- the word list -------------------------------------------------------------------------
+
+_WORD = re.compile(r"\w+(?:'\w+)*")
+
+
+@cache
+def _table() -> dict[int, str | None]:
+    """Marks (Urdu vowel signs) and invisible joiners dropped; Arabic letter forms often typed
+    for Urdu ones (yeh, alef maksura, kaf, heh) folded to them; curly apostrophes made
+    straight. Built once, so folding runs in C."""
+    table: dict[int, str | None] = {
+        cp: None
+        for cp in range(sys.maxunicode + 1)
+        if unicodedata.category(chr(cp)) in ("Mn", "Cf")
+    }
+    table.update({0x064A: "ی", 0x0649: "ی", 0x0643: "ک", 0x0647: "ہ"})
+    table.update({0x2019: "'", 0x2018: "'", 0x02BC: "'"})
+    return table
+
+
+def _fold(text: str) -> str:
+    """NFKC and case-fold, then the folds of `_table`."""
+    text = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
+    return text.translate(_table())
+
+
+def _words(text: str) -> list[str]:
+    return _WORD.findall(_fold(text))
+
+
+@cache
+def _phrases() -> tuple[frozenset[tuple[str, ...]], int, frozenset[str]]:
+    """Every phrase as its folded words, the longest phrase's length, and the last words."""
+    data = tomllib.loads(WORDS_FILE.read_text(encoding="utf-8"))
+    phrases = frozenset(
+        tuple(_words(p)) for lang in data.values() for p in lang["phrases"] if _words(p)
+    )
+    return phrases, max(len(p) for p in phrases), frozenset(p[-1] for p in phrases)
+
+
+def matches_risk(text: str) -> bool:
+    """True if `text` holds any phrase of the word list, in any of its languages, as whole
+    words. One pass over the text, keeping only the last few words: linear time, flat memory."""
+    phrases, longest, ends = _phrases()
+    last: deque[str] = deque(maxlen=longest)
+    for m in _WORD.finditer(_fold(text)):
+        word = m.group()
+        last.append(word)
+        if word not in ends:
+            continue
+        window = tuple(last)
+        if any(window[-n:] in phrases for n in range(1, len(window) + 1)):
+            return True
+    return False
+
+
+# --- the contacts --------------------------------------------------------------------------
+
+
+def _check_contact(c: Contact) -> None:
+    if not isinstance(c.label, str) or not c.label.strip() or len(c.label) > MAX_LABEL:
+        raise ValueError(f"each contact needs a label of 1 to {MAX_LABEL} characters")
+    if not isinstance(c.number, str) or not NUMBER.match(c.number):
+        raise ValueError(
+            "a contact number is digits and spaces only, with an optional + at the start, "
+            "2 to 20 characters"
+        )
+
+
+def _day(reviewed_on: object) -> date:
+    if not isinstance(reviewed_on, str) or not DAY.match(reviewed_on):
+        raise ValueError("the review date must be a date written as YYYY-MM-DD")
+    try:
+        return date.fromisoformat(reviewed_on)
+    except ValueError:
+        raise ValueError("the review date must be a date written as YYYY-MM-DD") from None
+
+
+def _today() -> date:
+    return datetime.now(UTC).date()
+
+
+def save_help_route(
+    ops: sqlite3.Connection, contacts: tuple[Contact, ...], reviewed_on: str
+) -> None:
+    """Validate and store the crisis contacts and the date they were last checked. Refusals
+    are ValueError with a plain sentence, and then nothing is written."""
+    if len(contacts) > MAX_CONTACTS:
+        raise ValueError(f"at most {MAX_CONTACTS} contacts")
+    for c in contacts:
+        _check_contact(c)
+    if _day(reviewed_on) > _today():
+        raise ValueError("the review date cannot be in the future")
+    value = {
+        "contacts": [{"label": c.label, "number": c.number} for c in contacts],
+        "reviewed_on": reviewed_on,
+    }
+    with write_tx(ops):
+        ops.execute(
+            "INSERT INTO setting (key, value) VALUES (?, ?) "
+            "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            (K_ROUTE, json.dumps(value)),
+        )
+
+
+def _stored(raw: str) -> tuple[tuple[Contact, ...], date]:
+    data: Any = json.loads(raw)
+    contacts = tuple(Contact(label=c["label"], number=c["number"]) for c in data["contacts"])
+    if len(contacts) > MAX_CONTACTS:
+        raise ValueError("too many contacts")
+    for c in contacts:
+        _check_contact(c)
+    return contacts, _day(data["reviewed_on"])
+
+
+def help_route(ops: sqlite3.Connection, *, today: date | None = None) -> HelpRoute | None:
+    """The contacts as stored, or None when none are set. A stored value that does not pass
+    `save_help_route`'s checks counts as not set: the page then shows the generic line,
+    never a number that was not checked."""
+    row = ops.execute("SELECT value FROM setting WHERE key = ?", (K_ROUTE,)).fetchone()
+    if row is None:
+        return None
+    try:
+        contacts, day = _stored(row["value"])
+    except Exception:  # any damage at all fails to the generic line
+        return None
+    if not contacts:
+        return None
+    stale = (today or _today()) - day > STALE_AFTER
+    return HelpRoute(contacts=contacts, reviewed_on=day.isoformat(), stale=stale)
+
+
+def contacts_state(ops: sqlite3.Connection) -> ContactsState:
+    route = help_route(ops)
+    if route is None:
+        return "not set"
+    return "due for review" if route.stale else "ok"
+
+
+# --- the flags -----------------------------------------------------------------------------
+
+
+def flag_word_list(conn: sqlite3.Connection, item_id: str) -> None:
+    """Mark the item with a word-list risk flag. The caller holds `write_tx` on the item's
+    own store, so the item and its flag are written together."""
+    conn.execute(
+        "INSERT OR IGNORE INTO item_flag (item_id, kind, source, proposal_id, at) "
+        "VALUES (?, 'risk', 'word_list', NULL, ?)",
+        (item_id, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")),
+    )
+
+
+def word_list_flagged(conn: sqlite3.Connection, item_id: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM item_flag WHERE item_id = ? AND kind = 'risk' AND source = 'word_list'",
+        (item_id,),
+    ).fetchone()
+    return row is not None
+
+
+_PENDING = "SELECT 1 FROM item_flag WHERE kind = 'risk' AND seen_at IS NULL LIMIT 1"
+
+
+def pending_risk(holdings: sqlite3.Connection, locked: sqlite3.Connection) -> bool:
+    """True if either store holds a risk flag the owner has not yet been shown the route for."""
+    return any(conn.execute(_PENDING).fetchone() is not None for conn in (holdings, locked))
+
+
+def mark_seen(holdings: sqlite3.Connection, locked: sqlite3.Connection) -> None:
+    """The route has been shown: every pending risk flag is seen. The flags stay."""
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    for conn in (holdings, locked):
+        with write_tx(conn):
+            conn.execute(
+                "UPDATE item_flag SET seen_at = ? WHERE kind = 'risk' AND seen_at IS NULL",
+                (now,),
+            )

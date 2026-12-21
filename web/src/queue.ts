@@ -1,5 +1,6 @@
 // The capture queue. Every capture is put here before it is sent, and leaves only when the
 // engine has answered 201 or 200 (FR-1.4) or has refused it for good (413, 415, 422).
+import type { Help } from "./capture-state";
 
 export type Pending = {
   id: string;
@@ -16,20 +17,24 @@ export interface QueueStore {
   remove(id: string): Promise<void>;
 }
 
-export type SendResult = "saved" | "retry" | "sign-in" | { rejected: string };
+/** `{ help }`: saved, and the answer carries the route to help (FR-16.8). */
+export type SendResult = "saved" | "retry" | "sign-in" | { rejected: string } | { help: Help };
 
 /** Send the queue oldest first. Stops at the first capture that must wait. */
 export async function drain(
   store: QueueStore,
   send: (p: Pending) => Promise<SendResult>,
   onRejected: (message: string) => void = () => {},
+  onHelp: (help: Help) => void = () => {},
 ): Promise<"empty" | "waiting" | "sign-in"> {
   for (const p of await store.all()) {
     const result = await send(p);
     if (result === "retry") return "waiting";
     if (result === "sign-in") return "sign-in";
     await store.remove(p.id);
-    if (result !== "saved") onRejected(result.rejected);
+    if (result === "saved") continue;
+    if ("help" in result) onHelp(result.help);
+    else onRejected(result.rejected);
   }
   return "empty";
 }

@@ -1,6 +1,7 @@
 // The only file that calls the network. Every call goes through the published contract
 // (schema.d.ts is generated from engine/openapi.json; CI fails if it is stale).
 import createClient from "openapi-fetch";
+import { helpOfCapture, helpOnStart, type Help } from "../capture-state";
 import type { Pending, SendResult } from "../queue";
 import type { paths } from "./schema";
 
@@ -60,16 +61,37 @@ export async function sendCapture(p: Pending): Promise<SendResult> {
   }
   let status: number;
   let error: unknown;
+  let help: Help | null = null;
   try {
     const answer = await api.POST("/v1/captures", { body: fields, bodySerializer: () => form });
     status = answer.response.status;
     error = answer.error;
+    help = helpOfCapture(answer.data);
   } catch {
     return "retry"; // the network, or the engine is not answering
   }
-  if (status === 201 || status === 200) return "saved";
+  if (status === 201 || status === 200) return help ? { help } : "saved";
   if (status === 401) return "sign-in";
   if (status in REFUSED) return { rejected: messageOf(error, REFUSED[status]) };
   // 5xx, and anything the contract does not promise: keep it rather than lose it.
   return "retry";
+}
+
+/** On start: the route to help, if a sign of risk is waiting (FR-16.8). null otherwise. */
+export async function waitingHelp(): Promise<Help | null> {
+  try {
+    const { data } = await api.GET("/v1/help-route");
+    return helpOnStart(data ?? null);
+  } catch {
+    return null;
+  }
+}
+
+/** Continue was pressed: the route has been shown. If this fails it shows again next time. */
+export async function helpSeen(): Promise<void> {
+  try {
+    await api.POST("/v1/help-route/seen");
+  } catch {
+    // shown again on the next start, which is the safe side
+  }
 }

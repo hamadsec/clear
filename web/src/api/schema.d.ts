@@ -38,6 +38,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/help-route": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Help Route
+         * @description FR-16.8: a sign of risk from interpretation (or a capture whose route was not yet
+         *     dismissed) shows the route the next time the page opens, before anything else.
+         */
+        get: operations["get_help_route_v1_help_route_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/help-route/seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Help Route Seen */
+        post: operations["help_route_seen_v1_help_route_seen_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/imports": {
         parameters: {
             query?: never;
@@ -199,6 +237,41 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** CaptureOut */
+        CaptureOut: {
+            /** Actor */
+            actor: string;
+            /** Byte Size */
+            byte_size: number;
+            /** Captured At */
+            captured_at: string;
+            /** Client Capture Id */
+            client_capture_id: string | null;
+            /**
+             * Form
+             * @enum {string}
+             */
+            form: "text" | "image" | "audio" | "document" | "file";
+            /** @description Present when typed text matched the word list (FR-16.8): show the route to help before "Saved". null otherwise. */
+            help_route: components["schemas"]["HelpRouteOut"] | null;
+            /** Id */
+            id: string;
+            /**
+             * Layer
+             * @enum {string}
+             */
+            layer: "locked" | "own" | "external";
+            /** Layer Basis */
+            layer_basis: string;
+            /** Layer Confirmed */
+            layer_confirmed: boolean;
+            /** Media Type */
+            media_type: string;
+            /** Origin */
+            origin: string;
+            /** Recorded At */
+            recorded_at: string;
+        };
         /** ErrorBody */
         ErrorBody: {
             error: components["schemas"]["ErrorDetail"];
@@ -219,6 +292,39 @@ export interface components {
         Health: {
             /** Ok */
             ok: boolean;
+        };
+        /** HelpContactOut */
+        HelpContactOut: {
+            /** Label */
+            label: string;
+            /** Number */
+            number: string;
+        };
+        /**
+         * HelpRouteOut
+         * @description Where to get help (FR-16.8). `contacts` is empty when none are set: the page then
+         *     says "If you are in danger now, call your local emergency number." instead.
+         */
+        HelpRouteOut: {
+            /** Contacts */
+            contacts: components["schemas"]["HelpContactOut"][];
+            /** Reviewed On */
+            reviewed_on: string | null;
+            /**
+             * Stale
+             * @description reviewed_on is more than 92 days ago
+             */
+            stale: boolean;
+        };
+        /** HelpRouteState */
+        HelpRouteState: {
+            /** @description null when no contacts are set */
+            route: components["schemas"]["HelpRouteOut"] | null;
+            /**
+             * Show
+             * @description a sign of risk is waiting: show the route before anything
+             */
+            show: boolean;
         };
         /** ImportList */
         ImportList: {
@@ -462,6 +568,11 @@ export interface components {
         };
         /** Status */
         Status: {
+            /**
+             * Help Contacts
+             * @enum {string}
+             */
+            help_contacts: "ok" | "not set" | "due for review";
             /** Interrupted Import */
             interrupted_import: string | null;
             last_backup: components["schemas"]["LastRun"] | null;
@@ -527,7 +638,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ItemOut"];
+                    "application/json": components["schemas"]["CaptureOut"];
                 };
             };
             /** @description Successful Response */
@@ -536,7 +647,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ItemOut"];
+                    "application/json": components["schemas"]["CaptureOut"];
                 };
             };
             /** @description Unauthorized */
@@ -611,6 +722,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Health"];
+                };
+            };
+        };
+    };
+    get_help_route_v1_help_route_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HelpRouteState"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    help_route_seen_v1_help_route_seen_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };

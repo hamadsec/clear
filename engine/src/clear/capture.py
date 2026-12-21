@@ -14,6 +14,7 @@ from typing import BinaryIO
 from clear.artifacts import CHUNK, TooLarge
 from clear.audit import AuditLog
 from clear.config import Config
+from clear.help.route import flag_word_list, matches_risk, word_list_flagged
 from clear.items import Item, ItemStore
 from clear.layers import Actor, Form, assign_layer
 from clear.stores import Store
@@ -117,6 +118,10 @@ def record_capture(
     line and the item leaves an audit line with no item, never an item with no audit line.
     A `client_capture_id` already stored in either store returns that item, created=False,
     and writes nothing (a file is read to its end and discarded).
+
+    Typed text that matches the word list (FR-16.8), locked text included, is kept exactly as
+    sent and marked with a risk flag in the same transaction as the item (`shows_help_route`
+    tells the caller to show the route). Nothing about it is audited or sent anywhere.
     """
     form = _check(
         text=text,
@@ -145,6 +150,8 @@ def record_capture(
         size = len(text.encode("utf-8"))
         stored_type = TEXT_MEDIA_TYPE
 
+    # FR-16.8, checked here so nothing slow runs between the audit line and the item.
+    risk = text is not None and matches_risk(text)
     recorded = _stamp(datetime.now(UTC))
     item = Item(
         id=str(uuid.uuid7()),
@@ -166,7 +173,7 @@ def record_capture(
         actor=actor.name, purpose="capture", op="capture.create", item_id=item.id, digest=digest
     )
     try:
-        target.insert(item)
+        target.insert(item, also=(lambda conn: flag_word_list(conn, item.id)) if risk else None)
     except sqlite3.IntegrityError:
         # The same client_capture_id was stored by a parallel resend in the meantime.
         if client_capture_id is not None:
@@ -175,6 +182,14 @@ def record_capture(
                 return resent, False
         raise
     return item, True
+
+
+def shows_help_route(stores: dict[Store, ItemStore], item: Item) -> bool:
+    """True if a capture's answer carries the route to help: its typed text matched the word
+    list when it was kept. A resend answers the same as the first send, so a lost first answer
+    still shows it."""
+    store = stores[Store.LOCKED if item.layer == "locked" else Store.HOLDINGS]
+    return word_list_flagged(store.conn, item.id)
 
 
 def _locate(stores: dict[Store, ItemStore], item_id: str) -> tuple[ItemStore, Item] | None:

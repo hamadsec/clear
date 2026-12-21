@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from clear.help.route import HelpRoute
 from clear.imports.revert import batch_state
 from clear.items import Item
 
@@ -71,6 +72,44 @@ class ItemOut(BaseModel):
         )
 
 
+class HelpContactOut(BaseModel):
+    label: str
+    number: str
+
+
+class HelpRouteOut(BaseModel):
+    """Where to get help (FR-16.8). `contacts` is empty when none are set: the page then
+    says "If you are in danger now, call your local emergency number." instead."""
+
+    contacts: list[HelpContactOut]
+    reviewed_on: str | None
+    stale: bool = Field(description="reviewed_on is more than 92 days ago")
+
+    @classmethod
+    def of(cls, route: HelpRoute | None) -> HelpRouteOut:
+        if route is None:
+            return cls(contacts=[], reviewed_on=None, stale=False)
+        return cls(
+            contacts=[HelpContactOut(label=c.label, number=c.number) for c in route.contacts],
+            reviewed_on=route.reviewed_on,
+            stale=route.stale,
+        )
+
+
+class CaptureOut(ItemOut):
+    help_route: HelpRouteOut | None = Field(
+        description=(
+            "Present when typed text matched the word list (FR-16.8): show the route to help "
+            'before "Saved". null otherwise.'
+        )
+    )
+
+
+class HelpRouteState(BaseModel):
+    show: bool = Field(description="a sign of risk is waiting: show the route before anything")
+    route: HelpRouteOut | None = Field(description="null when no contacts are set")
+
+
 class ItemWithText(ItemOut):
     text: str | None
 
@@ -102,6 +141,7 @@ class Status(BaseModel):
     last_backup: LastRun | None
     last_restore_drill: LastRun | None
     interrupted_import: str | None
+    help_contacts: Literal["ok", "not set", "due for review"]
 
 
 class ImportOut(BaseModel):

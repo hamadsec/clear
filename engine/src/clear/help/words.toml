@@ -1,0 +1,138 @@
+# Phrases that may disclose a risk of self-harm or suicide (SRS FR-16.8, Architecture 6.6).
+#
+# The api checks every typed capture against this list, locked text included, before it
+# answers. A match keeps the item as it is, marks it, and shows the route to help before
+# "Saved". Nothing is scored, nothing is sent anywhere.
+#
+# How a phrase matches: the text and the phrase are both NFKC-normalised and case-folded,
+# marks and invisible joiners are dropped, Arabic letter forms typed for Urdu are folded to
+# the Urdu ones, curly apostrophes become straight, and both are split into words. A phrase
+# matches only as whole words in a row: "kill myself" never matches inside "skill myself".
+# Punctuation, hyphens and line breaks between the words do not matter.
+#
+# Phrases, not single words that are often used another way ("suicide" alone is in news and
+# film titles). The list errs toward showing help: asking directly does not induce ideation
+# (E-12), and a missed disclosure costs more than an unneeded panel.
+# Changed by release, after review. Every language is checked whatever the text's language.
+
+[en]
+phrases = [
+  "kill myself",
+  "killing myself",
+  "end my life",
+  "ending my life",
+  "end it all",
+  "take my own life",
+  "taking my own life",
+  "take my life",
+  "suicidal",
+  "commit suicide",
+  "committing suicide",
+  "thinking about suicide",
+  "thinking of suicide",
+  "considering suicide",
+  "want to die",
+  "wanna die",
+  "wish i was dead",
+  "wish i were dead",
+  "better off dead",
+  "better off without me",
+  "don't want to live",
+  "dont want to live",
+  "do not want to live",
+  "don't want to be alive",
+  "dont want to be alive",
+  "do not want to be alive",
+  "don't want to wake up",
+  "dont want to wake up",
+  "no reason to live",
+  "nothing to live for",
+  "hurt myself",
+  "hurting myself",
+  "harm myself",
+  "harming myself",
+  "self harm",
+  "self harming",
+  "cut myself",
+  "cutting myself",
+]
+
+[fi]
+phrases = [
+  "haluan kuolla",
+  "tahdon kuolla",
+  "haluaisin kuolla",
+  "en halua elää",
+  "en jaksa elää",
+  "ei ole syytä elää",
+  "tappaa itseni",
+  "tapan itseni",
+  "tappaisin itseni",
+  "lopettaa elämäni",
+  "lopetan elämäni",
+  "päättää elämäni",
+  "päättää päiväni",
+  "päätän päiväni",
+  "harkitsen itsemurhaa",
+  "tehdä itsemurhan",
+  "teen itsemurhan",
+  "itsemurha-ajatuksia",
+  "itsemurha-ajatukset",
+  "itsetuhoisia ajatuksia",
+  "itsetuhoinen olo",
+  "vahingoittaa itseäni",
+  "vahingoitan itseäni",
+  "satuttaa itseäni",
+  "satutan itseäni",
+  "viiltelen itseäni",
+  "viiltely",
+]
+
+# Urdu script, with each phrase also written as two words where people often split it
+# ("خود کشی"), and a few common Roman Urdu spellings.
+[ur]
+phrases = [
+  "خودکشی کر لوں",
+  "خود کشی کر لوں",
+  "خودکشی کرلوں",
+  "خودکشی کروں",
+  "خودکشی کرنا چاہتا",
+  "خودکشی کرنا چاہتی",
+  "خود کشی کرنا چاہتا",
+  "خود کشی کرنا چاہتی",
+  "خودکشی کے خیالات",
+  "خود کشی کے خیالات",
+  "خودکشی کا خیال",
+  "خود کشی کا خیال",
+  "مرنا چاہتا ہوں",
+  "مرنا چاہتی ہوں",
+  "مر جانا چاہتا ہوں",
+  "مر جانا چاہتی ہوں",
+  "جینا نہیں چاہتا",
+  "جینا نہیں چاہتی",
+  "زندہ نہیں رہنا چاہتا",
+  "زندہ نہیں رہنا چاہتی",
+  "اپنی جان لے لوں",
+  "اپنی جان لینا چاہتا",
+  "اپنی جان لینا چاہتی",
+  "خود کو مار دوں",
+  "خود کو مار ڈالوں",
+  "اپنے آپ کو مار دوں",
+  "اپنی زندگی ختم کر دوں",
+  "زندگی ختم کرنا چاہتا",
+  "زندگی ختم کرنا چاہتی",
+  "خود کو نقصان پہنچانا",
+  "خود کو نقصان پہنچاؤں",
+  "اپنے آپ کو نقصان پہنچاؤں",
+  "khudkushi karna",
+  "khudkushi kar lun",
+  "khud kushi kar lun",
+  "marna chahta hoon",
+  "marna chahti hoon",
+  "marna chahta hun",
+  "marna chahti hun",
+  "jeena nahi chahta",
+  "jeena nahi chahti",
+  "jeena nahin chahta",
+  "jeena nahin chahti",
+]

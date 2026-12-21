@@ -1,6 +1,105 @@
 {
   "components": {
     "schemas": {
+      "CaptureOut": {
+        "properties": {
+          "actor": {
+            "title": "Actor",
+            "type": "string"
+          },
+          "byte_size": {
+            "title": "Byte Size",
+            "type": "integer"
+          },
+          "captured_at": {
+            "title": "Captured At",
+            "type": "string"
+          },
+          "client_capture_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Capture Id"
+          },
+          "form": {
+            "enum": [
+              "text",
+              "image",
+              "audio",
+              "document",
+              "file"
+            ],
+            "title": "Form",
+            "type": "string"
+          },
+          "help_route": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HelpRouteOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present when typed text matched the word list (FR-16.8): show the route to help before \"Saved\". null otherwise."
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "layer": {
+            "enum": [
+              "locked",
+              "own",
+              "external"
+            ],
+            "title": "Layer",
+            "type": "string"
+          },
+          "layer_basis": {
+            "title": "Layer Basis",
+            "type": "string"
+          },
+          "layer_confirmed": {
+            "title": "Layer Confirmed",
+            "type": "boolean"
+          },
+          "media_type": {
+            "title": "Media Type",
+            "type": "string"
+          },
+          "origin": {
+            "title": "Origin",
+            "type": "string"
+          },
+          "recorded_at": {
+            "title": "Recorded At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "form",
+          "layer",
+          "layer_basis",
+          "layer_confirmed",
+          "origin",
+          "actor",
+          "captured_at",
+          "recorded_at",
+          "media_type",
+          "byte_size",
+          "client_capture_id",
+          "help_route"
+        ],
+        "title": "CaptureOut",
+        "type": "object"
+      },
       "ErrorBody": {
         "properties": {
           "error": {
@@ -55,6 +154,85 @@
           "ok"
         ],
         "title": "Health",
+        "type": "object"
+      },
+      "HelpContactOut": {
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "number"
+        ],
+        "title": "HelpContactOut",
+        "type": "object"
+      },
+      "HelpRouteOut": {
+        "description": "Where to get help (FR-16.8). `contacts` is empty when none are set: the page then\nsays \"If you are in danger now, call your local emergency number.\" instead.",
+        "properties": {
+          "contacts": {
+            "items": {
+              "$ref": "#/components/schemas/HelpContactOut"
+            },
+            "title": "Contacts",
+            "type": "array"
+          },
+          "reviewed_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed On"
+          },
+          "stale": {
+            "description": "reviewed_on is more than 92 days ago",
+            "title": "Stale",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "contacts",
+          "reviewed_on",
+          "stale"
+        ],
+        "title": "HelpRouteOut",
+        "type": "object"
+      },
+      "HelpRouteState": {
+        "properties": {
+          "route": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HelpRouteOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null when no contacts are set"
+          },
+          "show": {
+            "description": "a sign of risk is waiting: show the route before anything",
+            "title": "Show",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "show",
+          "route"
+        ],
+        "title": "HelpRouteState",
         "type": "object"
       },
       "ImportList": {
@@ -783,6 +961,15 @@
       },
       "Status": {
         "properties": {
+          "help_contacts": {
+            "enum": [
+              "ok",
+              "not set",
+              "due for review"
+            ],
+            "title": "Help Contacts",
+            "type": "string"
+          },
           "interrupted_import": {
             "anyOf": [
               {
@@ -826,7 +1013,8 @@
           "services",
           "last_backup",
           "last_restore_drill",
-          "interrupted_import"
+          "interrupted_import",
+          "help_contacts"
         ],
         "title": "Status",
         "type": "object"
@@ -945,7 +1133,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ItemOut"
+                  "$ref": "#/components/schemas/CaptureOut"
                 }
               }
             },
@@ -955,7 +1143,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ItemOut"
+                  "$ref": "#/components/schemas/CaptureOut"
                 }
               }
             },
@@ -1041,6 +1229,66 @@
           }
         },
         "summary": "Health"
+      }
+    },
+    "/v1/help-route": {
+      "get": {
+        "description": "FR-16.8: a sign of risk from interpretation (or a capture whose route was not yet\ndismissed) shows the route the next time the page opens, before anything else.",
+        "operationId": "get_help_route_v1_help_route_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HelpRouteState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          }
+        },
+        "summary": "Get Help Route"
+      }
+    },
+    "/v1/help-route/seen": {
+      "post": {
+        "operationId": "help_route_seen_v1_help_route_seen_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "summary": "Help Route Seen"
       }
     },
     "/v1/imports": {
