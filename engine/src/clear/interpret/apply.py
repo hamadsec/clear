@@ -157,12 +157,29 @@ _MONTH = {name: n for n, name in enumerate(_EN_MONTHS, 1)}
 _MONTH |= {name: n for n, name in enumerate(_FI_MONTHS, 1)}
 _MONTH |= {name + "ta": n for n, name in enumerate(_FI_MONTHS, 1)}  # 3. tammikuuta 2027
 
-_D_M_Y = re.compile(r"(\d{1,2})\.(\d{1,2})\.(\d{4})")
-_D_M = re.compile(r"(\d{1,2})\.(\d{1,2})\.")
-_ISO = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
-_D_MONTH_Y = re.compile(r"(\d{1,2})\.? ([^\W\d_]+) (\d{4})")
+# Digits are ASCII [0-9] in every pattern: `\d` would take any script's digits and store them.
+# Other scripts' digits are first turned into ASCII by `_ascii_digits`.
+_D_M_Y = re.compile(r"([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{4})")
+_D_M = re.compile(r"([0-9]{1,2})\.([0-9]{1,2})\.")
+_ISO = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})")
+_D_MONTH_Y = re.compile(r"([0-9]{1,2})\.? ([^\W\d_]+) ([0-9]{4})")
 
 _MIN_DAY, _MAX_DAY = date(1900, 1, 1), date(2100, 12, 31)
+
+
+def _ascii_digits(text: str) -> str | None:
+    """`text` with every Unicode decimal digit (Urdu, Arabic-Indic, full-width, ...) written as
+    its ASCII digit; None if it mixes digits of more than one script, which is no number."""
+    zeros: set[int] = set()
+    out: list[str] = []
+    for ch in text:
+        d = unicodedata.decimal(ch, None)
+        if d is None:
+            out.append(ch)
+        else:
+            zeros.add(ord(ch) - d)
+            out.append(str(d))
+    return None if len(zeros) > 1 else "".join(out)
 
 
 def _day(y: int, m: int, d: int) -> str | None:
@@ -173,8 +190,8 @@ def _day(y: int, m: int, d: int) -> str | None:
 
 
 def _iso_or_none(value: str | None) -> str | None:
-    """A model's `iso_date` as a real calendar date in range, or None."""
-    m = _ISO.fullmatch(value or "")
+    """A model's `iso_date` as a real calendar date in range, in ASCII, or None."""
+    m = _ISO.fullmatch(_ascii_digits(value or "") or "")
     if m is None:
         return None
     got = _day(int(m[1]), int(m[2]), int(m[3]))
@@ -183,9 +200,11 @@ def _iso_or_none(value: str | None) -> str | None:
 
 def _parse_date(quote: str, model_iso: str | None) -> tuple[bool, str | None]:
     """(whether the quote is wholly one of the known forms, its date or None if that is no
-    real day). A day and month alone ('3.1.') take the year of the model's own valid
-    `iso_date`, the one part code cannot know without the capture time; without one, the
-    quote is left to the model's `iso_date` rule."""
+    real day). The quote's digits are read in any one script. A day and month alone
+    ('3.1.') take the year of the model's own valid `iso_date`, the one part code cannot
+    know without the capture time; without one, the quote is left to the model's
+    `iso_date` rule."""
+    quote = _ascii_digits(quote) or ""
     if m := _D_M_Y.fullmatch(quote):
         return True, _day(int(m[3]), int(m[2]), int(m[1]))
     if m := _ISO.fullmatch(quote):
@@ -198,8 +217,8 @@ def _parse_date(quote: str, model_iso: str | None) -> tuple[bool, str | None]:
 
 
 _SIGN = r"(-?)"
-_FI_NUMBER = r"(\d{1,3}(?: \d{3})+|\d+)(?:,(\d{1,4}))?"  # 1 234,50
-_EN_NUMBER = r"(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,4}))?"  # 1,234.50
+_FI_NUMBER = r"([0-9]{1,3}(?: [0-9]{3})+|[0-9]+)(?:,([0-9]{1,4}))?"  # 1 234,50
+_EN_NUMBER = r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]{1,4}))?"  # 1,234.50
 _CURRENCY = r"(€|[A-Z]{3})"
 _AMOUNT_FORMS = (
     re.compile(_SIGN + _FI_NUMBER + r" ?" + _CURRENCY),  # 1 234,50 €
@@ -210,7 +229,9 @@ _AMOUNT_FORMS = (
 
 def _parse_amount(quote: str) -> tuple[str, str] | None:
     """(amount, currency) by code, or None. A quote two forms read differently ('1,234 EUR':
-    1.234 in Finnish, 1234 in English) is not parsed: code does not guess."""
+    1.234 in Finnish, 1234 in English) is not parsed: code does not guess. The quote's
+    digits are read in any one script and the amount is given in ASCII."""
+    quote = _ascii_digits(quote) or ""
     found: set[tuple[str, str]] = set()
     for n, form in enumerate(_AMOUNT_FORMS):
         m = form.fullmatch(quote)
@@ -226,7 +247,7 @@ def _parse_amount(quote: str) -> tuple[str, str] | None:
 
 # --- the rules -------------------------------------------------------------------------------
 
-_AMOUNT = re.compile(r"-?\d{1,12}(\.\d{1,4})?")
+_AMOUNT = re.compile(r"-?[0-9]{1,12}(\.[0-9]{1,4})?")
 _CURRENCY_CODE = re.compile(r"[A-Z]{3}")
 
 
@@ -240,20 +261,23 @@ def _fact(op: AddFact, words: str) -> AddFact:
             raise Rejected(f"a {op.type}'s value is not in its quote")
     elif op.type == "date":
         matched, parsed = _parse_date(quote, op.iso_date)
-        if matched:
-            update = {"iso_date": parsed, "value": words}
-        if _iso_or_none(parsed if matched else op.iso_date) is None:
+        iso = _iso_or_none(parsed if matched else op.iso_date)
+        if iso is None:
             raise Rejected("a date needs a real calendar date between 1900 and 2100")
+        update = {"iso_date": iso, "value": words} if matched else {"iso_date": iso}
     elif op.type == "amount":
         code = _parse_amount(quote)
         if code is not None:
             update = {"amount": code[0], "currency": code[1], "value": words}
-        amount, currency = code or (op.amount, op.currency)
-        if amount is None or _AMOUNT.fullmatch(amount) is None:
+        amount, currency = code or (_ascii_digits(op.amount or ""), op.currency)
+        if not amount or _AMOUNT.fullmatch(amount) is None:
             raise Rejected("an amount must be a decimal number")
         if currency is not None and _CURRENCY_CODE.fullmatch(currency) is None:
             raise Rejected("a currency must be three capital letters")
+        update.setdefault("amount", amount)  # stored in ASCII digits
     value = update.get("value") or op.value
+    if update == {k: getattr(op, k) for k in update}:
+        update = {}
     if not value.strip():
         raise Rejected("a fact's value is empty")
     if len(value) > VALUE_MAX:
@@ -448,7 +472,7 @@ def apply_proposal(
             return "rejected"
         if supersede_before:
             keep = keep_reading_ids | ({reading_id} if reading_id else set())
-            supersede(conn, item_id, keep_reading_ids=frozenset(keep))
+            supersede(conn, item_id, by=proposal_id, keep_reading_ids=frozenset(keep))
         _insert_proposal(
             conn,
             proposal_id=proposal_id,
@@ -621,37 +645,65 @@ def record_reading(
     return reading_id
 
 
+def current_facts(conn: sqlite3.Connection, item_id: str) -> list[sqlite3.Row]:
+    """The item's facts as every read path shows them: those of its applied proposals only.
+    A superseded proposal keeps its facts so a revert can bring them back (CON-5.13); they
+    are hidden here as `_VISIBLE` hides pending items. No other module reads `fact`."""
+    return conn.execute(
+        "SELECT f.* FROM fact f JOIN proposal p ON p.id = f.proposal_id "
+        "WHERE f.item_id = ? AND p.status = 'applied' ORDER BY f.span_start, f.id",
+        (item_id,),
+    ).fetchall()
+
+
+def current_readings(conn: sqlite3.Connection, item_id: str) -> list[sqlite3.Row]:
+    """The item's readings not superseded, oldest first. No other module reads `reading`."""
+    return conn.execute(
+        "SELECT * FROM reading WHERE item_id = ? AND superseded_at IS NULL ORDER BY created_at, id",
+        (item_id,),
+    ).fetchall()
+
+
 def supersede(
-    conn: sqlite3.Connection, item_id: str, *, keep_reading_ids: frozenset[str] = frozenset()
+    conn: sqlite3.Connection,
+    item_id: str,
+    *,
+    by: str,
+    keep_reading_ids: frozenset[str] = frozenset(),
 ) -> None:
-    """The item's applied proposals become 'superseded' and their facts go; its readings,
-    except `keep_reading_ids`, get `superseded_at`. Flags stay, so a sign of risk never goes
+    """The item's applied proposals become 'superseded' by proposal `by`, keeping their facts
+    (hidden from `current_facts`); its readings, except `keep_reading_ids`, get
+    `superseded_at` and `superseded_by`. One `change` row names `by`, the proposal that
+    caused it. Reverting `by` restores all of it. Flags stay, so a sign of risk never goes
     through reinterpretation (pre-flight F24). The caller holds `write_tx`."""
     if not conn.in_transaction:
         raise RuntimeError("supersede runs inside the caller's write transaction")
     now = _now()
-    old = [
+    replaced = conn.execute(
+        "UPDATE proposal SET status = 'superseded', superseded_by = ? "
+        "WHERE item_id = ? AND status = 'applied'",
+        (by, item_id),
+    ).rowcount
+    readings = [
         r[0]
         for r in conn.execute(
-            "SELECT id FROM proposal WHERE item_id = ? AND status = 'applied'", (item_id,)
-        )
+            "SELECT id FROM reading WHERE item_id = ? AND superseded_at IS NULL", (item_id,)
+        ).fetchall()
+        if r[0] not in keep_reading_ids
     ]
-    for pid in old:
-        conn.execute("DELETE FROM fact WHERE proposal_id = ?", (pid,))
-        conn.execute("UPDATE proposal SET status = 'superseded' WHERE id = ?", (pid,))
+    for rid in readings:
+        conn.execute(
+            "UPDATE reading SET superseded_at = ?, superseded_by = ? WHERE id = ?", (now, by, rid)
+        )
+    if replaced or readings:
         _change(
             conn,
             actor=AUDIT_ACTOR,
             op="interpret.supersede",
             item_id=item_id,
             mechanism="code",
-            proposal_id=pid,
+            proposal_id=by,
         )
-    for (rid,) in conn.execute(
-        "SELECT id FROM reading WHERE item_id = ? AND superseded_at IS NULL", (item_id,)
-    ).fetchall():
-        if rid not in keep_reading_ids:
-            conn.execute("UPDATE reading SET superseded_at = ? WHERE id = ?", (now, rid))
 
 
 _FLAG_OP = {"risk": "flag_risk", "instruction_attempt": "flag_instruction_attempt"}
@@ -671,14 +723,52 @@ def _raises(body: str, kind: str) -> bool:
     )
 
 
+def _unit(conn: sqlite3.Connection, proposal_id: str, item_id: str) -> tuple[list[str], bool]:
+    """What one revert undoes, and whether it restores something.
+
+    A proposal that superseded others began a pass (pre-flight F8: the first applied chunk
+    supersedes). The pass's later applied chunks exist only with it, so reverting it reverts
+    them too, and the interpretation before the pass comes back whole. They are exactly the
+    item's applied proposals after it: a later pass would have superseded it. Any other
+    proposal is undone alone."""
+    restores = (
+        conn.execute(
+            "SELECT 1 FROM proposal WHERE superseded_by = ? "
+            "UNION ALL SELECT 1 FROM reading WHERE superseded_by = ? LIMIT 1",
+            (proposal_id, proposal_id),
+        ).fetchone()
+        is not None
+    )
+    if not restores:
+        return [proposal_id], False
+    later = conn.execute(
+        "SELECT id FROM proposal WHERE item_id = ? AND status = 'applied' AND id != ? "
+        "AND (created_at, id) > (SELECT created_at, id FROM proposal WHERE id = ?) "
+        "ORDER BY created_at, id",
+        (item_id, proposal_id, proposal_id),
+    ).fetchall()
+    return [proposal_id, *(r[0] for r in later)], True
+
+
 def revert_proposal(
     conn: sqlite3.Connection, audit: AuditLog, proposal_id: str, *, actor: str
 ) -> bool:
-    """Undo one applied proposal as a unit (CON-5.13): its facts go; each derive flag it holds
-    goes too, unless another proposal of the item also raised it (an applied one, or for risk
-    a rejected one), in which case the flag moves to that proposal (pre-flight F24). Status
-    'reverted', a `change` row by code, and the item's state 'done' so it is not redone
-    automatically. False if the proposal is not applied or its item is not visible."""
+    """Undo one applied proposal as a unit (CON-5.13), returning the item to what came before.
+
+    - Its facts go and it becomes 'reverted' ("reverted by the owner"), with a `change` row
+      by code naming it.
+    - If it superseded an earlier interpretation, the rest of its pass goes with it (see
+      `_unit`), and what it superseded is restored: those proposals are 'applied' again and
+      their readings current, with an `interpret.restore` change row. Readings only the
+      reverted pass used are let go. The item's state is then 'done' with no reason, as after
+      the restored interpretation.
+    - Otherwise the item's state is 'done', "interpretation undone by the owner", so it is
+      not redone automatically.
+    - An instruction-attempt flag it holds moves to another applied proposal of the item that
+      raised one, or goes. A risk flag never goes with a revert (FR-16.8): it moves to another
+      proposal that raised risk if there is one, and otherwise stays as it is.
+
+    False if the proposal is not applied or its item is gone, pending or locked."""
     row = conn.execute("SELECT item_id FROM proposal WHERE id = ?", (proposal_id,)).fetchone()
     item_id = None if row is None else row["item_id"]
     audit.append(actor=actor, purpose="owner", op="interpret.revert", item_id=item_id)
@@ -689,53 +779,91 @@ def revert_proposal(
         if row is None or row["status"] != "applied" or not _item_text(conn, row["item_id"])[0]:
             return False
         item_id = row["item_id"]
-        conn.execute("DELETE FROM fact WHERE proposal_id = ?", (proposal_id,))
-        others = conn.execute(
-            "SELECT id, status, body FROM proposal WHERE item_id = ? AND id != ? "
-            "AND status IN ('applied', 'rejected') ORDER BY created_at DESC, id DESC",
-            (item_id, proposal_id),
-        ).fetchall()
-        flags = conn.execute(
-            "SELECT kind FROM item_flag WHERE proposal_id = ? AND source = 'derive'",
-            (proposal_id,),
-        ).fetchall()
-        for (kind,) in flags:
-            heir = next(
-                (
-                    o["id"]
-                    for o in others
-                    if (o["status"] == "applied" or kind == "risk") and _raises(o["body"], kind)
-                ),
-                None,
-            )
-            if heir is None:
-                conn.execute(
-                    "DELETE FROM item_flag WHERE item_id = ? AND kind = ? AND source = 'derive'",
-                    (item_id, kind),
-                )
-            else:
-                conn.execute(
-                    "UPDATE item_flag SET proposal_id = ? "
-                    "WHERE item_id = ? AND kind = ? AND source = 'derive'",
-                    (heir, item_id, kind),
-                )
-        conn.execute(
-            "UPDATE proposal SET status = 'reverted', reason = ? WHERE id = ?",
-            (REVERTED, proposal_id),
-        )
-        _change(
-            conn,
-            actor=actor,
-            op="interpret.revert",
-            item_id=item_id,
-            mechanism="code",
-            proposal_id=proposal_id,
-        )
+        unit, restores = _unit(conn, proposal_id, item_id)
         now = _now()
+        for pid in unit:
+            conn.execute("DELETE FROM fact WHERE proposal_id = ?", (pid,))
+            conn.execute(
+                "UPDATE proposal SET status = 'reverted', reason = ? WHERE id = ?", (REVERTED, pid)
+            )
+            _change(
+                conn,
+                actor=actor,
+                op="interpret.revert",
+                item_id=item_id,
+                mechanism="code",
+                proposal_id=pid,
+            )
+        if restores:
+            conn.execute(
+                "UPDATE proposal SET status = 'applied', superseded_by = NULL "
+                "WHERE superseded_by = ?",
+                (proposal_id,),
+            )
+            conn.execute(
+                "UPDATE reading SET superseded_at = NULL, superseded_by = NULL "
+                "WHERE superseded_by = ?",
+                (proposal_id,),
+            )
+            marks = ",".join("?" * len(unit))
+            conn.execute(
+                f"UPDATE reading SET superseded_at = ? WHERE item_id = ? "  # noqa: S608
+                f"AND superseded_at IS NULL AND id IN (SELECT reading_id FROM proposal "
+                f"WHERE id IN ({marks})) AND id NOT IN (SELECT reading_id FROM proposal "
+                f"WHERE item_id = ? AND status = 'applied' AND reading_id IS NOT NULL)",
+                (now, item_id, *unit, item_id),
+            )
+            _change(
+                conn,
+                actor=actor,
+                op="interpret.restore",
+                item_id=item_id,
+                mechanism="code",
+                proposal_id=proposal_id,
+            )
+        _move_flags(conn, item_id, unit)
         conn.execute(
             "INSERT INTO interpret_state (item_id, status, reason, updated_at) "
             "VALUES (?, 'done', ?, ?) ON CONFLICT (item_id) DO UPDATE SET status = 'done', "
             "reason = excluded.reason, next_try_at = NULL, updated_at = excluded.updated_at",
-            (item_id, UNDONE, now),
+            (item_id, None if restores else UNDONE, now),
         )
     return True
+
+
+def _move_flags(conn: sqlite3.Connection, item_id: str, unit: list[str]) -> None:
+    """The derive flags held by the reverted proposals `unit` (pre-flight F24, review I1)."""
+    marks = ",".join("?" * len(unit))
+    held = conn.execute(
+        f"SELECT kind FROM item_flag WHERE source = 'derive' "  # noqa: S608
+        f"AND item_id = ? AND proposal_id IN ({marks})",
+        (item_id, *unit),
+    ).fetchall()
+    if not held:
+        return
+    others = conn.execute(
+        f"SELECT id, status, body FROM proposal WHERE item_id = ? "  # noqa: S608
+        f"AND id NOT IN ({marks}) AND status IN ('applied', 'rejected') "
+        f"ORDER BY created_at DESC, id DESC",
+        (item_id, *unit),
+    ).fetchall()
+    for (kind,) in held:
+        heir = next(
+            (
+                o["id"]
+                for o in others
+                if (o["status"] == "applied" or kind == "risk") and _raises(o["body"], kind)
+            ),
+            None,
+        )
+        if heir is not None:
+            conn.execute(
+                "UPDATE item_flag SET proposal_id = ? "
+                "WHERE item_id = ? AND kind = ? AND source = 'derive'",
+                (heir, item_id, kind),
+            )
+        elif kind != "risk":  # a revert never clears a sign of risk
+            conn.execute(
+                "DELETE FROM item_flag WHERE item_id = ? AND kind = ? AND source = 'derive'",
+                (item_id, kind),
+            )

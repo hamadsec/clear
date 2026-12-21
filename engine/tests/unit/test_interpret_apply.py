@@ -22,6 +22,8 @@ from clear.interpret.apply import (
     Rejected,
     apply_proposal,
     check,
+    current_facts,
+    current_readings,
     locate,
     record_bad_proposal,
     record_reading,
@@ -92,9 +94,14 @@ class Db:
         return str(row.fetchone()[0])
 
     def facts(self, item_id: str) -> list[sqlite3.Row]:
-        return self.conn.execute(
-            "SELECT * FROM fact WHERE item_id = ? ORDER BY span_start", (item_id,)
-        ).fetchall()
+        """The item's current facts: what every read path shows."""
+        return current_facts(self.conn, item_id)
+
+    def state(self, item_id: str) -> tuple[str, str | None]:
+        row = self.conn.execute(
+            "SELECT status, reason FROM interpret_state WHERE item_id = ?", (item_id,)
+        ).fetchone()
+        return row["status"], row["reason"]
 
     def apply(
         self,
@@ -595,9 +602,9 @@ def test_supersede_keeps_the_readings_it_is_told_to(db: Db) -> None:
 def test_supersede_needs_the_callers_transaction(db: Db) -> None:
     item = db.item()
     with pytest.raises(RuntimeError):
-        supersede(db.conn, item)
+        supersede(db.conn, item, by=str(uuid.uuid7()))
     with write_tx(db.conn):
-        supersede(db.conn, item)
+        supersede(db.conn, item, by=str(uuid.uuid7()))
 
 
 def test_a_rejected_proposal_supersedes_nothing(db: Db) -> None:
@@ -673,6 +680,16 @@ def test_revert_keeps_a_flag_another_proposal_also_raised(db: Db) -> None:
     assert revert_proposal(db.conn, db.audit, first, actor="owner")
     assert _flags(db) == [("risk", "derive", second)]
     assert revert_proposal(db.conn, db.audit, second, actor="owner")
+    assert _flags(db) == [("risk", "derive", second)]  # a revert never clears a risk flag
+
+
+def test_revert_moves_or_removes_an_instruction_flag(db: Db) -> None:
+    item = db.item()
+    _, first = db.apply(item, proposal(GOOD, instruction("Tampere")))
+    _, second = db.apply(item, proposal(PLACE, instruction("Lasku")))
+    assert revert_proposal(db.conn, db.audit, first, actor="owner")
+    assert _flags(db) == [("instruction_attempt", "derive", second)]
+    assert revert_proposal(db.conn, db.audit, second, actor="owner")
     assert _flags(db) == []
 
 
@@ -722,3 +739,200 @@ def test_a_date_in_a_known_form_that_is_no_real_day_is_rejected() -> None:
     f = fact("30.2.2027", type="date", iso_date="2027-03-02")  # the model's day is not used
     with pytest.raises(Rejected, match="real calendar date"):
         check(proposal(f), source=text, offset=0)
+
+
+# --- fix round 1: I1, a revert never clears a risk flag --------------------------------------
+
+
+def test_i1_revert_of_the_proposal_that_raised_risk_keeps_the_flag(db: Db) -> None:
+    item = db.item()
+    _, pid = db.apply(item, proposal(GOOD, risk("Tampere")))
+    assert revert_proposal(db.conn, db.audit, pid, actor="owner")
+    assert [f[0] for f in _flags(db)] == ["risk"]
+
+
+def test_i1_risk_from_a_failed_reply_survives_apply_and_revert(db: Db) -> None:
+    item = db.item()
+    assert record_risk(db.conn, db.audit, item_id=item, risk_quotes=("",))
+    _, pid = db.apply(item, proposal(GOOD, risk("Tampere")))
+    assert revert_proposal(db.conn, db.audit, pid, actor="owner")
+    assert [f[0] for f in _flags(db)] == ["risk"]
+
+
+def test_i1_risk_recorded_after_an_applied_flag_survives_its_revert(db: Db) -> None:
+    item = db.item()
+    _, pid = db.apply(item, proposal(GOOD, risk("Tampere")))
+    assert record_risk(db.conn, db.audit, item_id=item, risk_quotes=(MARKER,))  # chunk 1 cut short
+    assert revert_proposal(db.conn, db.audit, pid, actor="owner")
+    assert [f[0] for f in _flags(db)] == ["risk"]
+
+
+# --- fix round 1: I2, dates and amounts are stored in plain ASCII digits ---------------------
+
+
+def _one(f: dict[str, Any], text: str) -> Any:
+    got = check(proposal(f), source=text, offset=0)[0].op
+    assert got.op == "add_fact"
+    return got
+
+
+@pytest.mark.parametrize(
+    "iso", ["۲۰۲۷-۰۱-۰۳", "٢٠٢٧-٠١-٠٣", "\uff12\uff10\uff12\uff17-\uff10\uff11-\uff10\uff13"]
+)
+def test_i2_a_models_iso_date_in_other_digits_is_stored_in_ascii(iso: str) -> None:
+    got = _one(fact("کل", type="date", value="tomorrow", iso_date=iso), "کل ملنا ہے")
+    assert got.iso_date == "2027-01-03"
+
+
+def test_i2_a_models_amount_in_other_digits_is_stored_in_ascii() -> None:
+    f = fact("twelve", type="amount", value="1234", amount="١٢٣٤.٥٠", currency="EUR")
+    assert _one(f, "twelve hundred").amount == "1234.50"
+
+
+def test_i2_code_parses_a_quote_in_urdu_digits_and_keeps_its_words() -> None:
+    text = "قیمت ۱۲۳۴ EUR اور ۳.۱.۲۰۲۷ تک"
+    amount = _one(fact("۱۲۳۴ EUR", type="amount", value="x", amount="9"), text)
+    assert (amount.amount, amount.currency, amount.value) == ("1234", "EUR", "۱۲۳۴ EUR")
+    day = _one(fact("۳.۱.۲۰۲۷", type="date", value="x"), text)
+    assert (day.iso_date, day.value) == ("2027-01-03", "۳.۱.۲۰۲۷")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"type": "date", "iso_date": "2027-۰۱-03"},
+        {"type": "amount", "amount": "1٢3"},
+        {"type": "amount", "amount": "12a3"},
+        {"type": "amount", "amount": "12", "currency": "\uff25\uff35\uff32"},
+    ],
+)
+def test_i2_mixed_script_or_garbage_values_are_rejected(bad: dict[str, Any]) -> None:
+    with pytest.raises(Rejected):
+        check(proposal(fact("twelve", value="twelve") | bad), source="twelve", offset=0)
+
+
+def test_i2_a_quote_mixing_digit_scripts_is_not_parsed_by_code() -> None:
+    text = "pay 1٢34 EUR"
+    f = fact("1٢34 EUR", type="amount", value="1234 EUR", amount="1234", currency="EUR")
+    assert _one(f, text).value == "1234 EUR"  # the model's value: code did not parse it
+
+
+# --- fix round 1: I3, a revert returns the item to what came before --------------------------
+
+
+def test_i3_revert_of_a_reinterpretation_restores_the_one_before(db: Db) -> None:
+    item = db.item()
+    _, a = db.apply(item, proposal(GOOD))
+    _, b = db.apply(item, proposal(PLACE), supersede_before=True)
+    assert [r["value"] for r in db.facts(item)] == ["Tampere"]
+    change = db.conn.execute(
+        "SELECT proposal_id, mechanism FROM change WHERE op = 'interpret.supersede'"
+    ).fetchall()
+    assert [tuple(r) for r in change] == [(b, "code")]  # caused by the new proposal
+    assert revert_proposal(db.conn, db.audit, b, actor="owner")
+    assert (db.status(a), db.status(b)) == ("applied", "reverted")
+    assert [r["value"] for r in db.facts(item)] == ["Aino Virtanen"]
+    assert db.state(item) == ("done", None)
+    assert revert_proposal(db.conn, db.audit, a, actor="owner")  # and A can still go
+    assert db.facts(item) == []
+    assert db.state(item) == ("done", "interpretation undone by the owner")
+
+
+def test_i3_a_chain_of_three_unwinds_one_step_at_a_time(db: Db) -> None:
+    item = db.item()
+    _, a = db.apply(item, proposal(GOOD))
+    _, b = db.apply(item, proposal(PLACE), supersede_before=True)
+    _, c = db.apply(item, proposal(fact("Lasku", type="commitment")), supersede_before=True)
+    assert [db.status(x) for x in (a, b, c)] == ["superseded", "superseded", "applied"]
+    assert revert_proposal(db.conn, db.audit, c, actor="owner")
+    assert [db.status(x) for x in (a, b, c)] == ["superseded", "applied", "reverted"]
+    assert [r["value"] for r in db.facts(item)] == ["Tampere"]
+    assert revert_proposal(db.conn, db.audit, b, actor="owner")
+    assert [db.status(x) for x in (a, b, c)] == ["applied", "reverted", "reverted"]
+    assert [r["value"] for r in db.facts(item)] == ["Aino Virtanen"]
+
+
+def test_i3_superseded_rows_are_on_no_read_path(db: Db) -> None:
+    image = db.image()
+    args: dict[str, Any] = {"kind": "image-text", "mechanism": "judgement", "model": MODEL}
+    args |= {"provider": None, "confidence": 0.5, "language": "en", "pages": None}
+    r1 = record_reading(db.conn, db.audit, item_id=image, text="Tampere one", **args)
+    _, a = db.apply(image, proposal(PLACE), source="Tampere one", reading_id=r1)
+    r2 = record_reading(db.conn, db.audit, item_id=image, text="Tampere two", **args)
+    _, b = db.apply(
+        image, proposal(PLACE), source="Tampere two", reading_id=r2, supersede_before=True
+    )
+    assert db.count("fact") == 2  # A's fact is kept, so a revert can bring it back
+    assert [r["proposal_id"] for r in db.facts(image)] == [b]
+    assert [r["id"] for r in current_readings(db.conn, image)] == [r2]
+    assert revert_proposal(db.conn, db.audit, b, actor="owner")
+    assert [r["proposal_id"] for r in db.facts(image)] == [a]
+    assert [r["id"] for r in current_readings(db.conn, image)] == [r1]
+
+
+def test_i3_revert_of_a_passes_first_chunk_reverts_the_whole_pass(db: Db) -> None:
+    item = db.item()
+    _, a0 = db.apply(item, proposal(GOOD), chunk=0)
+    _, b0 = db.apply(item, proposal(PLACE), chunk=0, supersede_before=True)
+    _, b1 = db.apply(item, proposal(fact("Lasku", type="commitment")), chunk=1)
+    assert revert_proposal(db.conn, db.audit, b0, actor="owner")
+    assert [db.status(x) for x in (a0, b0, b1)] == ["applied", "reverted", "reverted"]
+    assert [r["value"] for r in db.facts(item)] == ["Aino Virtanen"]
+
+
+def test_i3_a_plain_revert_of_a_later_chunk_restores_nothing(db: Db) -> None:
+    item = db.item()
+    _, a0 = db.apply(item, proposal(GOOD), chunk=0)
+    _, b0 = db.apply(item, proposal(PLACE), chunk=0, supersede_before=True)
+    _, b1 = db.apply(item, proposal(fact("Lasku", type="commitment")), chunk=1)
+    assert revert_proposal(db.conn, db.audit, b1, actor="owner")
+    assert [db.status(x) for x in (a0, b0, b1)] == ["superseded", "applied", "reverted"]
+
+
+def test_i3_only_apply_reads_the_interpretation_tables_directly() -> None:
+    """Superseded facts and readings stay in holdings so a revert can restore them. Every
+    other module must read them through current_facts / current_readings, which hide them,
+    as _VISIBLE hides pending items."""
+    root = Path(__file__).resolve().parents[2] / "src" / "clear"
+    pattern = re.compile(r"\b(FROM|JOIN)\s+(fact|reading)\b", re.IGNORECASE)
+    offenders = [
+        str(p.relative_to(root))
+        for p in root.rglob("*.py")
+        if p.name != "apply.py" and pattern.search(p.read_text(encoding="utf-8"))
+    ]
+    assert offenders == [], "read facts and readings through clear.interpret.apply"
+
+
+# --- fix round 1: M4, all or nothing, and a revert for a gone item ----------------------------
+
+
+def test_m4_a_failure_part_way_through_apply_writes_nothing(
+    db: Db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import clear.interpret.apply as apply_mod
+
+    item = db.item()
+    _, a = db.apply(item, proposal(GOOD))
+    calls = {"n": 0}
+    real = apply_mod._change
+
+    def flaky(*args: Any, **kw: Any) -> None:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise sqlite3.OperationalError("disk I/O error")
+        real(*args, **kw)
+
+    monkeypatch.setattr(apply_mod, "_change", flaky)
+    with pytest.raises(sqlite3.OperationalError):
+        p = proposal(PLACE, fact("Lasku", type="commitment"), risk("Tampere"))
+        db.apply(item, p, supersede_before=True)
+    assert db.count("proposal") == 1 and db.status(a) == "applied"
+    assert [r["value"] for r in db.facts(item)] == ["Aino Virtanen"]
+    assert db.count("item_flag") == 0
+
+
+def test_m4_revert_for_a_retracted_item_is_false(db: Db) -> None:
+    item = db.item()
+    _, a = db.apply(item, proposal(GOOD))
+    db.store.retract(item, OWNER)
+    assert not revert_proposal(db.conn, db.audit, a, actor="owner")

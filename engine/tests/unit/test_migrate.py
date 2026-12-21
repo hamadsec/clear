@@ -152,7 +152,7 @@ def test_fr_21_13_rebuild_keeps_every_item_and_original(
     items = _rows(c, _PHASE_1_ITEMS)
     originals = _rows(c, "select * from original order by item_id")
     assert len(items) == 5 and len(originals) == 5
-    assert migrate(c, Store.HOLDINGS) == ["0002_import", "0003_interpret"]
+    assert migrate(c, Store.HOLDINGS) == ["0002_import", "0003_interpret", "0004_supersede"]
     assert _rows(c, _PHASE_1_ITEMS) == items
     assert _rows(c, "select * from original order by item_id") == originals
     unbatched = c.execute("select count(*) from item where import_batch_id is not null")
@@ -245,13 +245,15 @@ def test_fr_21_13_0003_keeps_every_item(tmp_path: Path, monkeypatch: pytest.Monk
     c = _phase_2_holdings(tmp_path, monkeypatch)
     before = _counts(c)
     items = _rows(c, "select * from item order by id")
-    assert migrate(c, Store.HOLDINGS) == ["0003_interpret"]
+    assert migrate(c, Store.HOLDINGS) == ["0003_interpret", "0004_supersede"]
     assert _counts(c) == before
     assert _rows(c, "select * from item order by id") == items
     assert c.execute("pragma foreign_key_check").fetchall() == []
     assert (tmp_path / "holdings.db.pre-migration").exists()
     columns = {r[1] for r in c.execute("pragma table_info(proposal)")}
     assert "language" in columns  # pre-flight F9: the item's language, from DeriveProposal
+    assert "superseded_by" in columns  # Task 6 review I3: a revert restores what it replaced
+    assert "superseded_by" in {r[1] for r in c.execute("pragma table_info(reading)")}
 
 
 @pytest.fixture
@@ -310,7 +312,7 @@ def test_every_key_a_delete_follows_is_indexed(tmp_path: Path, store: Store) -> 
 
 def test_interpretation_tables_exist_in_locked_too(tmp_path: Path) -> None:
     c = open_db(tmp_path / "locked" / "locked.db")
-    assert migrate(c, Store.LOCKED)[-1] == "0003_interpret"
+    assert migrate(c, Store.LOCKED)[-1] == "0004_supersede"
     tables = {r[0] for r in c.execute("select name from sqlite_master where type = 'table'")}
     assert {"proposal", "reading", "fact", "item_flag", "interpret_state"} <= tables
 
