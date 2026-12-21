@@ -128,6 +128,10 @@ def test_readonly_wal_snapshot_while_the_api_writes(stack: Stack) -> None:
 
 
 def test_readonly_wal_snapshot_after_a_clean_api_stop(stack: Stack) -> None:
+    # A read-only connection (the backup's) never removes the WAL files when it closes last; a
+    # read-write close does. /v1/health opens every api store, so the api's close comes after
+    # any earlier backup, whichever of that backup and the earlier captures finished first.
+    stack.wait_healthy()
     # Since Phase 3 the worker writes holdings and audit too (readings, facts, audit lines), so
     # "every writer stopped cleanly" means the api and the worker.
     stopped = stack.compose("stop", "api", "worker")
