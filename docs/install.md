@@ -67,6 +67,14 @@ Commands are for a terminal (PowerShell, Terminal or a Linux shell). Use any fol
 
    Save a copy of `secrets/backup_identity.txt` **somewhere off this computer**, such as a password manager. If this computer is lost and the key is only on it, your backups are unreadable.
 
+   **Make the two AI key files.** Clear reads with OpenRouter keys, kept in `secrets/openrouter_key.txt` (the main key) and `secrets/openrouter_key_2.txt` (the second key, for the embeddings model). Only the worker can read them. Both files must exist before the first start. Leave a file empty if you have no key for it yet: an empty file means "no key", and Clear then reads nothing with that slot.
+
+   macOS and Linux: `touch secrets/openrouter_key.txt secrets/openrouter_key_2.txt`
+
+   Windows PowerShell: `New-Item secrets\openrouter_key.txt, secrets\openrouter_key_2.txt -ItemType File`
+
+   To add a key later, paste it alone on one line into the file with a text editor and run `docker compose restart worker`. Never share these files or put them in a backup folder.
+
 5. **Start Clear:**
 
    ```

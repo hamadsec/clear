@@ -1,8 +1,8 @@
 """Fixtures for the stack tests: they drive Docker Compose from the host.
 
 Each running project is a throwaway: name `clear-test-<random>`, its own named volumes, a free
-port on 127.0.0.1, a temporary backup folder with the marker file, a temporary clear.toml and
-a throwaway age identity. `docker compose down -v` runs only on these throwaway projects.
+port on 127.0.0.1, a temporary backup folder with the marker file, a temporary clear.toml,
+a throwaway age identity and two empty OpenRouter key files. `docker compose down -v` runs only on these throwaway projects.
 
 The host needs only Python with pytest and httpx (tests/stack/requirements.txt) and `docker`.
 """
@@ -73,7 +73,7 @@ def compose_env(**values: str) -> dict[str, str]:
 def cfg(tmp_path_factory: pytest.TempPathFactory) -> dict:
     """`docker compose config` of the install package, with the restore and import profiles."""
     backup = tmp_path_factory.mktemp("cfg-backup")
-    env = compose_env(CLEAR_BACKUP_DIR=str(backup))
+    env = compose_env(CLEAR_BACKUP_DIR=str(backup), **no_keys(backup))
     done = docker(
         "compose",
         "-f",
@@ -169,6 +169,23 @@ def throwaway_identity(folder: Path) -> Path:
     path.write_text(done.stdout, encoding="ascii")
     path.chmod(0o644)  # read by uid 10001 inside the container; throwaway key only
     return path
+
+
+def no_keys(folder: Path) -> dict[str, str]:
+    """Two empty OpenRouter key files: the worker's secrets must exist, and empty means no key.
+
+    No stack test ever holds a real key.
+    """
+    env: dict[str, str] = {}
+    for var, name in (
+        ("CLEAR_OPENROUTER_KEY_FILE", "openrouter_key.txt"),
+        ("CLEAR_OPENROUTER_KEY_2_FILE", "openrouter_key_2.txt"),
+    ):
+        path = folder / name
+        path.write_text("", encoding="ascii")
+        path.chmod(0o644)  # read by uid 10001 inside the container; empty file only
+        env[var] = str(path)
+    return env
 
 
 @dataclass
@@ -287,6 +304,7 @@ def make_project(tmp: Path, **overrides: str) -> Stack:
         CLEAR_CONFIG=str(config),
         CLEAR_BACKUP_IDENTITY_FILE=str(throwaway_identity(tmp)),
         CLEAR_IMPORT_REPORTS=str(reports),
+        **no_keys(tmp),
         **overrides,
     )
     return Stack(name=name, port=port, env=env, backup_dir=backup_dir)

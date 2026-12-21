@@ -4,12 +4,15 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # The web front (web/Caddyfile) refuses any request body over 64 MB (64,000,000 bytes). An upload
 # of 60 MiB plus the form's own bytes still fits under that; a larger setting would let Caddy
 # refuse with a bare 413 an upload the setting promised to accept.
 MAX_UPLOAD_MB_CEILING = 60
+
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
@@ -31,6 +34,7 @@ class Config:
     import_max_file_mb: int = 200  # [import] max_file_mb
     import_date_keys: tuple[str, ...] = ("date", "created")  # [import] date_keys
     import_sample_size: int = 100  # [import] sample_size
+    interpret_base_url: str = OPENROUTER_BASE_URL  # [interpret] base_url, for tests
 
 
 # (section, key) -> Config field
@@ -45,6 +49,7 @@ _FIELDS: dict[tuple[str, str], str] = {
     ("import", "max_file_mb"): "import_max_file_mb",
     ("import", "date_keys"): "import_date_keys",
     ("import", "sample_size"): "import_sample_size",
+    ("interpret", "base_url"): "interpret_base_url",
 }
 _INT_FIELDS = {
     "max_upload_mb",
@@ -54,6 +59,28 @@ _INT_FIELDS = {
     "import_max_file_mb",
     "import_sample_size",
 }
+
+
+def _check_base_url(where: str, value: str) -> None:
+    """The key goes only to its provider (FR-19.3, pre-flight F28): https, or plain http to a
+    Compose service name (no dot, so never a host on the internet or an IP address)."""
+    refusal = ConfigError(
+        f"{where} must be an https:// address, or http:// to a Compose service name such as "
+        "openrouter-stub, with no user name, query or fragment"
+    )  # The value is not repeated: it could hold a password.
+    try:
+        url = urlsplit(value)
+        host = url.hostname or ""
+        _ = url.port  # raises for a port that is not a number
+    except ValueError:
+        raise refusal from None
+    if not host or url.username is not None or url.password is not None:
+        raise refusal
+    if url.query or url.fragment or "@" in url.netloc:
+        raise refusal
+    to_a_service = url.scheme == "http" and "." not in host and ":" not in host
+    if url.scheme != "https" and not to_a_service:
+        raise refusal
 
 
 def _check(section: str, key: str, field: str, value: object) -> None:
@@ -95,6 +122,8 @@ def _check(section: str, key: str, field: str, value: object) -> None:
         )
         if not ok:
             raise ConfigError(f"{where} must be a 24-hour time written HH:MM, got {value!r}")
+    elif field == "interpret_base_url":
+        _check_base_url(where, value)
     elif field == "drill_weekday" and value not in WEEKDAYS:
         raise ConfigError(f"{where} must be a lower-case weekday name, got {value!r}")
 
@@ -119,5 +148,7 @@ def load_config(path: Path = Path("/etc/clear/clear.toml")) -> Config:
             if field is None:
                 raise ConfigError(f"unknown setting {key!r} in [{section}]")
             _check(section, key, field, value)
+            if field == "interpret_base_url":
+                value = str(value).rstrip("/")
             values[field] = tuple(value) if isinstance(value, list) else value
     return Config(**values)  # type: ignore[arg-type]

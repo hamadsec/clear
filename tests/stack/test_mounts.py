@@ -25,8 +25,9 @@ EXPECTED = {  # service -> {volume: "rw" | "ro"}
     "import": {"holdings": "rw", "audit": "rw", "ops": "rw"},
 }
 
-# Twice the peak measured under load (docs/measurements.md, Task 13).
-MEMORY = {"web": "64m", "api": "224m", "worker": "64m", "connector-gmail": "64m", "backup": "64m"}
+# Twice the peak measured under load (docs/measurements.md, Task 13). The worker's 192m is
+# provisional until Phase 3 Task 11 measures it reading.
+MEMORY = {"web": "64m", "api": "224m", "worker": "192m", "connector-gmail": "64m", "backup": "64m"}
 
 
 def _bytes(limit: str | int) -> int:
@@ -62,11 +63,42 @@ def test_the_five_services_restore_and_import_are_all_there_is(cfg: dict) -> Non
     assert set(cfg["services"]) == {*FIVE, "restore", "import"}
 
 
-def test_only_backup_holds_a_secret(cfg: dict) -> None:
-    assert {s for s in cfg["services"] if cfg["services"][s].get("secrets")} == {
-        "backup",
-        "restore",
+def secrets(cfg: dict, service: str) -> set[str]:
+    return {
+        s if isinstance(s, str) else s["source"] for s in cfg["services"][service].get("secrets", [])
     }
+
+
+KEYS = {"openrouter_key", "openrouter_key_2"}
+
+
+def test_only_backup_restore_and_worker_hold_a_secret(cfg: dict) -> None:
+    assert {s for s in cfg["services"] if secrets(cfg, s)} == {"backup", "restore", "worker"}
+    assert secrets(cfg, "backup") == secrets(cfg, "restore") == {"backup_identity"}
+
+
+def test_worker_alone_holds_the_keys(cfg: dict) -> None:
+    holders = {s for s in cfg["services"] if secrets(cfg, s) & KEYS}
+    assert holders == {"worker"}
+    assert secrets(cfg, "worker") == KEYS  # and not the backup key
+    assert set(cfg["secrets"]) == {"backup_identity", *KEYS}
+    for key in KEYS:
+        assert cfg["secrets"][key].get("file"), key  # a file on the host, never an inline value
+        assert "environment" not in cfg["secrets"][key], key
+
+
+def test_worker_has_no_locked_store_and_no_inner_network(cfg: dict) -> None:
+    worker = cfg["services"]["worker"]
+    assert "locked" not in named_volumes(cfg, "worker")
+    assert not any("/data/locked" in str(v.get("target")) for v in worker.get("volumes", []))
+    assert worker.get("network_mode") is None
+    assert set(worker["networks"]) == {"egress"}
+    assert "inner" not in worker["networks"]
+    # Not internal: the worker reaches OpenRouter. No port, and nothing else joins it.
+    assert not cfg["networks"]["egress"].get("internal")
+    others = {s for s, svc in cfg["services"].items() if "egress" in svc.get("networks", {})}
+    assert others == {"worker"}
+    assert not worker.get("ports")
 
 
 def test_only_web_publishes_a_port_and_only_on_loopback(cfg: dict) -> None:
@@ -84,8 +116,8 @@ def test_api_has_no_route_to_the_internet(cfg: dict) -> None:
     assert set(cfg["services"]["web"]["networks"]) == {"edge", "inner"}
 
 
-def test_worker_connector_backup_have_no_network(cfg: dict) -> None:
-    for s in ("worker", "connector-gmail", "backup", "restore", "import"):
+def test_connector_backup_restore_import_have_no_network(cfg: dict) -> None:
+    for s in ("connector-gmail", "backup", "restore", "import"):
         assert cfg["services"][s].get("network_mode") == "none", s
         assert not cfg["services"][s].get("networks"), s
 

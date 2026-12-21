@@ -116,3 +116,41 @@ def test_config_reads_import_settings(tmp_path: Path) -> None:
 def test_import_date_keys_must_be_a_list_of_names(tmp_path: Path, text: str) -> None:
     with pytest.raises(ConfigError, match=r"\[import\] date_keys"):
         load_config(write(tmp_path, text))
+
+
+def test_interpret_base_url_defaults_to_openrouter(tmp_path: Path) -> None:
+    assert Config().interpret_base_url == "https://openrouter.ai/api/v1"
+    assert load_config(tmp_path / "none.toml").interpret_base_url == "https://openrouter.ai/api/v1"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("https://openrouter.ai/api/v1/", "https://openrouter.ai/api/v1"),
+        ("http://openrouter-stub:8080/api/v1", "http://openrouter-stub:8080/api/v1"),
+    ],
+)
+def test_interpret_base_url_takes_https_or_a_compose_service(
+    tmp_path: Path, value: str, expected: str
+) -> None:
+    cfg = load_config(write(tmp_path, f'[interpret]\nbase_url = "{value}"\n'))
+    assert cfg.interpret_base_url == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://example.invalid/api/v1",  # plain http off the Compose network: the key in clear
+        "http://127.0.0.1:8080/api/v1",
+        "http://[::1]:8080/api/v1",
+        "ftp://openrouter.ai/api/v1",
+        "https:///api/v1",
+        "https://user:pw@openrouter.ai/api/v1",
+        "https://openrouter.ai/api/v1?x=1",
+        "openrouter.ai/api/v1",
+        "",
+    ],
+)
+def test_pre_flight_f28_base_url_cannot_send_the_key_anywhere(tmp_path: Path, value: str) -> None:
+    with pytest.raises(ConfigError, match=r"\[interpret\] base_url"):
+        load_config(write(tmp_path, f'[interpret]\nbase_url = "{value}"\n'))

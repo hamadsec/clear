@@ -87,8 +87,12 @@ services:
       - audit:/data/audit
       - ops:/data/ops
       - *config
-    network_mode: none
-    mem_limit: 64m
+    # Outbound only, to OpenRouter (Architecture 6.2). It joins no network the api is on.
+    networks: [egress]
+    # The OpenRouter keys: the worker alone holds them. An empty file means "no key".
+    secrets: [openrouter_key, openrouter_key_2]
+    # Provisional until Phase 3 Task 11 measures the worker reading.
+    mem_limit: 192m
 
   connector-gmail:
     <<: [*engine, *after-api]
@@ -182,6 +186,7 @@ networks:
   edge: {}
   inner:
     internal: true
+  egress: {}
 
 volumes:
   holdings: {}
@@ -196,3 +201,7 @@ volumes:
 secrets:
   backup_identity:
     file: ${CLEAR_BACKUP_IDENTITY_FILE:-./secrets/backup_identity.txt}
+  openrouter_key:
+    file: ${CLEAR_OPENROUTER_KEY_FILE:-./secrets/openrouter_key.txt}
+  openrouter_key_2:
+    file: ${CLEAR_OPENROUTER_KEY_2_FILE:-./secrets/openrouter_key_2.txt}
