@@ -1,0 +1,571 @@
+"""The one OpenRouter client. Every model call in Clear goes through `OpenRouter.call` or
+`OpenRouter.embed`, and this is the only module that imports httpx.
+
+Each call, in order: the point is on, its slot has a usable key, the model is in that slot's
+catalog, and the monthly cap has room for the call's estimate (FR-19.7, NFR-9.1). The estimate
+is held in a `model_call` row in the same transaction as the cap check, so calls that run at the
+same time cannot pass the cap together. Then an audit line (NFR-5.3), then the request with the
+provider policy (owner decision D1 b), then the row is finished with the outcome and the cost.
+
+Nothing here logs. No key, prompt, reply or provider error text is stored or raised: rows and
+errors hold identifiers, model names, costs, times and error kinds only.
+"""
+
+import json
+import math
+import re
+import sqlite3
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal, NoReturn
+
+import httpx
+
+from clear.audit import AuditLog
+from clear.config import OPENROUTER_BASE_URL, Config
+from clear.db import write_tx
+from clear.interpret.catalog import allowed
+from clear.interpret.settings import InterpretSettings, KeySlot, Point, PointSetting, read_key
+from clear.interpret.spend import month_spent
+
+BASE_URL = OPENROUTER_BASE_URL  # [interpret] base_url in clear.toml overrides (tests, stub)
+TIMEOUT_S = 120.0
+EMBED_DIMENSIONS = 768  # Architecture 8.2
+ERROR_TEXT_MAX = 200
+RETRY_AFTER_MAX_S = 86_400.0
+AUDIT_ACTOR = "worker"
+
+ErrorKind = Literal[
+    "no_key",
+    "key_invalid",
+    "out_of_credit",
+    "rate_limited",
+    "refused",
+    "bad_request",
+    "unavailable",
+    "cut_short",
+    "not_json",
+    "cap_reached",
+    "disabled",  # pre-flight F5: the point is switched off
+]
+
+SENTENCES: dict[ErrorKind, str] = {
+    "no_key": "there is no key for this point",
+    "key_invalid": "the key was not accepted",
+    "out_of_credit": "the account is out of credit",
+    "rate_limited": "the provider asked Clear to slow down",
+    "refused": "the account does not allow this model, or refused this request",
+    "bad_request": "the provider would not take this request",
+    "unavailable": "the provider could not be reached or did not answer",
+    "cut_short": "the reply was cut short",
+    "not_json": "the reply was not in the expected form",
+    "cap_reached": "the monthly limit leaves no room for this call, or no limit is set",
+    "disabled": "this point is switched off",
+}
+
+_KEY_SHAPES = re.compile(r"sk-or-[A-Za-z0-9_\-]*|Bearer\s+\S+", re.IGNORECASE)
+
+
+def redact(text: str) -> str:
+    """Removes anything shaped like a key ("sk-or-…", "Bearer …")."""
+    return _KEY_SHAPES.sub("[redacted]", text)
+
+
+class ModelError(Exception):
+    """A call that did not give a usable reply. The message is a fixed plain sentence, never
+    provider text, so it can never carry a key or content."""
+
+    def __init__(
+        self, kind: ErrorKind, retry_after_s: float | None = None, status: int | None = None
+    ) -> None:
+        message = SENTENCES[kind] + (f" (HTTP {status})" if status is not None else "")
+        super().__init__(redact(message)[:ERROR_TEXT_MAX])
+        self.kind: ErrorKind = kind
+        self.retry_after_s = retry_after_s
+
+
+@dataclass(frozen=True)
+class Reply:
+    data: dict[str, Any]
+    model: str
+    provider: str | None
+    cost_usd: float
+    seconds: float
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _now() -> str:
+    return _stamp(datetime.now(UTC))
+
+
+# Transport failures before any byte of the request left: nothing can have been billed.
+_NOT_SENT = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+    httpx.UnsupportedProtocol,
+    httpx.ProxyError,
+)
+
+
+def _kind_for_status(status: int) -> ErrorKind:
+    if status == 401:
+        return "key_invalid"
+    if status == 402:
+        return "out_of_credit"
+    if status == 429:
+        return "rate_limited"
+    if status in (403, 404):  # 403: a guardrail block or moderation flag (OpenRouter docs)
+        return "refused"
+    if status == 408:  # the request timed out: worth trying again, like a 5xx
+        return "unavailable"
+    if 400 <= status < 500:
+        return "bad_request"
+    return "unavailable"
+
+
+def _retry_after(response: httpx.Response) -> float | None:
+    raw = response.headers.get("retry-after")
+    try:
+        value = float(raw) if raw is not None else math.nan
+    except ValueError:
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return min(value, RETRY_AFTER_MAX_S)
+
+
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value) if math.isfinite(value) and value >= 0 else None
+
+
+def _tokens(usage: dict[str, Any], key: str) -> int | None:
+    value = usage.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+class _Bad(Exception):
+    """A 200 reply that is not usable."""
+
+    def __init__(self, kind: ErrorKind) -> None:
+        self.kind: ErrorKind = kind
+
+
+@dataclass
+class _Sent:
+    body: dict[str, Any]
+    cost_usd: float
+    cost_basis: str
+    provider: str | None
+    seconds: float
+
+
+class OpenRouter:
+    def __init__(
+        self,
+        cfg: Config,
+        ops: sqlite3.Connection,
+        audit: AuditLog,
+        settings: InterpretSettings,
+        *,
+        transport: httpx.BaseTransport | None = None,
+        secrets: Path = Path("/run/secrets"),
+    ) -> None:
+        self.cfg = cfg
+        self.ops = ops
+        self.audit = audit
+        self.settings = settings
+        self._secrets = secrets
+        self._http = httpx.Client(
+            base_url=cfg.interpret_base_url,
+            transport=transport,
+            timeout=TIMEOUT_S,
+            follow_redirects=False,  # the key goes only to the configured address (FR-19.3)
+        )
+
+    def close(self) -> None:
+        self._http.close()
+
+    def key(self, slot: KeySlot) -> str | None:
+        return read_key(slot, self._secrets)
+
+    # --- the account's model list (not metered, sends no content) ----------------------------
+
+    def list_models(self, slot: KeySlot, *, embeddings: bool = False) -> list[dict[str, Any]]:
+        """GET /models/user (the models this key's account allows), or /embeddings/models."""
+        key = self.key(slot)
+        if key is None:
+            raise ModelError("no_key")
+        path = "/embeddings/models" if embeddings else "/models/user"
+        try:
+            response = self._http.get(path, headers={"Authorization": f"Bearer {key}"})
+        except httpx.TransportError:
+            raise ModelError("unavailable") from None
+        if response.status_code != 200:
+            kind = _kind_for_status(response.status_code)
+            self._mark_key(slot, kind)
+            raise ModelError(kind, _retry_after(response), response.status_code)
+        try:
+            data = response.json()["data"]
+        except Exception:
+            raise ModelError("not_json") from None
+        if not isinstance(data, list):
+            raise ModelError("not_json")
+        return [m for m in data if isinstance(m, dict)]
+
+    def set_key_status(self, slot: KeySlot, state: str) -> None:
+        with write_tx(self.ops):
+            self._set_key_status(slot, state)
+
+    def _set_key_status(self, slot: KeySlot, state: str) -> None:
+        self.ops.execute(
+            "INSERT INTO key_status (key_slot, state, checked_at) VALUES (?, ?, ?) "
+            "ON CONFLICT (key_slot) DO UPDATE SET state = excluded.state, "
+            "checked_at = excluded.checked_at",
+            (slot, state, _now()),
+        )
+
+    def _mark_key(self, slot: KeySlot, kind: ErrorKind) -> None:
+        state = {"key_invalid": "invalid", "out_of_credit": "out_of_credit"}.get(kind)
+        if state is not None:
+            self.set_key_status(slot, state)
+
+    # --- metered calls -----------------------------------------------------------------------
+
+    def call(
+        self,
+        point: Point,
+        *,
+        item_id: str | None,
+        digest: str | None,
+        messages: list[dict[str, Any]],
+        schema: dict[str, Any] | None,
+        estimate_usd: float,
+        plugins: list[dict[str, Any]] | None = None,
+        max_tokens: int,
+    ) -> Reply:
+        """Chat completions, with the reply parsed as one JSON object."""
+        if point == "embed":
+            raise ValueError("the embed point is called through embed()")
+        ps = self.settings.points[point]
+        body: dict[str, Any] = {
+            "model": ps.model,
+            "messages": messages,
+            "temperature": 0,
+            "max_tokens": max_tokens,
+            "provider": self._provider(),
+        }
+        if schema is not None:
+            body["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": point, "strict": True, "schema": schema},
+            }
+        if plugins is not None:
+            body["plugins"] = plugins
+        sent, data = self._metered(
+            point, ps, "/chat/completions", body, item_id, digest, estimate_usd, _chat_data
+        )
+        model = sent.body.get("model")
+        return Reply(
+            data=data,
+            model=model if isinstance(model, str) else ps.model,
+            provider=sent.provider,
+            cost_usd=sent.cost_usd,
+            seconds=sent.seconds,
+        )
+
+    def embed(self, *, texts: list[str], estimate_usd: float) -> tuple[list[list[float]], float]:
+        """One vector per text, EMBED_DIMENSIONS long and of unit length (Architecture 8.2:
+        sqlite-vec compares by straight-line distance)."""
+        ps = self.settings.points["embed"]
+        body: dict[str, Any] = {
+            "model": ps.model,
+            "input": texts,
+            "dimensions": EMBED_DIMENSIONS,
+            "encoding_format": "float",
+            "provider": self._provider(),
+        }
+
+        def vectors(reply: dict[str, Any]) -> list[list[float]]:
+            return _embed_vectors(reply, len(texts))
+
+        sent, out = self._metered(
+            "embed", ps, "/embeddings", body, None, None, estimate_usd, vectors
+        )
+        return out, sent.cost_usd
+
+    def _provider(self) -> dict[str, Any]:
+        """The provider policy from settings (owner decision D1), on every request."""
+        pol = self.settings.policy
+        provider: dict[str, Any] = {}
+        if pol.zdr:
+            provider["zdr"] = True
+        if pol.data_collection == "deny":
+            provider["data_collection"] = "deny"
+        if pol.ignore:
+            provider["ignore"] = list(pol.ignore)
+        provider["require_parameters"] = True
+        return provider
+
+    def _record(self, point: Point, ps: PointSetting, item_id: str | None, **cols: Any) -> None:
+        values = {
+            "id": str(uuid.uuid7()),
+            "at": _now(),
+            "point": point,
+            "key_slot": ps.key_slot,
+            "model": ps.model,
+            "item_id": item_id,
+            "seconds": 0.0,
+        } | cols
+        names = ", ".join(values)
+        marks = ", ".join("?" for _ in values)
+        self.ops.execute(
+            f"INSERT INTO model_call ({names}) VALUES ({marks})",  # noqa: S608 - fixed names
+            tuple(values.values()),
+        )
+
+    def _refuse_unsent(
+        self, point: Point, ps: PointSetting, item_id: str | None, kind: ErrorKind, outcome: str
+    ) -> NoReturn:
+        with write_tx(self.ops):
+            self._record(
+                point,
+                ps,
+                item_id,
+                outcome=outcome,
+                error_class=kind,
+                cost_usd=0.0,
+                cost_basis="none",
+            )
+        raise ModelError(kind)
+
+    def _reserve(self, point: Point, ps: PointSetting, item_id: str | None, estimate: float) -> str:
+        """Check the cap and hold the estimate in one transaction; returns the row id."""
+        call_id = str(uuid.uuid7())
+        with write_tx(self.ops):
+            cap = self.settings.cap_usd
+            spent = month_spent(self.ops, tz=self.cfg.timezone, now=datetime.now(UTC))
+            if cap is None or spent + estimate > cap:
+                raise ModelError("cap_reached")  # rolls back: no row while paused (F15)
+            self._record(
+                point,
+                ps,
+                item_id,
+                id=call_id,
+                outcome="failed",
+                error_class="in_flight",
+                cost_usd=estimate,
+                cost_basis="estimated",
+            )
+        return call_id
+
+    def _finish(self, call_id: str, slot: KeySlot, *, ok_key: bool = False, **cols: Any) -> None:
+        sets = ", ".join(f"{name} = ?" for name in cols)
+        with write_tx(self.ops):
+            self.ops.execute(
+                f"UPDATE model_call SET {sets} WHERE id = ?",  # noqa: S608 - fixed names
+                (*cols.values(), call_id),
+            )
+            if ok_key:
+                self.ops.execute(
+                    "UPDATE key_status SET state = 'ok', checked_at = ? "
+                    "WHERE key_slot = ? AND state != 'ok'",
+                    (_now(), slot),
+                )
+
+    def _metered[T](
+        self,
+        point: Point,
+        ps: PointSetting,
+        path: str,
+        body: dict[str, Any],
+        item_id: str | None,
+        digest: str | None,
+        estimate: float,
+        parse: Callable[[dict[str, Any]], T],
+    ) -> tuple[_Sent, T]:
+        if isinstance(estimate, bool) or not isinstance(estimate, int | float):
+            raise ValueError("the estimate must be a number of US dollars")
+        if not math.isfinite(estimate) or estimate < 0:
+            raise ValueError("the estimate must be a finite, non-negative number of US dollars")
+        estimate = float(estimate)
+        slot = ps.key_slot
+        # 1. The point, the key, the key's state, the catalog. Nothing is sent otherwise.
+        if not ps.enabled:
+            self._refuse_unsent(point, ps, item_id, "disabled", "not_sent")
+        key = self.key(slot)
+        if key is None:
+            raise ModelError("no_key")  # a pause: no row (F15)
+        state = self.ops.execute(
+            "SELECT state FROM key_status WHERE key_slot = ?", (slot,)
+        ).fetchone()
+        if state is not None and state["state"] == "invalid":
+            raise ModelError("key_invalid")  # a pause: no row (F15)
+        if allowed(self.ops, slot, ps.model) is None:
+            self._refuse_unsent(point, ps, item_id, "refused", "refused")
+        # 2. The cap, with the estimate held against it.
+        call_id = self._reserve(point, ps, item_id, estimate)
+        # 3. Where content has been (NFR-5.3): identifiers only.
+        try:
+            self.audit.append(
+                actor=AUDIT_ACTOR,
+                purpose=f"interpret:{point}",
+                op="interpret.send",
+                item_id=item_id,
+                digest=digest,
+            )
+        except BaseException:
+            self._finish(
+                call_id, slot, outcome="not_sent", error_class=None, cost_usd=0.0, cost_basis="none"
+            )
+            raise
+        # 4. Send. No database transaction is open here.
+        started = time.monotonic()
+
+        def fail(
+            kind: ErrorKind,
+            outcome: str,
+            cost: float,
+            basis: str,
+            *,
+            retry_after: float | None = None,
+            status: int | None = None,
+            provider: str | None = None,
+            prompt: int | None = None,
+            completion: int | None = None,
+        ) -> NoReturn:
+            self._finish(
+                call_id,
+                slot,
+                outcome=outcome,
+                error_class=kind,
+                cost_usd=cost,
+                cost_basis=basis,
+                provider=provider,
+                seconds=time.monotonic() - started,
+                prompt_tokens=prompt,
+                completion_tokens=completion,
+            )
+            raise ModelError(kind, retry_after, status)
+
+        try:
+            response = self._http.post(path, json=body, headers={"Authorization": f"Bearer {key}"})
+        except _NOT_SENT:
+            fail("unavailable", "not_sent", 0.0, "none")
+        except httpx.TransportError:
+            # A timeout or a lost connection after the body was sent: it may have been billed.
+            fail("unavailable", "failed", estimate, "estimated")
+        # 5. The outcome. An error status is not billed (pre-flight F14).
+        if response.status_code != 200:
+            kind = _kind_for_status(response.status_code)
+            self._mark_key(slot, kind)
+            retry = _retry_after(response) if kind in ("rate_limited", "unavailable") else None
+            if kind == "out_of_credit":
+                retry = _retry_after(response)
+            fail(
+                kind,
+                "refused" if kind == "refused" else "failed",
+                0.0,
+                "none",
+                retry_after=retry,
+                status=response.status_code,
+            )
+        # 6. A 200: the reported cost, or the estimate when none is reported.
+        try:
+            reply = response.json()
+        except ValueError:
+            fail("not_json", "failed", estimate, "estimated")
+        if not isinstance(reply, dict):
+            fail("not_json", "failed", estimate, "estimated")
+        usage = reply.get("usage")
+        usage = usage if isinstance(usage, dict) else {}
+        reported = _number(usage.get("cost"))
+        cost, basis = (reported, "reported") if reported is not None else (estimate, "estimated")
+        raw_provider = reply.get("provider")
+        provider = redact(raw_provider)[:100] if isinstance(raw_provider, str) else None
+        prompt, completion = _tokens(usage, "prompt_tokens"), _tokens(usage, "completion_tokens")
+        try:
+            parsed = parse(reply)
+        except _Bad as bad:
+            fail(
+                bad.kind,
+                "failed",
+                cost,
+                basis,
+                provider=provider,
+                prompt=prompt,
+                completion=completion,
+            )
+        seconds = time.monotonic() - started
+        self._finish(
+            call_id,
+            slot,
+            ok_key=True,
+            outcome="ok",
+            error_class=None,
+            cost_usd=cost,
+            cost_basis=basis,
+            provider=provider,
+            seconds=seconds,
+            prompt_tokens=prompt,
+            completion_tokens=completion,
+        )
+        return _Sent(reply, cost, basis, provider, seconds), parsed
+
+
+def _chat_data(reply: dict[str, Any]) -> dict[str, Any]:
+    choices = reply.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise _Bad("cut_short")
+    choice = choices[0]
+    message = choice.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if choice.get("finish_reason") != "stop" or not isinstance(content, str) or not content:
+        raise _Bad("cut_short")
+    try:
+        data = json.loads(content)
+    except ValueError:
+        raise _Bad("not_json") from None
+    if not isinstance(data, dict):
+        raise _Bad("not_json")
+    return data
+
+
+def _embed_vectors(reply: dict[str, Any], count: int) -> list[list[float]]:
+    data = reply.get("data")
+    if not isinstance(data, list) or len(data) != count:
+        raise _Bad("not_json")
+    ordered: list[tuple[int, list[float]]] = []
+    for entry in data:
+        if not isinstance(entry, dict):
+            raise _Bad("not_json")
+        index, vector = entry.get("index"), entry.get("embedding")
+        if not isinstance(index, int) or not isinstance(vector, list):
+            raise _Bad("not_json")
+        if len(vector) != EMBED_DIMENSIONS:
+            raise _Bad("not_json")  # the provider did not honour `dimensions`
+        if not all(
+            isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
+            for x in vector
+        ):
+            raise _Bad("not_json")
+        ordered.append((index, [float(x) for x in vector]))
+    ordered.sort(key=lambda p: p[0])
+    if [i for i, _ in ordered] != list(range(count)):
+        raise _Bad("not_json")
+    out: list[list[float]] = []
+    for _, vector in ordered:
+        norm = math.sqrt(math.fsum(x * x for x in vector))
+        if not math.isfinite(norm) or norm == 0:
+            raise _Bad("not_json")
+        out.append([x / norm for x in vector])
+    return out
