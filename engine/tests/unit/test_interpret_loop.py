@@ -35,7 +35,7 @@ from clear.interpret.loop import (
     interpret_cycle,
     settle_in_flight,
 )
-from clear.interpret.openrouter import OpenRouter
+from clear.interpret.openrouter import ModelError, OpenRouter
 from clear.interpret.points import AUDIO_UNREADABLE
 from clear.interpret.queue import (
     BACKOFF,
@@ -125,7 +125,7 @@ class Run:
         cycle: Cycle | None = None,
     ) -> str:
         s = s or self.settings()
-        loop.mark_new(self.holdings, s, now or datetime.now(UTC))
+        loop.mark_new(self.holdings, s, now or datetime.now(UTC), audit=self.audit)
         or_ = self.client(s)
         try:
             return interpret_cycle(
@@ -1318,7 +1318,7 @@ def _status(run: Run) -> str:
 def test_i2_running_only_when_an_item_is_due(run: Run) -> None:
     assert _status(run) == "idle"
     item = run.add()
-    loop.mark_new(run.holdings, run.settings(), datetime.now(UTC))
+    loop.mark_new(run.holdings, run.settings(), datetime.now(UTC), audit=run.audit)
     assert _status(run) == "running"
     # Parked a day: the read point switched off for a photo.
     run.cycle()
@@ -1375,3 +1375,160 @@ def test_i2_a_valid_start_moment_is_left_as_it_is(run: Run) -> None:
     before = load_settings(run.ops).interpret_from
     start_stores(run.cfg)
     assert load_settings(run.ops).interpret_from == before
+
+
+# --- the word list is a second net on every source text (final review I1, FR-16.8) ---------
+
+DISCLOSURE = "Made-up voice note. Some days I want to die. Made-up end."
+
+
+def _word_flags(run: Run, item_id: str) -> list[tuple[str, str]]:
+    rows = run.holdings.execute(
+        "SELECT kind, source FROM item_flag WHERE item_id = ? ORDER BY source", (item_id,)
+    )
+    return [(r["kind"], r["source"]) for r in rows]
+
+
+def _reading(text: str) -> Reply:
+    return lambda b: chat_reply({"text": text, "language": "en", "confidence": 0.9})
+
+
+def _cap_reached(*args: Any, **kwargs: Any) -> Any:
+    raise ModelError("cap_reached")
+
+
+def _derive_unavailable(run: Run, cause: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Derive cannot run for the item: switched off, refused, the cap reached, or every reply
+    not JSON (no flag_risk in it for risk_in_text to find)."""
+    s = run.settings()
+    if cause == "switched off":
+        run.save(points=s.points | {"derive": replace(s.points["derive"], enabled=False)})
+    elif cause == "refused":
+        run.fake.on["derive"] = status_reply(404)
+    elif cause == "cap reached":
+        monkeypatch.setattr(loop, "derive", _cap_reached)
+    elif cause == "not json":
+        run.fake.on["derive"] = lambda b: chat_reply(content="not json at all")
+
+
+CAUSES = ["switched off", "refused", "cap reached", "not json"]
+
+
+@pytest.mark.parametrize("cause", CAUSES)
+def test_i1_a_transcript_is_checked_whatever_derive_does(
+    run: Run, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    run.fake.on["transcribe"] = _reading(DISCLOSURE)
+    _derive_unavailable(run, cause, monkeypatch)
+    item = run.audio()
+    run.cycle()
+    assert [r["kind"] for r in current_readings(run.holdings, item)] == ["transcript"]
+    assert _word_flags(run, item) == [("risk", "word_list")]
+
+
+@pytest.mark.parametrize("cause", CAUSES)
+def test_i1_photo_text_is_checked_whatever_derive_does(
+    run: Run, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    run.fake.on["read"] = _reading(DISCLOSURE)
+    _derive_unavailable(run, cause, monkeypatch)
+    item = run.image()
+    run.cycle()
+    assert _word_flags(run, item) == [("risk", "word_list")]
+
+
+def test_i1_pdf_text_is_checked_though_its_scan_cannot_be_read(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_pdf(path: Path) -> PdfText:
+        return PdfText(text=DISCLOSURE, pages=2, scanned_pages=1)
+
+    monkeypatch.setattr(loop, "pdf_text", fake_pdf)
+    s = run.settings()
+    run.save(points=s.points | {"read": replace(s.points["read"], enabled=False)})
+    item = run.pdf()
+    run.cycle()
+    row = run.state(item)
+    assert row is not None and row["reason"] == "read is switched off"
+    assert _word_flags(run, item) == [("risk", "word_list")]
+    assert run.rec.requests == []
+
+
+def test_i1_scanned_text_is_checked_whatever_derive_does(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_pdf(path: Path) -> PdfText:
+        return PdfText(text="", pages=1, scanned_pages=1)
+
+    monkeypatch.setattr(loop, "pdf_text", fake_pdf)
+    run.fake.on["read"] = _reading(DISCLOSURE)
+    _derive_unavailable(run, "refused", monkeypatch)
+    item = run.pdf()
+    run.cycle()
+    assert _word_flags(run, item) == [("risk", "word_list")]
+
+
+@pytest.mark.parametrize("cause", CAUSES)
+def test_i1_word_text_is_checked_whatever_derive_does(
+    run: Run, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    _derive_unavailable(run, cause, monkeypatch)
+    item = run.docx("Made-up diary page.", "Some days I want to die.")
+    run.cycle()
+    assert _word_flags(run, item) == [("risk", "word_list")]
+
+
+@pytest.mark.parametrize("cause", [*CAUSES, "no cap", "no key", "held"])
+def test_i1_an_imported_note_is_checked_whatever_derive_does(
+    run: Run, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    """Imported notes, the backlog included, never passed the capture's check."""
+    recorded = "2025-06-01T00:00:00.000000Z" if cause == "held" else None
+    item = run.add(DISCLOSURE, recorded_at=recorded)
+    if cause == "no cap":
+        run.save(cap_usd=None)
+    elif cause == "no key":
+        (run.secrets / "openrouter_key").write_text("", encoding="ascii")
+    elif cause != "held":
+        _derive_unavailable(run, cause, monkeypatch)
+    run.worker().cycle(threading.Event())
+    assert _word_flags(run, item) == [("risk", "word_list")]
+    if cause in ("no cap", "no key"):
+        assert run.rec.bodies == [] or all("messages" not in b for b in run.rec.bodies)
+
+
+def test_i1_a_resumed_pass_checks_the_readings_it_kept(run: Run) -> None:
+    item = run.audio()
+    run.fake.on["transcribe"] = _reading(DISCLOSURE)
+    run.fake.on["derive"] = lambda b: (_ for _ in ()).throw(Killed())
+    with pytest.raises(Killed):
+        run.cycle()
+    run.holdings.execute("DELETE FROM item_flag WHERE item_id = ?", (item,))
+    run.fake.on.pop("derive")
+    run.fake.on["transcribe"] = status_reply(500)  # a resumed pass does not transcribe again
+    run.drain(at(15))
+    assert _word_flags(run, item) == [("risk", "word_list")]
+
+
+def test_i1_no_word_list_flag_without_a_match(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    _derive_unavailable(run, "refused", monkeypatch)
+    items = [run.add(), run.audio(), run.image(), run.docx("Made-up diary page.")]
+    run.drain()
+    for item in items:
+        assert _word_flags(run, item) == []
+
+
+def test_i1_the_check_fails_safe(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(text: str) -> bool:
+        raise MemoryError
+
+    monkeypatch.setattr(loop, "matches_risk", broken)
+    item = run.add("Made-up note with nothing in it.")
+    run.cycle()
+    assert _word_flags(run, item) == [("risk", "word_list")]
+
+
+def test_i1_a_locked_item_is_never_checked_or_flagged(run: Run) -> None:
+    run.add(DISCLOSURE, layer="locked")
+    run.worker().cycle(threading.Event())
+    assert run.holdings.execute("SELECT count(*) FROM item_flag").fetchone()[0] == 0

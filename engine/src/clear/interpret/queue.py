@@ -34,24 +34,25 @@ def _marks(values: Collection[object]) -> str:
     return ",".join("?" * len(values))
 
 
-def mark_new(holdings: sqlite3.Connection, s: InterpretSettings, now: datetime) -> int:
+def mark_new(holdings: sqlite3.Connection, s: InterpretSettings, now: datetime) -> list[str]:
     """Give every readable item without a state row one: 'held' if it was recorded before
     `interpret.from`, otherwise 'waiting'. Run at the start of each worker cycle, before any key,
     cap or catalog check (pre-flight F10), so the status counts held and waiting items even while
-    reading is paused. One short write transaction; returns how many rows were added."""
+    reading is paused. One short write transaction; returns the items given a row."""
     layers = _layers(s)
     if not layers:
-        return 0
+        return []
     with write_tx(holdings):
-        cur = holdings.execute(
+        rows = holdings.execute(
             "INSERT INTO interpret_state (item_id, status, updated_at) "  # noqa: S608
             "SELECT i.id, CASE WHEN i.recorded_at < ? THEN 'held' ELSE 'waiting' END, ? "
             f"FROM item i WHERE {_VISIBLE} AND i.layer IN ({_marks(layers)}) "
             "AND i.layer != 'locked' "
-            "AND NOT EXISTS (SELECT 1 FROM interpret_state s WHERE s.item_id = i.id)",
+            "AND NOT EXISTS (SELECT 1 FROM interpret_state s WHERE s.item_id = i.id) "
+            "RETURNING item_id",
             (s.interpret_from, stamp(now), *layers),
-        )
-        return cur.rowcount
+        ).fetchall()
+    return [str(r[0]) for r in rows]
 
 
 def next_item(

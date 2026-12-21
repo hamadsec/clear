@@ -25,6 +25,7 @@ from typing import Literal, cast
 
 from clear.audit import AuditLog
 from clear.db import write_tx
+from clear.help.route import flag_word_list, word_list_flagged
 from clear.interpret.openrouter import Reply
 from clear.interpret.points import BadProposal, risk_in_data
 from clear.interpret.prompts import DERIVE_TAG, fence_escapes
@@ -676,6 +677,22 @@ def record_risk(
         if not ok:
             return False
         _flag(conn, item_id, "risk", None)
+    return True
+
+
+def record_word_list(conn: sqlite3.Connection, audit: AuditLog, *, item_id: str) -> bool:
+    """Raise the item's word-list risk flag: a source text of it (its own text, a transcript,
+    a photo's or a file's text) matched the word list (final review I1). True if the item now
+    has that flag; False if it is gone, pending or locked. Nothing is written, and no audit line,
+    when it already has it."""
+    if word_list_flagged(conn, item_id):
+        return True
+    audit.append(actor=AUDIT_ACTOR, purpose=PURPOSE, op="interpret.risk", item_id=item_id)
+    with write_tx(conn):
+        ok, _ = _item_text(conn, item_id)
+        if not ok:
+            return False
+        flag_word_list(conn, item_id)
     return True
 
 

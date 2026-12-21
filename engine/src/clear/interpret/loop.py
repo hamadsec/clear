@@ -32,8 +32,14 @@ transaction; a reinterpretation's next pass supersedes them (F8), and a revert u
 
 A sign of risk is never lost (FR-16.8): a reply outside the vocabulary is recorded with
 `record_bad_proposal`, and a reply cut short with `record_risk`, before anything else is done
-with the error. Nothing in this module writes content to ops, the audit log or stderr: only
-counts, identifiers, kinds, fixed sentences and exception class names.
+with the error. And the word list is a second net that needs no model (final review I1): every
+source text is checked as soon as it exists, before any model is called for it or the reading
+can pause: an item's own text (an imported note, the backlog included) when it is first marked,
+even while reading is paused, and again when it is taken; a code reading of a PDF or Word file
+as soon as it is made; a photo's text or a transcript as soon as it comes back.
+
+Nothing in this module writes content to ops, the audit log or stderr: only counts,
+identifiers, kinds, fixed sentences and exception class names.
 """
 
 import hashlib
@@ -53,12 +59,15 @@ from clear.artifacts import ArtifactDamaged, ArtifactMissing, ArtifactStore
 from clear.audit import AuditLog
 from clear.config import Config
 from clear.db import write_tx
+from clear.help.route import matches_risk
+from clear.interpret import queue
 from clear.interpret.apply import (
     apply_proposal,
     current_readings,
     record_bad_proposal,
     record_reading,
     record_risk,
+    record_word_list,
 )
 from clear.interpret.catalog import refresh_catalog
 from clear.interpret.openrouter import SENTENCES, ModelError, OpenRouter, Reply, Transport
@@ -76,7 +85,7 @@ from clear.interpret.points import (
     read_scan,
     transcribe,
 )
-from clear.interpret.queue import BACKOFF, MAX_ATTEMPTS, mark_new, next_item, stamp
+from clear.interpret.queue import BACKOFF, MAX_ATTEMPTS, next_item, stamp
 from clear.interpret.readers import (
     NO_READER,
     PAGES_CUT,
@@ -157,6 +166,44 @@ Result = Literal["did_one", "idle", "paused"]
 def _say(text: str) -> None:
     """One line on stderr: a fixed sentence and at most an exception's class name."""
     print(text, file=sys.stderr)
+
+
+def _risky(text: str) -> bool:
+    """The word-list check, fail-safe as the capture's is: if it cannot run, the text counts
+    as a match, since an unneeded help card costs less than a missed disclosure (FR-16.8).
+    Bounded memory: the matcher reads the text piece by piece."""
+    try:
+        return matches_risk(text)
+    except Exception as e:
+        _say(f"The word-list check could not run ({type(e).__name__}); treated as a match.")
+        return True
+
+
+def check_words(
+    holdings: sqlite3.Connection, audit: AuditLog, item_id: str, text: str | None
+) -> None:
+    """Raise the item's word-list risk flag if `text` matches (final review I1)."""
+    if text and _risky(text):
+        record_word_list(holdings, audit, item_id=item_id)
+
+
+def mark_new(
+    holdings: sqlite3.Connection, s: InterpretSettings, now: datetime, *, audit: AuditLog
+) -> list[str]:
+    """`queue.mark_new`, then the word list over the own text of each item it marked: typed
+    notes and imported ones, held or waiting. Run before any key, cap or catalog check, so an
+    imported disclosure shows the route to help even while reading is paused or switched off.
+    Locked items are never marked. One item's text is held at a time."""
+    marked = queue.mark_new(holdings, s, now)
+    for item_id in marked:
+        row = holdings.execute(
+            "SELECT o.text FROM original o JOIN item i ON i.id = o.item_id "  # noqa: S608
+            f"WHERE o.item_id = ? AND o.text IS NOT NULL AND {_VISIBLE} AND i.layer != 'locked'",
+            (item_id,),
+        ).fetchone()
+        if row is not None:
+            check_words(holdings, audit, item_id, row["text"])
+    return marked
 
 
 @dataclass
@@ -411,11 +458,17 @@ class _Job:
             if item.text is None:
                 raise NotReadable(NO_TEXT)
             sources: list[Source] = [(None, item.text)]
+            self._check_words(item.text)
         else:
-            sources = (self._this_pass() if row["step"] == "derive" else []) or self._read(
-                item, plan
-            )
+            sources = self._this_pass() if row["step"] == "derive" else []
+            for _, text in sources:
+                self._check_words(text)
+            sources = sources or self._read(item, plan)  # `_read` checks each text it makes
         self._derive(item, sources)
+
+    def _check_words(self, text: str) -> None:
+        """The word list over one source text, before any model is called for it."""
+        check_words(self.holdings, self.audit, self.item_id, text)
 
     def _this_pass(self) -> list[Source]:
         """The readings a pass already made (pre-flight F8: a pass that finds step 'derive' does
@@ -489,6 +542,7 @@ class _Job:
         digest = item.artifact_digest
         if plan == "pdf":
             pdf = pdf_text(self._verified(item))
+            self._check_words(pdf.text)  # before the scan, which may be switched off or refused
             if pdf.pages > PDF_MAX_PAGES:  # a page cut, not any cut (Task 5 review M2)
                 self.notes.append(PAGES_CUT)
             elif pdf.truncated:
@@ -501,11 +555,14 @@ class _Job:
                 out, reply = read_scan(
                     self.or_, item_id=item.id, digest=digest, pdf=data, pages=pdf.pages
                 )
+                del data
+                self._check_words(out.text)
                 # Recorded first: the scan covers the whole file, so a pass that stops between
                 # the two records resumes from it and nothing on the scanned pages is lost.
                 records.insert(0, _judged("scan-text", out, reply, pdf.pages))
         elif plan == "docx":
             text, cut = docx_read(self._verified(item))
+            self._check_words(text)
             if cut:
                 self.notes.append(TEXT_CUT)
             if text.strip():
@@ -516,6 +573,8 @@ class _Job:
             out, reply = read_image(
                 self.or_, item_id=item.id, digest=digest, data=data, media_type=item.media_type
             )
+            del data  # the file's bytes are not kept past the send (Task 11 carry)
+            self._check_words(out.text)
             records.append(_judged("image-text", out, reply))
         elif plan == "transcribe":
             fmt = audio_format(item.media_type)  # a format no model takes waits (carry 5)
@@ -524,6 +583,8 @@ class _Job:
             out, reply = transcribe(
                 self.or_, item_id=item.id, digest=digest, audio=data, audio_format=fmt
             )
+            del data
+            self._check_words(out.text)
             records.append(_judged("transcript", out, reply))
         if not records:
             raise NotReadable(NO_TEXT)
@@ -833,7 +894,8 @@ class Worker:
         except Exception:  # the ops store busy, say (review M4)
             self._record(started, SETTINGS_UNREADABLE, [SETTINGS_BUSY], None)
             return
-        mark_new(self.holdings, s, started)  # before any key, cap or catalog check (F10)
+        # Before any key, cap or catalog check (F10), with the word list over new items' text.
+        mark_new(self.holdings, s, started, audit=self.audit)
         or_ = OpenRouter(
             self.cfg, self.ops, self.audit, s, transport=self.transport, secrets=self.secrets
         )
