@@ -582,3 +582,39 @@ def test_settings_read_match_load_settings(client: TestClient, cfg: Config) -> N
 
 def test_ir_8_published_contract_matches_the_code() -> None:
     assert json.loads(Path("engine/openapi.json").read_text()) == create_app(Config()).openapi()
+
+
+# --- 0.3.1: one bad value leaves out one fact; a forbidden operation rejects the reply -------
+
+
+def test_one_bad_amount_among_good_facts_applies_the_rest(
+    client: TestClient, worker_once: WorkerOnce
+) -> None:
+    item = _capture(client)
+    vague = wire_fact(type="amount", quote="Lasku", value="Lasku")  # the amount left null
+    worker_once.fake.on["derive"] = lambda b: chat_reply(
+        proposal(wire_fact(type="person", quote="Aino Virtanen"), vague, wire_fact(quote="Tampere"))
+    )
+    worker_once()
+    body = _get(client, item)
+    assert _values(body) == ["Aino Virtanen", "Tampere"]
+    (p,) = body["proposals"]
+    assert p["status"] == "applied"
+    assert str(p["reason"]).startswith("1 fact was left out because its value broke a rule")
+    assert body["state"] == "done"
+
+
+def test_a_forbidden_operation_among_good_facts_rejects_the_whole_reply(
+    client: TestClient, worker_once: WorkerOnce
+) -> None:
+    item = _capture(client)
+    forbidden = wire_flag("flag_risk", "Tampere") | {"op": "set_layer"}
+    worker_once.fake.on["derive"] = lambda b: chat_reply(
+        proposal(wire_fact(type="person", quote="Aino Virtanen"), forbidden)
+    )
+    worker_once()
+    body = _get(client, item)
+    assert _values(body) == []
+    (p,) = body["proposals"]
+    assert p["status"] == "rejected"
+    assert str(p["reason"]).startswith("the reply did not match derive/1")

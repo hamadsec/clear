@@ -793,8 +793,12 @@ def _interpret_try(point: str, file: str) -> int:
                         _try_result(point, e.reply, {"check": e.reason, "reply": e.reply.data})
                         return 0
                     try:
-                        check(p, source=text, offset=0)
-                        verdict = "every operation passes the code's rules"
+                        left_out = check(p, source=text, offset=0).reason
+                        verdict = (
+                            "every operation passes the code's rules"
+                            if left_out is None
+                            else f"applied without what was left out: {left_out}"
+                        )
                     except Rejected as e:
                         verdict = f"rejected: {e.reason}"
                     _try_result(

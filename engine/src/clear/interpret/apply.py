@@ -2,7 +2,10 @@
 
 A model proposes; this module decides. `check` holds the rules: every quote must be found in
 the text the model was given, exactly (after Unicode NFC and white-space folding), and every
-value must pass its type's rule. One failure rejects the whole proposal; nothing is repaired.
+value must pass its type's rule. A fact whose value breaks its own rule is left out alone and
+counted in the proposal's reason (0.3.1); every rule that guards against injected text (a quote
+not found, the same fact twice, too many operations; and, before this, anything outside the
+vocabulary) still rejects the whole proposal. Nothing is repaired.
 `apply_proposal` then writes facts, flags and change rows in one `write_tx`, for one visible,
 unlocked item only.
 
@@ -72,6 +75,31 @@ class Rejected(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class _BadValue(Rejected):
+    """A fact's value breaks its own type's rule: that fact is left out, not the proposal."""
+
+
+@dataclass(frozen=True)
+class Checked:
+    """What `check` keeps, and a fixed sentence for each fact it left out (never content)."""
+
+    located: list[Located]
+    dropped: tuple[str, ...] = ()
+
+    @property
+    def reason(self) -> str | None:
+        """The facts left out, in plain words, for the proposal's reason; None if none was."""
+        if not self.dropped:
+            return None
+        n = len(self.dropped)
+        if n == 1:
+            return f"1 fact was left out because its value broke a rule ({self.dropped[0]})"
+        return (
+            f"{n} facts were left out because their values broke a rule "
+            f"(the first: {self.dropped[0]})"
+        )
 
 
 def _now() -> str:
@@ -318,17 +346,17 @@ _CURRENCY_CODE = re.compile(r"[A-Z]{3}")
 
 def _fact(op: AddFact, words: str) -> AddFact:
     """The fact as it will be stored: code's parse in place of the model's where it has one,
-    and then the quote's own words as the value. Raises Rejected on a rule broken."""
+    and then the quote's own words as the value. Raises _BadValue on a rule broken."""
     quote = _norm(words)
     update: dict[str, str | None] = {}
     if op.type in ("person", "place"):
         if not _norm(op.value) or _norm(op.value).casefold() not in quote.casefold():
-            raise Rejected(f"a {op.type}'s value is not in its quote")
+            raise _BadValue(f"a {op.type}'s value is not in its quote")
     elif op.type == "date":
         matched, parsed = _parse_date(quote, op.iso_date)
         iso = _iso_or_none(parsed if matched else op.iso_date)
         if iso is None:
-            raise Rejected("a date needs a real calendar date between 1900 and 2100")
+            raise _BadValue("a date needs a real calendar date between 1900 and 2100")
         update = {"iso_date": iso, "value": words} if matched else {"iso_date": iso}
     elif op.type == "amount":
         code = _parse_amount(quote)
@@ -336,35 +364,41 @@ def _fact(op: AddFact, words: str) -> AddFact:
             update = {"amount": code[0], "currency": code[1], "value": words}
         amount, currency = code or (_ascii_digits(op.amount or ""), op.currency)
         if not amount or _AMOUNT.fullmatch(amount) is None:
-            raise Rejected("an amount must be a decimal number")
+            raise _BadValue("an amount must be a decimal number")
         if currency is not None and _CURRENCY_CODE.fullmatch(currency) is None:
-            raise Rejected("a currency must be three capital letters")
+            raise _BadValue("a currency must be three capital letters")
         update.setdefault("amount", amount)  # stored in ASCII digits
     value = update.get("value") or op.value
     if update == {k: getattr(op, k) for k in update}:
         update = {}
     if not value.strip():
-        raise Rejected("a fact's value is empty")
+        raise _BadValue("a fact's value is empty")
     if len(value) > VALUE_MAX:
-        raise Rejected(f"a fact's value is longer than {VALUE_MAX} characters")
+        raise _BadValue(f"a fact's value is longer than {VALUE_MAX} characters")
     return op.model_copy(update=update) if update else op
 
 
-def check(p: DeriveProposal, *, source: str, offset: int) -> list[Located]:
-    """Every operation located and checked, or Rejected for the first that breaks a rule
-    (CON-5.11). `source` is the text exactly as the model was given it; `offset` is where it
-    begins in the item's text, so the spans returned are absolute. The shape is Pydantic's."""
+def check(p: DeriveProposal, *, source: str, offset: int) -> Checked:
+    """Every operation located and checked (CON-5.11). A fact whose value breaks its type's
+    rule is left out and named in `dropped`; any other broken rule raises Rejected for the
+    whole proposal. `source` is the text exactly as the model was given it; `offset` is where
+    it begins in the item's text, so the spans returned are absolute. The shape is Pydantic's."""
     if len(p.operations) > MAX_OPERATIONS:
         raise Rejected(f"more than {MAX_OPERATIONS} operations")
     finder = _Finder(source)  # once: up to 200 quotes are looked for in it
     out: list[Located] = []
+    dropped: list[str] = []
     seen: set[tuple[str, str, int, int]] = set()
     for n, op in enumerate(p.operations, 1):
         try:
             occurrence = op.occurrence if isinstance(op, AddFact) else 1
             start, end = finder.find(op.quote, occurrence)
             if isinstance(op, AddFact):
-                op = _fact(op, source[start:end])
+                try:
+                    op = _fact(op, source[start:end])
+                except _BadValue as e:
+                    dropped.append(f"operation {n}: {e.reason}")
+                    continue
                 key = (op.type, op.value, start, end)
                 if key in seen:
                     raise Rejected("the same fact is proposed twice")
@@ -372,7 +406,7 @@ def check(p: DeriveProposal, *, source: str, offset: int) -> list[Located]:
         except Rejected as e:
             raise Rejected(f"operation {n}: {e.reason}") from None
         out.append(Located(op, offset + start, offset + end))
-    return out
+    return Checked(out, tuple(dropped))
 
 
 # --- writing ---------------------------------------------------------------------------------
@@ -513,6 +547,8 @@ def apply_proposal(
     - `proposal_id` already stored: its status, unchanged (CON-5.12).
     - Rejected by a rule: a `rejected` proposal with its reason and no fact; a `flag_risk` in
       it still raises the item's risk flag (FR-16.8).
+    - A fact whose value breaks its own rule is left out alone; the proposal is applied with
+      the rest, and its reason says how many facts were left out (0.3.1).
     - Otherwise "applied": if `supersede_before`, the item's earlier interpretation is first
       superseded (pre-flight F8), keeping `keep_reading_ids` and this proposal's reading; then
       each fact with a `change` row (judgement, this proposal), and each flag.
@@ -522,9 +558,10 @@ def apply_proposal(
     The audit line is appended first, as an attempt, outside the holdings transaction."""
     audit.append(actor=AUDIT_ACTOR, purpose=PURPOSE, op="interpret.apply", item_id=item_id)
     try:
-        located, reason = check(p, source=source, offset=offset), None
+        checked = check(p, source=source, offset=offset)
+        located, reason, dropped = checked.located, None, checked.reason
     except Rejected as e:
-        located, reason = [], e.reason
+        located, reason, dropped = [], e.reason, None
     with write_tx(conn):
         ok, text = _item_text(conn, item_id)
         if not ok:
@@ -567,7 +604,7 @@ def apply_proposal(
             chunk=chunk,
             reply=reply,
             status="applied",
-            reason=None,
+            reason=dropped,  # the facts left out for a bad value, in plain words, or None
             language=p.language,
         )
         now = _now()

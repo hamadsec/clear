@@ -887,3 +887,7 @@ def test_the_derive_estimate_covers_reasoning(env: Env) -> None:
     (call,) = env.calls()
     assert call["cost_basis"] == "estimated"
     assert call["cost_usd"] == pytest.approx(expected)
+
+
+def test_derive_prompt_says_to_leave_out_vague_amounts_and_dates() -> None:
+    assert "Leave out any amount or date you cannot state exactly" in prompts.DERIVE_PROMPT
