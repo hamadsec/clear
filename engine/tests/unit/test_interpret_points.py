@@ -881,9 +881,7 @@ def test_the_derive_estimate_covers_reasoning(env: Env) -> None:
     assert "max_tokens" not in body["reasoning"]  # one budget for reasoning and answer
     sent = sum(len(m["content"]) for m in body["messages"])
     row = env.ops.execute("SELECT prompt_usd, completion_usd FROM model_catalog").fetchone()
-    expected = (
-        sent / 3 * row["prompt_usd"] + points.DERIVE_MAX_TOKENS * row["completion_usd"]
-    )
+    expected = sent / 3 * row["prompt_usd"] + points.DERIVE_MAX_TOKENS * row["completion_usd"]
     (call,) = env.calls()
     assert call["cost_basis"] == "estimated"
     assert call["cost_usd"] == pytest.approx(expected)
