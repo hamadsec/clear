@@ -249,7 +249,13 @@ docker compose exec worker python -c "open('/tmp/sample.txt', 'w').write('A made
 docker compose exec worker python -m clear interpret try --point derive --file /tmp/sample.txt
 ```
 
+In Git Bash on Windows, put `MSYS_NO_PATHCONV=1` in front of each of these two commands (for example `MSYS_NO_PATHCONV=1 docker compose exec worker ...`). Otherwise Git Bash turns `/tmp/sample.txt` into a Windows path before Docker sees it.
+
 `try` makes one real call, which counts against your monthly limit, and prints what came back. Nothing it returns is kept. `--point read` takes a picture or a PDF, and `--point transcribe` a sound file.
+
+The `check` line says what Clear's own rules make of the reply. If a fact's value breaks its rule (for example an amount with no number), that fact is left out and the line says how many were. The other facts are kept. A reply that tries anything outside what Clear allows is refused whole.
+
+Clear asks each reasoning model to reason lightly: "low", or the nearest effort the model lists in OpenRouter's model list. Reasoning is paid as output, so a model left on its own default can spend the whole answer budget thinking.
 
 ### Let the held items be read
 
@@ -270,6 +276,8 @@ Open `/v1/interpretation` at your Clear address (for example `https://<your-name
 - **failed**: tried and could not be read, with the kind of error.
 
 The status line says **off** when nothing can be read (for example "off: no key"), and **paused** when reading stopped for a reason you can fix: no monthly limit set, the limit reached, a key refused, the account out of credit, or a setting damaged.
+
+After you change a setting, the status line can take up to a minute to catch up. It shows what the worker found on its last round, and the worker goes round once a minute.
 
 ### See one item's interpretation, and undo it
 
