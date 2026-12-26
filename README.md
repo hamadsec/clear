@@ -17,7 +17,7 @@ Clear is a single-user, self-hosted, open-source "second brain". You capture not
 
 ## Status
 
-> **Early development.** **v0.3.0** can be installed: see [docs/install.md](docs/install.md). You can capture text, photos and voice notes from your phone, and import a folder you already keep (notes, documents, photos), checked file by file and undoable as a unit. Clear stores them, keeps a record of every change and backs them up, encrypted. With an OpenRouter key and a monthly limit you set, Clear can read what it holds and note dates, amounts, people, places and commitments, each with its source words; every interpretation can be undone. Nothing locked is ever sent. There is no screen yet to search or browse what it found. The install has been tried on Windows with Docker Desktop only. No dates are promised.
+> **Early development.** **v0.3.1** can be installed: see [docs/install.md](docs/install.md). You can capture text, photos and voice notes from your phone, and import a folder you already keep (notes, documents, photos), checked file by file and undoable as a unit. Clear stores them, keeps a record of every change and backs them up, encrypted. With an OpenRouter key and a monthly limit you set, Clear can read what it holds and note dates, amounts, people, places and commitments, each with its source words; every interpretation can be undone. Nothing locked is ever sent. There is no screen yet to search or browse what it found. The install has been tried on Windows with Docker Desktop only. No dates are promised.
 
 ## How it works
 

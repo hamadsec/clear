@@ -22,7 +22,7 @@ def test_con_3_8_everything_needs_a_session(anon: TestClient) -> None:
 
 def test_health_and_meta_need_no_session(anon: TestClient) -> None:
     assert anon.get("/v1/health").json() == {"ok": True}
-    assert anon.get("/v1/meta").json() == {"contract": "1.0", "engine": "0.3.0"}
+    assert anon.get("/v1/meta").json() == {"contract": "1.0", "engine": "0.3.1"}
 
 
 def test_not_set_up_is_said_plainly(fresh_anon: TestClient) -> None:

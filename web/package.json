@@ -1,6 +1,6 @@
 {
   "name": "clear-web",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "license": "AGPL-3.0-only",
   "description": "Clear's web page. Phase 1: a stand-in sign-in and capture page, replaced whole in Phase 6.",

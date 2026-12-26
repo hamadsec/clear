@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "clear"
-version = "0.3.0"
+version = "0.3.1"
 description = "Clear: a single-user, self-hosted second brain."
 requires-python = ">=3.14,<3.15"
 license = "AGPL-3.0-only"

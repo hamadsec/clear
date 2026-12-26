@@ -47,20 +47,20 @@ Commands are for a terminal (PowerShell, Terminal or a Linux shell). Use any fol
 
    ```
    mkdir secrets
-   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.0 > secrets/backup_identity.txt
+   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.1 > secrets/backup_identity.txt
    ```
 
    Windows PowerShell (do not use `>` here: PowerShell 5.1 would save the key in a format the backup cannot read):
 
    ```
    mkdir secrets
-   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.0 | Set-Content -Encoding ascii secrets\backup_identity.txt
+   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.1 | Set-Content -Encoding ascii secrets\backup_identity.txt
    ```
 
    Check the key. This must print a line starting `age1`; an error means the key is bad, so make it again:
 
    ```
-   docker run --rm -v "${PWD}/secrets:/k:ro" --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.0 -y /k/backup_identity.txt
+   docker run --rm -v "${PWD}/secrets:/k:ro" --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.1 -y /k/backup_identity.txt
    ```
 
    (In a macOS or Linux shell use `"$PWD/secrets:/k:ro"`.)
@@ -179,7 +179,7 @@ From version 0.3.0 Clear can read what it holds: the text of a note, the words i
 
 ### The two key files
 
-Clear uses two OpenRouter keys, in `secrets/openrouter_key.txt` (the main key) and `secrets/openrouter_key_2.txt` (the second key, for the embeddings model a later version uses). Both files must exist before Clear starts, and an empty file means "no key". If you installed 0.3.0 from the start, you made them in step 4 of "Install". If you upgraded from 0.2.0, make them as "Upgrade" below says.
+Clear uses two OpenRouter keys, in `secrets/openrouter_key.txt` (the main key) and `secrets/openrouter_key_2.txt` (the second key, for the embeddings model a later version uses). Both files must exist before Clear starts, and an empty file means "no key". If you installed 0.3.0 or later from the start, you made them in step 4 of "Install". If you upgraded from 0.2.0, make them as "Upgrade" below says.
 
 To put a key in, paste it alone on one line into the file with a text editor and run `docker compose restart worker`. Never share these files or put them in a backup folder.
 
@@ -305,7 +305,7 @@ It removes what that proposal added, as a unit, and brings back what it replaced
 
 2. Change `CLEAR_VERSION` in `.env` to the new version.
 3. Download the new version's `compose.yaml` from its [release page](https://github.com/hamadsec/clear/releases) over your old one. Keep your `.env` and `clear.toml`.
-4. **From 0.2.0 to 0.3.0 only:** make the two AI key files before you start, or Clear will not start. In Windows PowerShell: `New-Item secrets\openrouter_key.txt, secrets\openrouter_key_2.txt -ItemType File`. In macOS or Linux: `touch secrets/openrouter_key.txt secrets/openrouter_key_2.txt`. Leave them empty for now if you like; see "Let Clear read what it holds". From 0.3.0 the worker also has a network of its own with a route to the internet, for OpenRouter; nothing else changes on your side.
+4. **From 0.2.0 to 0.3.0 or 0.3.1 only:** make the two AI key files before you start, or Clear will not start. In Windows PowerShell: `New-Item secrets\openrouter_key.txt, secrets\openrouter_key_2.txt -ItemType File`. In macOS or Linux: `touch secrets/openrouter_key.txt secrets/openrouter_key_2.txt`. Leave them empty for now if you like; see "Let Clear read what it holds". From 0.3.0 the worker also has a network of its own with a route to the internet, for OpenRouter; nothing else changes on your side.
 5. Then:
 
    ```
@@ -313,7 +313,7 @@ It removes what that proposal added, as a unit, and brings back what it replaced
    docker compose up -d
    ```
 
-Your data lives in Docker volumes and is kept. If the new version changes how Clear stores items, it first keeps a copy of each database as it was, beside it, named `….db.pre-migration`. After an upgrade to 0.3.0 every item you had is **held** and nothing is read.
+Your data lives in Docker volumes and is kept. If the new version changes how Clear stores items, it first keeps a copy of each database as it was, beside it, named `….db.pre-migration`. After an upgrade from 0.2.0 every item you had is **held** and nothing is read.
 
 ## Restore on a new machine
 
