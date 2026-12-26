@@ -453,6 +453,8 @@ class OpenRouter:
             }
         if plugins:
             body["plugins"] = plugins
+        if (reasoning := self._reasoning(ps)) is not None:
+            body["reasoning"] = reasoning
         sent, data = self._metered(
             point,
             ps,
@@ -501,6 +503,19 @@ class OpenRouter:
             EMBED_REPLY_MAX_BYTES,
         )
         return out, sent.cost_usd
+
+    def _reasoning(self, ps: PointSetting) -> dict[str, Any] | None:
+        """The reasoning control for the point's model, from its catalog row; None when the
+        model takes none (OpenRouter reasoning docs, checked 2026-12-26).
+
+        Reasoning tokens are output tokens: billed as such and counted against `max_tokens`,
+        so the call's estimate (`max_tokens` at the completion price) already covers them.
+        `exclude`: the reasoning text is left out of the reply; it is not used, and it is
+        content. With `require_parameters` a provider that cannot take the control is not
+        chosen, so it is never silently ignored."""
+        row = allowed(self.ops, ps.key_slot, ps.model)
+        effort = row["reasoning_effort"] if row is not None else None
+        return {"effort": effort, "exclude": True} if isinstance(effort, str) else None
 
     def _provider(self) -> dict[str, Any]:
         """The provider policy from settings (owner decision D1), on every request."""

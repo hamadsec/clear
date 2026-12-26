@@ -842,3 +842,48 @@ def test_malformed_text_that_opens_a_risk_flag_errs_toward_risk() -> None:
     assert points.risk_in_text(malformed) == ("",)
     valid = json.dumps(proposal(fact(quote='he wrote {"op": "flag_risk"} there')))
     assert points.risk_in_text(valid[:-3]) == ()
+
+
+# --- 0.3.1: reasoning is bounded by the call's own token budget, and so is its estimate ------
+
+
+@pytest.mark.parametrize("point", ["derive", "read", "transcribe", "choose"])
+def test_every_chat_point_carries_the_reasoning_control(env: Env, point: str) -> None:
+    env.ops.execute("UPDATE model_catalog SET reasoning_effort = 'low'")
+    reply = {"choose": {"chosen": [0]}, "derive": proposal(fact())}.get(point, READING)
+    rec = answering(reply)
+    if point == "read":
+        points.read_image(
+            env.client(rec), item_id=ITEM, digest=DIGEST, data=b"\x89PNG", media_type="image/png"
+        )
+    elif point == "transcribe":
+        points.transcribe(
+            env.client(rec), item_id=ITEM, digest=DIGEST, audio=b"RIFF", audio_format="wav"
+        )
+    elif point == "choose":
+        points.choose(env.client(rec), question="which?", excerpts=["made-up excerpt"])
+    else:
+        run_derive(env, rec)
+    assert rec is not None
+    assert rec.bodies[-1]["reasoning"] == {"effort": "low", "exclude": True}
+
+
+def test_the_derive_estimate_covers_reasoning(env: Env) -> None:
+    """Reasoning tokens are output tokens, billed as such, and count against max_tokens
+    (OpenRouter reasoning docs, 2026-12-26). So the estimate, max_tokens at the completion
+    price, covers them; a cost the provider does not report counts at that estimate."""
+    env.ops.execute("UPDATE model_catalog SET reasoning_effort = 'low'")
+    text = "The insurance costs 412 euros."
+    rec = Recorder(lambda r: chat_reply(proposal(fact()), cost=None))
+    run_derive(env, rec, text)
+    body = rec.bodies[0]
+    assert body["max_tokens"] == points.DERIVE_MAX_TOKENS
+    assert "max_tokens" not in body["reasoning"]  # one budget for reasoning and answer
+    sent = sum(len(m["content"]) for m in body["messages"])
+    row = env.ops.execute("SELECT prompt_usd, completion_usd FROM model_catalog").fetchone()
+    expected = (
+        sent / 3 * row["prompt_usd"] + points.DERIVE_MAX_TOKENS * row["completion_usd"]
+    )
+    (call,) = env.calls()
+    assert call["cost_basis"] == "estimated"
+    assert call["cost_usd"] == pytest.approx(expected)

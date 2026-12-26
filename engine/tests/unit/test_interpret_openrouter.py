@@ -463,3 +463,21 @@ def test_a_deeply_nested_reply_is_not_json(env: Env, where: str) -> None:
     with pytest.raises(ModelError) as e:
         derive(env.client(Recorder(handler)))
     assert e.value.kind == "not_json"
+
+
+# --- 0.3.1: the reasoning control ------------------------------------------------------------
+
+
+def test_the_reasoning_control_is_sent_when_the_model_takes_one(env: Env) -> None:
+    rec = Recorder(ok_chat)
+    derive(env.client(rec))
+    assert "reasoning" not in rec.bodies[0]  # the catalog names no control: none is sent
+    env.ops.execute(
+        "UPDATE model_catalog SET reasoning_effort = 'low' WHERE model = ?", (CHAT_MODEL,)
+    )
+    derive(env.client(rec))
+    body = rec.bodies[1]
+    # Light reasoning, and its text left out of the reply (OpenRouter reasoning docs,
+    # 2026-12-26). require_parameters stays: a provider that cannot take it is not chosen.
+    assert body["reasoning"] == {"effort": "low", "exclude": True}
+    assert body["provider"]["require_parameters"] is True

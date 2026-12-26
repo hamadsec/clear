@@ -25,7 +25,7 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_shipped_ops_migration_applies(tmp_path: Path) -> None:
     c = open_db(tmp_path / "ops.db")
-    assert migrate(c, Store.OPS) == ["0001_init", "0002_models"]
+    assert migrate(c, Store.OPS) == ["0001_init", "0002_models", "0003_reasoning"]
 
 
 def test_migrate_is_idempotent(tmp_path: Path) -> None:
@@ -342,9 +342,22 @@ def test_ops_0002_tables(tmp_path: Path) -> None:
         c.execute("insert into key_status values ('first', 'fine', 't')")
     c.execute(
         "insert into model_catalog values ('first', 'made-up/model', 0.000001, 0.000002, "
-        "'[\"text\"]', 1, 't')"
+        "'[\"text\"]', 1, 't', NULL)"
     )
     assert c.execute("select count(*) from model_call").fetchone()[0] == 1
+
+
+def test_ops_0003_reasoning_effort(tmp_path: Path) -> None:
+    c = open_db(tmp_path / "ops.db")
+    migrate(c, Store.OPS)
+    sql = (
+        "insert into model_catalog (key_slot, model, input_modalities, structured_outputs, "
+        "fetched_at, reasoning_effort) values ('main', ?, '[]', 1, 't', ?)"
+    )
+    c.execute(sql, ("a/b", "low"))
+    c.execute(sql, ("a/c", None))
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute(sql, ("a/d", "lots"))
 
 
 def test_ops_0002_records_when_interpretation_starts(tmp_path: Path) -> None:

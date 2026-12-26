@@ -110,3 +110,42 @@ def test_catalog_with_no_key_marks_the_slot_absent(tmp_path: Path) -> None:
     with pytest.raises(ModelError) as e:
         env.client(rec).list_models("main")
     assert e.value.kind == "no_key"
+
+
+# --- 0.3.1: the reasoning control each model takes -------------------------------------------
+
+
+def _reasoner(mid: str, params: list[str], reasoning: Any = None) -> Any:
+    m = _model(mid, ["text"], ["structured_outputs", *params])
+    return m | ({"reasoning": reasoning} if reasoning is not None else {})
+
+
+def test_catalog_records_the_lightest_reasoning_effort_each_model_takes(env: Env) -> None:
+    """A reasoning model left at its default ('max' for GLM 5.3 Flash, OpenRouter's model
+    list 2026-12-26) used the whole derive budget on a short note (Task 12 step 7)."""
+    glm = {"mandatory": True, "supported_efforts": ["max", "high", "low"], "default_effort": "max"}
+    models = [
+        _reasoner("made-up/glm-like", ["reasoning"], glm),
+        _reasoner("made-up/efforts-unknown", ["reasoning"]),
+        _reasoner("made-up/heavy-only", ["reasoning"], {"supported_efforts": ["xhigh", "high"]}),
+        _reasoner("made-up/minimal", ["reasoning"], {"supported_efforts": ["minimal", "none"]}),
+        _reasoner("made-up/odd", ["reasoning"], {"supported_efforts": "low"}),
+        _reasoner("made-up/no-reasoning-param", [], glm),
+    ]
+
+    def listing(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": models})
+
+    refresh_catalog(env.ops, "main", env.client(Recorder(listing)))
+
+    def effort(mid: str) -> Any:
+        row = allowed(env.ops, "main", mid)
+        assert row is not None
+        return row["reasoning_effort"]
+
+    assert effort("made-up/glm-like") == "low"
+    assert effort("made-up/efforts-unknown") == "low"
+    assert effort("made-up/heavy-only") == "high"
+    assert effort("made-up/minimal") == "minimal"  # never "none": a mandatory model refuses it
+    assert effort("made-up/odd") == "low"
+    assert effort("made-up/no-reasoning-param") is None  # nothing to send, nothing sent

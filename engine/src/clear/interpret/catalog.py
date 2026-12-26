@@ -39,6 +39,27 @@ def _price(value: object) -> float | None:
     return price if math.isfinite(price) and price >= 0 else None
 
 
+# The lightest effort first. "none" is never chosen: a model whose reasoning is mandatory
+# refuses it (OpenRouter reasoning docs, checked 2026-12-26).
+_EFFORTS = ("low", "minimal", "medium", "high", "xhigh", "max")
+
+
+def _reasoning_effort(model: dict[str, Any], params: object) -> str | None:
+    """The effort to send with a call to `model`, or None when it takes no reasoning control.
+
+    A reasoning model left at its own default can spend every output token reasoning: GLM 5.3
+    Flash defaults to "max" and used the whole derive budget on a short note (Task 12 step 7).
+    The lightest effort the model lists is chosen; "low", the docs' common level, when the
+    model list names none."""
+    if not isinstance(params, list) or "reasoning" not in params:
+        return None
+    info = model.get("reasoning")
+    efforts = info.get("supported_efforts") if isinstance(info, dict) else None
+    if not isinstance(efforts, list):
+        return "low"
+    return next((e for e in _EFFORTS if e in efforts), "low")
+
+
 def _row(slot: KeySlot, model: dict[str, Any], fetched_at: str) -> tuple[Any, ...] | None:
     mid = model.get("id")
     pricing = model.get("pricing")
@@ -54,7 +75,17 @@ def _row(slot: KeySlot, model: dict[str, Any], fetched_at: str) -> tuple[Any, ..
         modalities = []
     modalities = [m for m in modalities if isinstance(m, str)]
     structured = isinstance(params, list) and "structured_outputs" in params
-    return (slot, mid, prompt, completion, json.dumps(modalities), int(structured), fetched_at)
+    effort = _reasoning_effort(model, params)
+    return (
+        slot,
+        mid,
+        prompt,
+        completion,
+        json.dumps(modalities),
+        int(structured),
+        fetched_at,
+        effort,
+    )
 
 
 def _upsert_state(ops: sqlite3.Connection, slot: KeySlot, state: str, at: str) -> None:
@@ -95,7 +126,8 @@ def refresh_catalog(ops: sqlite3.Connection, slot: KeySlot, client: OpenRouter) 
         ops.execute("DELETE FROM model_catalog WHERE key_slot = ?", (slot,))
         ops.executemany(
             "INSERT OR REPLACE INTO model_catalog (key_slot, model, prompt_usd, completion_usd, "
-            "input_modalities, structured_outputs, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "input_modalities, structured_outputs, fetched_at, reasoning_effort) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             rows,
         )
         _upsert_state(ops, slot, "ok", fetched_at)
