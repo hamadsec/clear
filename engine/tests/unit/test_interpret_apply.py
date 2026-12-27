@@ -32,7 +32,7 @@ from clear.interpret.apply import (
     supersede,
 )
 from clear.interpret.openrouter import Reply
-from clear.interpret.points import BadProposal
+from clear.interpret.points import BadProposal, parse_proposal
 from clear.interpret.schemas import DeriveProposal
 from clear.items import Item, ItemStore
 from clear.layers import Actor
@@ -1155,3 +1155,62 @@ def test_flags_alone_beside_left_out_facts_do_not_supersede(db: Db) -> None:
     _, old = db.apply(item, proposal(fact("Sam")), source=LUNCH)
     got, _ = db.apply(item, proposal(risk("Lunch"), VAGUE), source=LUNCH, supersede_before=True)
     assert got == "rejected" and db.status(old) == "applied"
+
+
+# --- 0.3.2: a fact whose own field breaks its schema rule is left out alone (e) --------------
+
+
+def wire(*ops: dict[str, Any]) -> DeriveProposal:
+    """A reply as the provider sends it, parsed as the derive point parses it."""
+    return parse_proposal({"vocabulary": "derive/1", "language": "en", "operations": list(ops)})
+
+
+def test_check_leaves_out_a_fact_whose_confidence_is_missing() -> None:
+    unfit = fact("Sam") | {"confidence": None}
+    got = check(wire(fact("Lunch", type="commitment"), unfit, VAGUE), source=LUNCH, offset=0)
+    assert [loc.op.quote for loc in got.located] == ["Lunch"]
+    assert got.dropped == (
+        "operation 2: a fact's confidence is missing or not a number from 0 to 1",
+        "operation 3: an amount must be a decimal number",
+    )
+
+
+@pytest.mark.parametrize(
+    ("bad", "sentence"),
+    [
+        ({"language": "en-GB"}, "a fact's language is missing or not an ISO 639 code"),
+        ({"value": "x" * 301}, "a fact's value is missing or longer than 300 characters"),
+        ({"occurrence": 51}, "a fact's occurrence is not a whole number from 1 to 50"),
+        ({"iso_date": 20270101}, "a fact's iso_date is not text"),
+    ],
+)
+def test_each_own_field_has_a_fixed_sentence(bad: dict[str, Any], sentence: str) -> None:
+    got = check(wire(fact("Sam") | bad), source=LUNCH, offset=0)
+    assert got.located == [] and got.dropped == (f"operation 1: {sentence}",)
+
+
+def test_a_fact_left_out_for_its_fields_must_still_quote_the_content() -> None:
+    hostile = fact("words from outside the content") | {"confidence": 7}
+    with pytest.raises(Rejected, match="operation 2: quote not found in the content"):
+        check(wire(fact("Sam"), hostile), source=LUNCH, offset=0)
+
+
+def test_a_fact_left_out_for_its_fields_applies_the_rest(db: Db) -> None:
+    item = db.item(LUNCH)
+    p = wire(fact("Sam"), fact("Lunch", type="commitment") | {"value": "y" * 301})
+    got, pid = db.apply(item, p, source=LUNCH)
+    assert got == "applied" and [r["value"] for r in db.facts(item)] == ["Sam"]
+    assert _reason(db, pid) == (
+        "1 fact was left out because it broke a rule "
+        "(operation 2: a fact's value is missing or longer than 300 characters)"
+    )
+
+
+def test_a_lone_fact_left_out_for_its_fields_is_rejected(db: Db) -> None:
+    item = db.item(LUNCH)
+    _, old = db.apply(item, proposal(fact("Sam")), source=LUNCH)
+    got, _ = db.apply(
+        item, wire(fact("Lunch") | {"language": None}), source=LUNCH, supersede_before=True
+    )
+    assert got == "rejected" and db.status(old) == "applied"
+

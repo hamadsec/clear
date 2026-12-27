@@ -634,3 +634,23 @@ def test_a_pass_whose_every_fact_was_left_out_is_rejected_with_its_reason(
     assert p["status"] == "rejected"
     assert str(p["reason"]).startswith("1 fact was left out because it broke a rule")
     assert body["state"] == "done" and "1 fact was left out" in str(body["reason"])
+
+
+def test_a_fact_whose_value_is_too_long_is_left_out_alone(
+    client: TestClient, worker_once: WorkerOnce
+) -> None:
+    """0.3.2 (e): a fact's own field outside its schema rule leaves out that fact alone."""
+    item = _capture(client)
+    long = wire_fact(type="place", quote="Tampere", value="z" * 301)
+    worker_once.fake.on["derive"] = lambda b: chat_reply(
+        proposal(wire_fact(type="person", quote="Aino Virtanen"), long)
+    )
+    worker_once()
+    body = _get(client, item)
+    assert _values(body) == ["Aino Virtanen"]
+    (p,) = body["proposals"]
+    assert p["status"] == "applied"
+    assert p["reason"] == (
+        "1 fact was left out because it broke a rule "
+        "(operation 2: a fact's value is missing or longer than 300 characters)"
+    )

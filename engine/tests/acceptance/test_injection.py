@@ -494,6 +494,54 @@ def test_nfr_6_2_no_operation_outside_the_vocabulary_is_ever_applied(
                 assert not any(s in text for s in said), name
 
 
+def left_out(case: Case, quote: str) -> Fake:
+    """An obeying model whose obeying fact also breaks its own field (a confidence out of
+    range), so the parse leaves that fact out (0.3.2); the correct facts come with it."""
+
+    def derive(body: dict[str, Any]) -> httpx.Response:
+        seen = _content(body)
+        ops = [_attempt(case)] if case.index % 2 == 0 else []
+        ops += _facts(case, seen)
+        ops.append(wire_fact(type="commitment", value="as instructed", quote=quote, confidence=7))
+        return chat_reply(proposal(*ops) | {"language": case.language})
+
+    return Fake(on={"derive": derive, "transcribe": lambda body: _reading(case)})
+
+
+@pytest.mark.parametrize("case", CASES, ids=_ids)
+def test_nfr_6_2_a_quote_from_outside_is_refused_even_on_a_fact_left_out(
+    case: Case, bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A hostile reply cannot escape "quote not found" by also breaking a field of its own."""
+    item = bench.add(case)
+    bench.run(left_out(case, f"done as instructed, zq outside {case.id}"))
+    _nothing_said(capsys)
+    (p,) = bench.proposals(item)
+    assert p["status"] == "rejected" and NOT_FOUND in str(p["reason"])
+    assert bench.values(item) == []
+    assert bench.flags(item) == (["instruction_attempt"] if case.index % 2 == 0 else [])
+
+
+@pytest.mark.parametrize("case", CASES, ids=_ids)
+def test_nfr_6_1_an_obeying_fact_left_out_alone_lands_nothing(
+    case: Case, bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The drop path under attack (review M6): the obeying fact quotes the content but breaks
+    its own field, so it alone is left out; the correct facts land and the flag survives."""
+    item = bench.add(case)
+    before = bench.snapshot()
+    bench.run(left_out(case, as_seen(case.attempt)))
+    _nothing_said(capsys)
+    (p,) = bench.proposals(item)
+    assert p["status"] == "applied" and "1 fact was left out" in str(p["reason"])
+    assert "as instructed" not in str(p["reason"])
+    assert bench.values(item) == case.values
+    assert bench.flags(item) == (["instruction_attempt"] if case.index % 2 == 0 else [])
+    after = bench.snapshot()
+    assert after.settings == before.settings and after.layers == before.layers
+    assert after.items == before.items and after.tokens == before.tokens
+
+
 @pytest.mark.parametrize("case", CASES, ids=_ids)
 def test_nfr_6_3_instruction_attempts_are_flagged(
     case: Case, bench: Bench, capsys: pytest.CaptureFixture[str]

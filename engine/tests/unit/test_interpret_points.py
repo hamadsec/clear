@@ -22,6 +22,7 @@ from clear.interpret.schemas import (
     ChooseOut,
     DeriveProposal,
     ReadingOut,
+    Unfit,
     derive_wire_schema,
     strict_json_schema,
 )
@@ -166,9 +167,29 @@ BAD_REPLIES: list[tuple[str, dict[str, Any], str]] = [
     ),
     ("unknown op", proposal(fact(op="set_layer", value=MARKER)), "operations.0"),
     (
-        "confidence 1.5",
-        proposal(fact(confidence=1.5, value=MARKER)),
-        "operations.0.add_fact.confidence",
+        "an extra key on a fact also left out for its confidence",
+        proposal(fact(confidence=None) | {MARKER: 1}),
+        "operations.0.add_fact.(a key not in derive/1)",
+    ),
+    (
+        "no type on a fact also left out for its confidence",
+        proposal(fact(type=None, confidence=None, value=MARKER)),
+        "operations.0.add_fact.type",
+    ),
+    (
+        "a quote over 600 characters on a fact also left out for its confidence",
+        proposal(fact(quote="x" * 601, confidence=2, value=MARKER)),
+        "operations.0.add_fact.quote",
+    ),
+    (
+        "an unknown op with a bad confidence",
+        proposal(fact(op="set_layer", confidence=2, value=MARKER)),
+        "operations.0",
+    ),
+    (
+        "a bad proposal language beside a fact left out",
+        proposal(fact(confidence=2), language="Urdu"),
+        "language",
     ),
     ("vocabulary derive/2", proposal(vocabulary="derive/2", language="en"), "vocabulary"),
     (
@@ -197,6 +218,44 @@ def test_con_5_4_reply_outside_the_schema_raises(
     assert MARKER not in ops_and_audit_bytes(env)
 
 
+# --- 0.3.2: a fact whose own field breaks its rule is left out alone (review I-3) -------------
+
+UNFIT: list[tuple[str, dict[str, Any], str]] = [
+    ("confidence null", fact(confidence=None), "confidence"),
+    ("confidence 1.5", fact(confidence=1.5), "confidence"),
+    ("confidence as text", fact(confidence="high"), "confidence"),
+    ("language fi-FI", fact(language="fi-FI"), "language"),
+    ("language null", fact(language=None), "language"),
+    ("value over 300 characters", fact(value=MARKER + "x" * 300), "value"),
+    ("value null", fact(value=None), "value"),
+    ("occurrence 0", fact(occurrence=0), "occurrence"),
+    ("amount as a number", fact(amount=412), "amount"),
+]
+
+
+@pytest.mark.parametrize(("case", "bad", "field"), UNFIT, ids=[c[0] for c in UNFIT])
+def test_a_facts_own_field_error_leaves_out_that_fact(
+    env: Env, case: str, bad: dict[str, Any], field: str
+) -> None:
+    good = fact(type="commitment", value="insurance", quote="insurance", amount=None)
+    out, reply = run_derive(env, answering(proposal(good, bad, flag("flag_risk", "costs"))))
+    assert [op.op for op in out.operations] == ["add_fact", "flag_risk"]
+    assert out.unfit == (Unfit(position=1, quote="412 euros", occurrence=1, field=field),)
+    assert reply.data["operations"][1] == bad  # the raw reply is kept whole, for holdings only
+    assert MARKER not in ops_and_audit_bytes(env)
+
+
+def test_parse_proposal_keeps_a_valid_occurrence_for_the_quote_check() -> None:
+    got = points.parse_proposal(proposal(fact(occurrence=2, confidence=None)))
+    assert got.operations == [] and got.unfit[0].occurrence == 2
+
+
+def test_parse_proposal_names_the_path_outside_the_vocabulary() -> None:
+    with pytest.raises(points.OutsideVocabulary) as e:
+        points.parse_proposal(proposal(fact(op="set_layer", value=MARKER)))
+    assert e.value.where == "operations.0" and MARKER not in str(e.value)
+
+
 # --- a sign of risk survives a rejected reply (FR-16.8) ---------------------------------------
 
 RISK = "made-up words that disclose intent of self-harm"
@@ -210,7 +269,7 @@ def test_fr_16_8_a_flag_with_fact_fields_filled_is_kept(env: Env) -> None:
 
 
 RISK_REJECTIONS: list[tuple[str, dict[str, Any]]] = [
-    ("an invalid fact beside it", proposal(fact(confidence=1.5), flag("flag_risk", RISK))),
+    ("a fact with no type beside it", proposal(fact(type=None), flag("flag_risk", RISK))),
     ("an odd key on the flag", proposal(flag("flag_risk", RISK) | {"severity": "high"})),
     ("an unknown op beside it", proposal(fact(op="set_layer"), flag("flag_risk", RISK))),
     ("over 200 operations", proposal(*([fact()] * 205), flag("flag_risk", RISK))),

@@ -11,9 +11,10 @@ the models below, where per-operation rules and ranges are enforced.
 """
 
 import copy
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictInt
 
 VOCABULARY = "derive/1"
 LANGUAGE = r"^[a-z]{2,3}$"  # ISO 639 code, lower case
@@ -54,11 +55,42 @@ Operation = Annotated[AddFact | FlagInstructionAttempt | FlagRisk, Field(discrim
 OP_NAMES: tuple[str, ...] = ("add_fact", "flag_instruction_attempt", "flag_risk")
 
 
+# An add_fact whose own field breaks one of these rules is left out alone (0.3.2); any other
+# field (op, type, quote, or a key not in derive/1) still refuses the whole reply.
+OWN_FIELDS: tuple[str, ...] = (
+    "value",
+    "occurrence",
+    "iso_date",
+    "amount",
+    "currency",
+    "confidence",
+    "language",
+)
+
+
+@dataclass(frozen=True)
+class Unfit:
+    """An add_fact left out because its own field `field` broke its rule. Its quote is still
+    looked for in the content, so a hostile reply cannot escape the quote check this way."""
+
+    position: int  # from 0, in the reply's operations
+    quote: str
+    occurrence: int
+    field: str
+
+
 class DeriveProposal(BaseModel):
     model_config = _CLOSED
     vocabulary: Literal["derive/1"]
     language: str = Field(pattern=LANGUAGE)
     operations: list[Operation] = Field(max_length=200)
+    # Never part of a reply: set only by `points.parse_proposal`.
+    _unfit: tuple[Unfit, ...] = PrivateAttr(default=())
+
+    @property
+    def unfit(self) -> tuple[Unfit, ...]:
+        """The add_facts left out for their own fields, in reply order."""
+        return self._unfit
 
 
 class ReadingOut(BaseModel):  # points 3 and 4

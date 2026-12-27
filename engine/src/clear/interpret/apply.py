@@ -2,10 +2,11 @@
 
 A model proposes; this module decides. `check` holds the rules: every quote must be found in
 the text the model was given, exactly (after Unicode NFC and white-space folding), and every
-value must pass its type's rule. A fact whose value breaks its own rule is left out alone and
-counted in the proposal's reason (0.3.1); every rule that guards against injected text (a quote
-not found, the same fact twice, too many operations; and, before this, anything outside the
-vocabulary) still rejects the whole proposal. Nothing is repaired.
+value must pass its type's rule. A fact whose value breaks its own rule, or whose own field
+broke its schema rule (0.3.2), is left out alone and counted in the proposal's reason (0.3.1),
+and if no fact is left the proposal is rejected (0.3.2). Every rule that guards against
+injected text (a quote not found, the same fact twice, too many operations; and, before this,
+anything outside the vocabulary) still rejects the whole proposal. Nothing is repaired.
 `apply_proposal` then writes facts, flags and change rows in one `write_tx`, for one visible,
 unlocked item only.
 
@@ -343,6 +344,18 @@ def _parse_amount(quote: str) -> tuple[str, str] | None:
 
 # --- the rules -------------------------------------------------------------------------------
 
+# Why an add_fact was left out for one of its own fields (0.3.2): fixed sentences chosen by the
+# field's name alone, never Pydantic's message, which carries the reply (pre-flight F4).
+_OWN_FIELD_RULES = {
+    "value": f"a fact's value is missing or longer than {VALUE_MAX} characters",
+    "occurrence": "a fact's occurrence is not a whole number from 1 to 50",
+    "iso_date": "a fact's iso_date is not text",
+    "amount": "a fact's amount is not text",
+    "currency": "a fact's currency is not text",
+    "confidence": "a fact's confidence is missing or not a number from 0 to 1",
+    "language": "a fact's language is missing or not an ISO 639 code",
+}
+
 _AMOUNT = re.compile(r"-?[0-9]{1,12}(\.[0-9]{1,4})?")
 _CURRENCY_CODE = re.compile(r"[A-Z]{3}")
 
@@ -383,16 +396,30 @@ def _fact(op: AddFact, words: str) -> AddFact:
 
 def check(p: DeriveProposal, *, source: str, offset: int) -> Checked:
     """Every operation located and checked (CON-5.11). A fact whose value breaks its type's
-    rule is left out and named in `dropped`; any other broken rule raises Rejected for the
-    whole proposal. `source` is the text exactly as the model was given it; `offset` is where
-    it begins in the item's text, so the spans returned are absolute. The shape is Pydantic's."""
-    if len(p.operations) > MAX_OPERATIONS:
+    rule, or that the parse left out for one of its own fields (`p.unfit`), is left out and
+    named in `dropped`, numbered by its place in the reply; any other broken rule, including a
+    left-out fact's quote not found, raises Rejected for the whole proposal. `source` is the
+    text exactly as the model was given it; `offset` is where it begins in the item's text, so
+    the spans returned are absolute. The shape is Pydantic's."""
+    unfit = {u.position: u for u in p.unfit}
+    total = len(p.operations) + len(unfit)
+    if total > MAX_OPERATIONS:
         raise Rejected(f"more than {MAX_OPERATIONS} operations")
     finder = _Finder(source)  # once: up to 200 quotes are looked for in it
     out: list[Located] = []
     dropped: list[str] = []
     seen: set[tuple[str, str, int, int]] = set()
-    for n, op in enumerate(p.operations, 1):
+    kept = iter(p.operations)
+    for n in range(1, total + 1):
+        if (u := unfit.get(n - 1)) is not None:
+            # Left out for its own field, but its quote must still be in the content (0.3.2).
+            try:
+                finder.find(u.quote, u.occurrence)
+            except Rejected as e:
+                raise Rejected(f"operation {n}: {e.reason}") from None
+            dropped.append(f"operation {n}: {_OWN_FIELD_RULES[u.field]}")
+            continue
+        op = next(kept)
         try:
             occurrence = op.occurrence if isinstance(op, AddFact) else 1
             start, end = finder.find(op.quote, occurrence)

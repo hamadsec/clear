@@ -18,10 +18,12 @@ from clear.interpret.catalog import allowed
 from clear.interpret.openrouter import Blob, ModelError, OpenRouter, Reply
 from clear.interpret.schemas import (
     KNOWN_NAMES,
+    OWN_FIELDS,
     VOCABULARY,
     ChooseOut,
     DeriveProposal,
     ReadingOut,
+    Unfit,
     derive_wire_schema,
     from_wire,
     strict_json_schema,
@@ -305,6 +307,67 @@ def _path(loc: tuple[int | str, ...]) -> str:
 # --- point 1: derive -------------------------------------------------------------------------
 
 
+class OutsideVocabulary(Exception):
+    """A reply outside 'derive/1'. `where` is a field path, never a value (pre-flight F4)."""
+
+    def __init__(self, where: str) -> None:
+        super().__init__(where)
+        self.where = where
+
+
+def _own_field(loc: tuple[int | str, ...], kind: str) -> tuple[int, str] | None:
+    """(position, field) when an error is an add_fact's own field breaking its rule."""
+    if len(loc) != 4 or loc[0] != "operations" or loc[2] != "add_fact":
+        return None
+    position, name = loc[1], loc[3]
+    if not isinstance(position, int) or name not in OWN_FIELDS or kind == "extra_forbidden":
+        return None
+    return position, str(name)
+
+
+def parse_proposal(data: Any) -> DeriveProposal:
+    """A derive reply as code checks it. An add_fact whose own fields break their rules (a
+    confidence out of range or missing, a language not an ISO code, a value too long, ...) is
+    left out and listed in `unfit` (0.3.2). Anything else outside derive/1 (an unknown op, a
+    key not in the wire schema, no type, a bad quote, the envelope) raises OutsideVocabulary
+    with the first such field's path. Nothing of Pydantic's message is kept: it carries the
+    reply (pre-flight F4)."""
+    wire = from_wire(data) if isinstance(data, dict) else data
+    try:
+        return DeriveProposal.model_validate(wire)
+    except ValidationError as e:
+        errors = e.errors(include_url=False, include_context=False, include_input=False)
+    unfit: dict[int, str] = {}
+    for err in errors:
+        loc = tuple(err["loc"])
+        own = _own_field(loc, err["type"])
+        if own is None:
+            raise OutsideVocabulary(_path(loc))
+        unfit.setdefault(*own)
+    ops = wire["operations"]  # an op's own field failed, so the envelope holds a list
+    kept = [op for i, op in enumerate(ops) if i not in unfit]
+    where = ""
+    try:
+        p = DeriveProposal.model_validate(wire | {"operations": kept})
+    except ValidationError as e:  # not expected: every other field passed above
+        first = e.errors(include_url=False, include_context=False, include_input=False)[0]
+        where = _path(tuple(first["loc"]))
+        p = None
+    if p is None:
+        raise OutsideVocabulary(where)
+    p._unfit = tuple(
+        Unfit(i, ops[i]["quote"], _occurrence(ops[i].get("occurrence")), field)
+        for i, field in sorted(unfit.items())
+    )
+    return p
+
+
+def _occurrence(value: object) -> int:
+    """A left-out fact's occurrence for its quote check: its own if valid, else 1."""
+    ok = isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 50
+    return value if ok else 1  # type: ignore[return-value]
+
+
 def derive(
     or_: OpenRouter,
     *,
@@ -354,10 +417,9 @@ def derive(
     # Errors are raised after their handler ends, so a ValidationError (which holds the reply)
     # is never chained to what leaves a point (pre-flight F4).
     try:
-        return DeriveProposal.model_validate(from_wire(reply.data)), reply
-    except ValidationError as e:
-        first = e.errors(include_url=False, include_context=False, include_input=False)[0]
-        where = _path(tuple(first["loc"]))
+        return parse_proposal(reply.data), reply
+    except OutsideVocabulary as e:
+        where = e.where
     raise BadProposal(
         reply, f"the reply did not match {VOCABULARY} at {where}", risk_in_data(reply.data)
     )
