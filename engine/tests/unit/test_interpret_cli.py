@@ -32,7 +32,10 @@ from tests.unit.interpret_helpers import (
     SPOKEN,
     Fake,
     Recorder,
+    chat_reply,
+    proposal,
     seed_catalog,
+    wire_fact,
 )
 
 HOLDINGS_TABLES = ("item", "proposal", "fact", "reading", "interpret_state", "item_flag", "change")
@@ -101,6 +104,21 @@ def test_try_stores_nothing(
     calls = _calls(cfg)  # metered: one call, tied to no item
     assert [(c["point"], c["item_id"], c["outcome"]) for c in calls] == [("derive", None, "ok")]
     assert len([b for b in transport.bodies if "messages" in b]) == 1
+
+
+def test_try_says_a_reply_with_every_fact_left_out_is_rejected(
+    cfg: Config, transport: Recorder, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    vague = wire_fact(type="amount", quote="Lasku", value="Lasku")  # the amount left null
+    transport.handler = Fake(on={"derive": lambda b: chat_reply(proposal(vague))})
+    sample = tmp_path / "made-up-note.txt"
+    sample.write_text(NOTE, encoding="utf-8")
+    assert cli.main(["interpret", "try", "--point", "derive", "--file", str(sample)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["check"] == (
+        "rejected: 1 fact was left out because it broke a rule "
+        "(operation 1: an amount must be a decimal number)"
+    )
 
 
 def test_try_reads_a_photo_and_transcribes_a_recording(

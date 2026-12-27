@@ -95,11 +95,14 @@ class Checked:
             return None
         n = len(self.dropped)
         if n == 1:
-            return f"1 fact was left out because its value broke a rule ({self.dropped[0]})"
-        return (
-            f"{n} facts were left out because their values broke a rule "
-            f"(the first: {self.dropped[0]})"
-        )
+            return f"1 fact was left out because it broke a rule ({self.dropped[0]})"
+        return f"{n} facts were left out because they broke a rule (the first: {self.dropped[0]})"
+
+    @property
+    def nothing_left(self) -> bool:
+        """Facts were left out and none survived: the model tried and failed, which is not the
+        same as an honest empty list (0.3.2, review I-2)."""
+        return bool(self.dropped) and not any(isinstance(loc.op, AddFact) for loc in self.located)
 
 
 def _now() -> str:
@@ -548,7 +551,9 @@ def apply_proposal(
     - Rejected by a rule: a `rejected` proposal with its reason and no fact; a `flag_risk` in
       it still raises the item's risk flag (FR-16.8).
     - A fact whose value breaks its own rule is left out alone; the proposal is applied with
-      the rest, and its reason says how many facts were left out (0.3.1).
+      the rest, and its reason says how many facts were left out (0.3.1). If facts were left
+      out and none is left, the proposal is rejected with that reason instead, so it does not
+      replace the earlier interpretation; an honest empty list is still applied (0.3.2).
     - Otherwise "applied": if `supersede_before`, the item's earlier interpretation is first
       superseded (pre-flight F8), keeping `keep_reading_ids` and this proposal's reading; then
       each fact with a `change` row (judgement, this proposal), and each flag.
@@ -560,6 +565,8 @@ def apply_proposal(
     try:
         checked = check(p, source=source, offset=offset)
         located, reason, dropped = checked.located, None, checked.reason
+        if checked.nothing_left:  # rejected: the earlier interpretation stays (0.3.2)
+            located, reason, dropped = [], checked.reason, None
     except Rejected as e:
         located, reason, dropped = [], e.reason, None
     with write_tx(conn):

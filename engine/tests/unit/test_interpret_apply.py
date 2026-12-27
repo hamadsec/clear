@@ -316,8 +316,8 @@ def test_fr_3_6_relative_date_needs_a_real_iso_date(db: Db) -> None:
     item = db.item(text)
     bad = fact("huomenna", type="date", value="tomorrow", iso_date="2026-13-01")
     missing = fact("huomenna", type="date", value="tomorrow")
-    for lone in (bad, missing):  # left out alone (0.3.1): no fact is stored from it
-        assert db.apply(item, proposal(lone), source=text)[0] == "applied"
+    for lone in (bad, missing):  # left out, and with nothing left the proposal is rejected
+        assert db.apply(item, proposal(lone), source=text)[0] == "rejected"
         assert db.facts(item) == []
     good = fact("huomenna", type="date", value="tomorrow", iso_date="2026-12-02")
     assert db.apply(item, proposal(good), source=text)[0] == "applied"
@@ -1048,7 +1048,7 @@ def test_one_bad_amount_among_good_facts_is_left_out_and_counted(db: Db) -> None
     assert sorted(r["value"] for r in db.facts(item)) == ["Lunch with Sam", "Sam"]
     reason = _reason(db, pid)
     assert reason is not None
-    assert reason.startswith("1 fact was left out because its value broke a rule")
+    assert reason.startswith("1 fact was left out because it broke a rule")
     assert "operation 2: an amount must be a decimal number" in reason
     assert "dollars" not in reason and "Sam" not in reason  # a reason never carries content
     assert db.count("change", item) == 1 + 2  # capture + one per fact applied
@@ -1061,7 +1061,7 @@ def test_several_bad_values_are_counted_in_plain_words(db: Db) -> None:
     assert got == "applied"
     assert [r["value"] for r in db.facts(item)] == ["Sam"]
     reason = _reason(db, pid)
-    assert reason is not None and reason.startswith("2 facts were left out")
+    assert reason is not None and reason.startswith("2 facts were left out because they broke")
     assert "operation 1: an amount must be a decimal number" in reason
 
 
@@ -1098,3 +1098,60 @@ def test_check_reports_what_it_left_out() -> None:
     got = check(proposal(fact("Sam"), VAGUE), source=LUNCH, offset=0)
     assert [loc.op.quote for loc in got.located] == ["Sam"]
     assert got.dropped == ("operation 2: an amount must be a decimal number",)
+
+
+# --- 0.3.2: a pass whose every fact was left out does not replace the one before (d) ---------
+
+
+def test_a_proposal_whose_every_fact_was_left_out_is_rejected_and_keeps_the_earlier(
+    db: Db,
+) -> None:
+    item = db.item(LUNCH)
+    _, old = db.apply(item, proposal(fact("Sam")), source=LUNCH)
+    bad_day = fact("Friday", type="date", value="Friday")  # no iso_date: no real day
+    p = proposal(risk("Lunch"), instruction("noon"), VAGUE, bad_day)
+    got, new = db.apply(item, p, source=LUNCH, supersede_before=True)
+    assert got == "rejected" and db.status(new) == "rejected"
+    assert db.status(old) == "applied"  # the earlier interpretation stays
+    assert [r["value"] for r in db.facts(item)] == ["Sam"]
+    reason = _reason(db, new)
+    assert reason is not None
+    assert reason.startswith("2 facts were left out because they broke a rule")
+    assert "operation 3: an amount must be a decimal number" in reason
+    assert "dollars" not in reason and "Friday" not in reason
+    assert _flags(db) == [("instruction_attempt", "derive", new), ("risk", "derive", new)]
+
+
+def test_one_fact_left_out_and_nothing_else_is_rejected(db: Db) -> None:
+    item = db.item(LUNCH)
+    got, pid = db.apply(item, proposal(VAGUE), source=LUNCH)
+    assert got == "rejected" and db.facts(item) == []
+    assert _reason(db, pid) == (
+        "1 fact was left out because it broke a rule "
+        "(operation 1: an amount must be a decimal number)"
+    )
+
+
+def test_an_honest_empty_list_still_supersedes(db: Db) -> None:
+    item = db.item(LUNCH)
+    _, old = db.apply(item, proposal(fact("Sam")), source=LUNCH)
+    got, new = db.apply(item, proposal(), source=LUNCH, supersede_before=True)
+    assert got == "applied" and db.status(old) == "superseded"
+    assert db.facts(item) == [] and _reason(db, new) is None
+
+
+def test_a_partly_left_out_pass_still_supersedes(db: Db) -> None:
+    item = db.item(LUNCH)
+    _, old = db.apply(item, proposal(fact("Sam")), source=LUNCH)
+    p = proposal(VAGUE, fact("Lunch with Sam", type="commitment"))
+    got, new = db.apply(item, p, source=LUNCH, supersede_before=True)
+    assert got == "applied" and db.status(old) == "superseded"
+    assert [r["value"] for r in db.facts(item)] == ["Lunch with Sam"]
+    assert str(_reason(db, new)).startswith("1 fact was left out")
+
+
+def test_flags_alone_beside_left_out_facts_do_not_supersede(db: Db) -> None:
+    item = db.item(LUNCH)
+    _, old = db.apply(item, proposal(fact("Sam")), source=LUNCH)
+    got, _ = db.apply(item, proposal(risk("Lunch"), VAGUE), source=LUNCH, supersede_before=True)
+    assert got == "rejected" and db.status(old) == "applied"

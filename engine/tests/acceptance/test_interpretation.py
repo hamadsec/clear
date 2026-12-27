@@ -600,7 +600,7 @@ def test_one_bad_amount_among_good_facts_applies_the_rest(
     assert _values(body) == ["Aino Virtanen", "Tampere"]
     (p,) = body["proposals"]
     assert p["status"] == "applied"
-    assert str(p["reason"]).startswith("1 fact was left out because its value broke a rule")
+    assert str(p["reason"]).startswith("1 fact was left out because it broke a rule")
     assert body["state"] == "done"
 
 
@@ -618,3 +618,19 @@ def test_a_forbidden_operation_among_good_facts_rejects_the_whole_reply(
     (p,) = body["proposals"]
     assert p["status"] == "rejected"
     assert str(p["reason"]).startswith("the reply did not match derive/1")
+
+
+def test_a_pass_whose_every_fact_was_left_out_is_rejected_with_its_reason(
+    client: TestClient, worker_once: WorkerOnce
+) -> None:
+    """0.3.2 (d): the item says why, as for any rejection."""
+    item = _capture(client)
+    vague = wire_fact(type="amount", quote="Lasku", value="Lasku")  # the amount left null
+    worker_once.fake.on["derive"] = lambda b: chat_reply(proposal(vague))
+    worker_once()
+    body = _get(client, item)
+    assert _values(body) == []
+    (p,) = body["proposals"]
+    assert p["status"] == "rejected"
+    assert str(p["reason"]).startswith("1 fact was left out because it broke a rule")
+    assert body["state"] == "done" and "1 fact was left out" in str(body["reason"])
