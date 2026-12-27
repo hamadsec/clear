@@ -253,7 +253,9 @@ In Git Bash on Windows, put `MSYS_NO_PATHCONV=1` in front of each of these two c
 
 `try` makes one real call, which counts against your monthly limit, and prints what came back. Nothing it returns is kept. `--point read` takes a picture or a PDF, and `--point transcribe` a sound file.
 
-The `check` line says what Clear's own rules make of the reply. If a fact's value breaks its rule (for example an amount with no number), that fact is left out and the line says how many were. The other facts are kept. A reply that tries anything outside what Clear allows is refused whole.
+The `check` line says what Clear's own rules make of the reply. If one fact breaks a rule of its own (for example an amount with no number, a confidence that is not between 0 and 1, or a value longer than 300 characters), that fact is left out and the line says how many were. The other facts are kept. If facts were left out and none is left, the reply is rejected, so an item's earlier interpretation stays. A reply that tries anything outside what Clear allows, or quotes words that are not in the content, is refused whole. Quotes must match the content exactly; only runs of white space, Unicode's composed and decomposed letters, and typographic punctuation (curly quotes, dashes, the ellipsis) count as the same.
+
+Each derive answer may use up to 8,000 output tokens. Reading a scanned PDF may use 1,500 a page, at least 8,000 and at most 64,000. The estimate and the monthly limit count each call at its full budget, so a long scan is estimated high; spend never passes the limit by more than one call's estimate.
 
 Clear asks each reasoning model to reason lightly: "low", or the nearest effort the model lists in OpenRouter's model list. Reasoning is paid as output, so a model left on its own default can spend the whole answer budget thinking.
 
