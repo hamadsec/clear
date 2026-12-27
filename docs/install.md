@@ -47,20 +47,20 @@ Commands are for a terminal (PowerShell, Terminal or a Linux shell). Use any fol
 
    ```
    mkdir secrets
-   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.1 > secrets/backup_identity.txt
+   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.2 > secrets/backup_identity.txt
    ```
 
    Windows PowerShell (do not use `>` here: PowerShell 5.1 would save the key in a format the backup cannot read):
 
    ```
    mkdir secrets
-   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.1 | Set-Content -Encoding ascii secrets\backup_identity.txt
+   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.2 | Set-Content -Encoding ascii secrets\backup_identity.txt
    ```
 
    Check the key. This must print a line starting `age1`; an error means the key is bad, so make it again:
 
    ```
-   docker run --rm -v "${PWD}/secrets:/k:ro" --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.1 -y /k/backup_identity.txt
+   docker run --rm -v "${PWD}/secrets:/k:ro" --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.2 -y /k/backup_identity.txt
    ```
 
    (In a macOS or Linux shell use `"$PWD/secrets:/k:ro"`.)
@@ -307,7 +307,7 @@ It removes what that proposal added, as a unit, and brings back what it replaced
 
 2. Change `CLEAR_VERSION` in `.env` to the new version.
 3. Download the new version's `compose.yaml` from its [release page](https://github.com/hamadsec/clear/releases) over your old one. Keep your `.env` and `clear.toml`.
-4. **From 0.2.0 to 0.3.0 or 0.3.1 only:** make the two AI key files before you start, or Clear will not start. In Windows PowerShell: `New-Item secrets\openrouter_key.txt, secrets\openrouter_key_2.txt -ItemType File`. In macOS or Linux: `touch secrets/openrouter_key.txt secrets/openrouter_key_2.txt`. Leave them empty for now if you like; see "Let Clear read what it holds". From 0.3.0 the worker also has a network of its own with a route to the internet, for OpenRouter; nothing else changes on your side.
+4. **From 0.2.0 to 0.3.0, 0.3.1 or 0.3.2 only:** make the two AI key files before you start, or Clear will not start. In Windows PowerShell: `New-Item secrets\openrouter_key.txt, secrets\openrouter_key_2.txt -ItemType File`. In macOS or Linux: `touch secrets/openrouter_key.txt secrets/openrouter_key_2.txt`. Leave them empty for now if you like; see "Let Clear read what it holds". From 0.3.0 the worker also has a network of its own with a route to the internet, for OpenRouter; nothing else changes on your side.
 5. Then:
 
    ```
