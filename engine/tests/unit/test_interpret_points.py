@@ -664,7 +664,7 @@ def test_scan_too_large_is_not_sent(env: Env) -> None:
 def test_scan_estimate_counts_pages(env: Env) -> None:
     """Pre-flight F31: pages count as images in the estimate."""
     costs = []
-    for pages in (1, 100):
+    for pages in (1, 40):
         rec = Recorder(lambda r: chat_reply(READING, cost=None))  # cost unreported: the estimate
         points.read_scan(env.client(rec), item_id=ITEM, digest=DIGEST, pdf=b"%PDF", pages=pages)
         costs.append(env.calls()[-1]["cost_usd"])
@@ -679,7 +679,7 @@ def test_derive_budget_is_8000_tokens() -> None:
 
 @pytest.mark.parametrize(
     ("pages", "budget"),
-    [(1, 8_000), (5, 8_000), (6, 9_000), (30, 45_000), (42, 63_000), (43, 64_000), (300, 64_000)],
+    [(1, 8_000), (5, 8_000), (6, 9_000), (30, 45_000), (42, 63_000)],
 )
 def test_scan_budget_grows_with_pages(env: Env, pages: int, budget: int) -> None:
     """A scanned PDF's reading may run 1,500 tokens a page (the run's largest was about 1,200),
@@ -701,6 +701,49 @@ def test_scan_budget_fits_the_reading_text_limit() -> None:
     from clear.interpret.spend import CHARS_PER_TOKEN
 
     assert points.SCAN_MAX_TOKENS <= READING_TEXT_MAX // CHARS_PER_TOKEN
+
+
+# --- 0.3.4: a scan that cannot fit one call is not sent, nor retried ----------------------------
+
+
+def test_the_scan_page_limit_follows_from_the_budget() -> None:
+    assert points.SCAN_MAX_PAGES == points.SCAN_MAX_TOKENS // points.SCAN_TOKENS_PER_PAGE == 42
+    assert points.scan_max_tokens(points.SCAN_MAX_PAGES) == points.SCAN_MAX_TOKENS == 63_000
+
+
+@pytest.mark.parametrize("pages", [43, 150, 300])
+def test_a_scan_past_the_page_limit_is_refused_before_sending(env: Env, pages: int) -> None:
+    rec = answering(READING)
+    with pytest.raises(ModelError) as e:
+        points.read_scan(env.client(rec), item_id=ITEM, digest=DIGEST, pdf=b"%PDF", pages=pages)
+    assert e.value.kind == "bad_request" and str(e.value) == "too long to read in one call"
+    assert rec.requests == [] and env.calls() == []
+
+
+def test_a_scan_cut_short_at_the_largest_budget_fails_at_once(env: Env) -> None:
+    rec = Recorder(lambda r: chat_reply(content='{"text": "made-up', finish="length"))
+    with pytest.raises(ModelError) as e:
+        points.read_scan(env.client(rec), item_id=ITEM, digest=DIGEST, pdf=b"%PDF", pages=42)
+    assert e.value.kind == "bad_request" and str(e.value) == "too long to read in one call"
+    assert len(rec.requests) == 1
+
+
+def test_a_scan_cut_short_under_the_largest_budget_is_still_retried(env: Env) -> None:
+    rec = Recorder(lambda r: chat_reply(content='{"text": "made-up', finish="length"))
+    with pytest.raises(ModelError) as e:
+        points.read_scan(env.client(rec), item_id=ITEM, digest=DIGEST, pdf=b"%PDF", pages=30)
+    assert e.value.kind == "cut_short"
+
+
+def test_a_reading_longer_than_its_text_limit_fails_at_once(env: Env) -> None:
+    from clear.interpret.schemas import READING_TEXT_MAX
+
+    long = {"text": "x" * (READING_TEXT_MAX + 1), "language": "fi", "confidence": 0.9}
+    with pytest.raises(ModelError) as e:
+        points.read_scan(
+            env.client(answering(long)), item_id=ITEM, digest=DIGEST, pdf=b"%PDF", pages=9
+        )
+    assert e.value.kind == "bad_request" and str(e.value) == "too long to read in one call"
 
 
 AUDIO_CASES = [

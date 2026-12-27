@@ -17,6 +17,8 @@ table of outcomes (pre-flight F5):
 |                                           |   (or the point's own sentence), a day later      |
 | bad_request "this recording's format …"   | 'waiting', that reason, a day later (no attempt)  |
 | bad_request, any other                    | 'failed' at once, the kind's or point's sentence  |
+|   (a scan cut short at its largest budget, |   ("too long to read in one call", 0.3.4)         |
+|   or longer than a reading may be)         |                                                   |
 | rate_limited, unavailable, cut_short,     | an attempt counted; 'waiting' until BACKOFF (or   |
 |   not_json, and any unexpected error      |   Retry-After, if later); 'failed' at MAX_ATTEMPTS|
 | BadProposal / a rule rejects a proposal   | that chunk ends; the item 'done', with the reason |
@@ -75,8 +77,10 @@ from clear.interpret.points import (
     AUDIO_UNREADABLE,
     DERIVE_CHUNK_CHARS,
     DERIVE_MAX_CHUNKS,
+    SCAN_MAX_PAGES,
     SEND_MAX_BYTES,
     TOO_LARGE,
+    TOO_LONG,
     BadProposal,
     audio_format,
     chunks,
@@ -130,6 +134,7 @@ CATALOG_RETRY = timedelta(minutes=10)  # after a failed refresh
 FILE_PROBLEM = "the stored file is missing or does not match its digest"
 NO_TEXT = "no text was found in it"
 TEXT_CUT = f"only the first {TEXT_MAX_CHARS:,} characters were read"
+SCAN_SKIPPED = f"the scanned pages were not read: {TOO_LONG}"
 CHUNKS_CUT = (
     f"only the first {DERIVE_CHUNK_CHARS * DERIVE_MAX_CHUNKS:,} characters were interpreted"
 )
@@ -549,7 +554,12 @@ class _Job:
                 self.notes.append(TEXT_CUT)
             if pdf.text.strip():
                 records.append(_coded("pdf-text", pdf.text, pdf.pages))
-            if pdf.scanned_pages > 0:  # the whole file, once: scanned pages are not lost
+            if pdf.scanned_pages > 0 and pdf.pages > SCAN_MAX_PAGES:
+                # Too long to read in one call (0.3.4): nothing is sent; its text is kept.
+                if not records:
+                    raise NotReadable(TOO_LONG)
+                self.notes.append(SCAN_SKIPPED)
+            elif pdf.scanned_pages > 0:  # the whole file, once: scanned pages are not lost
                 self._need("read", scan=True)
                 data = self._bytes(item)
                 out, reply = read_scan(

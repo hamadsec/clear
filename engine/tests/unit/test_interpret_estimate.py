@@ -251,3 +251,14 @@ def test_estimate_sends_nothing(env: Env, transport: Recorder) -> None:
     assert env.holdings.execute("SELECT count(*) FROM interpret_state").fetchone()[0] == states
     assert "httpx" not in Path(est.__file__).read_text(encoding="utf-8")
     assert "OpenRouter" not in Path(est.__file__).read_text(encoding="utf-8")
+
+
+def test_a_scan_past_the_page_limit_is_not_priced(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.3.4: it is never sent, so it costs nothing; its text pages are still derived."""
+    monkeypatch.setattr(est, "pdf_text", lambda path: PdfText("made-up text", 150, 1))
+    env.add(None, form="document", media_type="application/pdf", data=b"%PDF-1.4 made-up")
+    e = env.run()
+    assert e.calls == 1
+    assert e.usd_high == pytest.approx(_derive_usd(env, "made-up text"))

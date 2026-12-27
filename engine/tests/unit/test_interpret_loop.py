@@ -1097,8 +1097,11 @@ def _cut_text_pdf(run: Run, monkeypatch: pytest.MonkeyPatch) -> str:
 
 
 def _cut_scanned_pdf(run: Run, monkeypatch: pytest.MonkeyPatch) -> str:
+    # A page cut: past PDF_MAX_PAGES. (A scanned page there would not be sent: 0.3.4.)
     monkeypatch.setattr(
-        loop, "pdf_text", lambda path: PdfText("", pages=301, scanned_pages=301, truncated=True)
+        loop,
+        "pdf_text",
+        lambda path: PdfText("Aino Virtanen", pages=301, scanned_pages=0, truncated=True),
     )
     return run.pdf()
 
@@ -1532,3 +1535,48 @@ def test_i1_a_locked_item_is_never_checked_or_flagged(run: Run) -> None:
     run.add(DISCLOSURE, layer="locked")
     run.worker().cycle(threading.Event())
     assert run.holdings.execute("SELECT count(*) FROM item_flag").fetchone()[0] == 0
+
+
+# --- 0.3.4: a scan that cannot fit one call -----------------------------------------------------
+
+
+def test_a_long_pdf_with_a_scanned_page_keeps_its_text_and_sends_no_scan(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        loop,
+        "pdf_text",
+        lambda path: PdfText("Aino Virtanen in Tampere", pages=150, scanned_pages=1),
+    )
+    item = run.pdf()
+    run.drain()
+    row = run.state(item)
+    assert row is not None and row["status"] == "done"
+    assert "the scanned pages were not read: too long to read in one call" in row["reason"]
+    assert run.sent("read") == []
+    assert run.quotes(item) == ["Aino Virtanen", "Tampere"]
+
+
+def test_a_long_scan_with_no_text_has_nothing_to_read(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(loop, "pdf_text", lambda path: PdfText("", pages=60, scanned_pages=60))
+    item = run.pdf()
+    run.drain()
+    row = run.state(item)
+    assert row is not None
+    assert (row["status"], row["reason"]) == ("nothing_to_read", "too long to read in one call")
+    assert run.rec.requests == []
+
+
+def test_a_scan_cut_short_at_the_largest_budget_fails_without_a_retry(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(loop, "pdf_text", lambda path: PdfText("", pages=42, scanned_pages=42))
+    run.fake.on["read"] = lambda b: chat_reply(content='{"text": "made-up', finish="length")
+    item = run.pdf()
+    run.drain()
+    row = run.state(item)
+    assert row is not None
+    assert (row["status"], row["reason"]) == ("failed", "too long to read in one call")
+    assert len(run.sent("read")) == 1

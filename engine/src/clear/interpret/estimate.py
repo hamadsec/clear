@@ -20,6 +20,7 @@ from clear.interpret.catalog import allowed
 from clear.interpret.points import (
     DERIVE_MAX_TOKENS,
     READING_MAX_TOKENS,
+    SCAN_MAX_PAGES,
     SEND_MAX_BYTES,
     chunks,
     scan_max_tokens,
@@ -189,7 +190,7 @@ def _one(item: Item, plan: str, artifacts: ArtifactStore, e: Estimate, price: _P
         e.characters += len(pdf.text)
         if pdf.text.strip():
             price.derive(pdf.text, item.captured_at)
-        if pdf.scanned_pages > 0:
+        if pdf.scanned_pages > 0 and pdf.pages <= SCAN_MAX_PAGES:  # a longer one is never sent
             if item.byte_size > SEND_MAX_BYTES:
                 raise NotReadable("too large to send")
             budget = scan_max_tokens(pdf.pages)

@@ -19,6 +19,7 @@ from clear.interpret.openrouter import Blob, ModelError, OpenRouter, Reply
 from clear.interpret.schemas import (
     KNOWN_NAMES,
     OWN_FIELDS,
+    READING_TEXT_MAX,
     VOCABULARY,
     ChooseOut,
     DeriveProposal,
@@ -38,10 +39,11 @@ DERIVE_MAX_CHUNKS = 10
 DERIVE_MAX_TOKENS = 8_000
 READING_MAX_TOKENS = 8_000  # a photo or a recording; a scanned PDF: `scan_max_tokens`
 # A scanned PDF's reading: 1,500 tokens a page (the first full run's largest was about 1,200),
-# never under READING_MAX_TOKENS, and never over what a reading's text limit can hold at three
-# characters a token (a longer reply could not be accepted anyway).
+# never under READING_MAX_TOKENS. A scan of more than SCAN_MAX_PAGES pages cannot fit one call
+# and is never sent (0.3.4): the whole file goes in one call, so the page count is the file's.
 SCAN_TOKENS_PER_PAGE = 1_500
-SCAN_MAX_TOKENS = 64_000
+SCAN_MAX_PAGES = 42
+SCAN_MAX_TOKENS = SCAN_MAX_PAGES * SCAN_TOKENS_PER_PAGE  # 63,000
 CHOOSE_MAX_TOKENS = 1_000
 SEND_MAX_BYTES = 20 * 1024 * 1024  # images, audio and scanned PDFs (pre-flight F31)
 CAPTURED_AT_MAX = 40
@@ -58,6 +60,7 @@ def scan_max_tokens(pages: int) -> int:
 
 
 TOO_LARGE = "too large to send in one call"
+TOO_LONG = "too long to read in one call"
 PHOTO_TYPE = "a photo type the reading model cannot take"
 NO_PDF = "the reading model cannot take PDF files"
 AUDIO_UNREADABLE = "this recording's format can't be read yet"
@@ -453,20 +456,32 @@ def _reading(
         audio_bytes=audio_bytes,
         max_tokens=max_tokens,
     )
-    reply = or_.call(
-        point,
-        item_id=item_id,
-        digest=digest,
-        messages=messages,
-        schema=strict_json_schema(ReadingOut),
-        estimate_usd=estimate,
-        max_tokens=max_tokens,
-        scan=scan,
-    )
+    try:
+        reply = or_.call(
+            point,
+            item_id=item_id,
+            digest=digest,
+            messages=messages,
+            schema=strict_json_schema(ReadingOut),
+            estimate_usd=estimate,
+            max_tokens=max_tokens,
+            scan=scan,
+        )
+    except ModelError as e:
+        if e.kind != "cut_short" or max_tokens < SCAN_MAX_TOKENS:
+            raise
+        too_long = True  # cut short at the largest budget: a retry would end the same (0.3.4)
+    else:
+        too_long = False
+    if too_long:
+        raise ModelError("bad_request", reason=TOO_LONG)  # failed at once, never retried
     try:
         return ReadingOut.model_validate(reply.data), reply
     except ValidationError:
         pass
+    text = reply.data.get("text") if isinstance(reply.data, dict) else None
+    if isinstance(text, str) and len(text) > READING_TEXT_MAX:
+        raise ModelError("bad_request", reason=TOO_LONG)  # no retry could be accepted
     raise ModelError("not_json")  # counted and retried with backoff (F4)
 
 
@@ -502,6 +517,8 @@ def read_scan(
     refused here before anything is sent (pre-flight F18)."""
     if pages < 1:
         raise ValueError("a scanned PDF has at least one page")
+    if pages > SCAN_MAX_PAGES:
+        raise ModelError("bad_request", reason=TOO_LONG)  # nothing sent (0.3.4)
     _check_size(pdf)
     ps = or_.settings.points["read"]
     row = allowed(or_.ops, ps.key_slot, ps.scan_model or ps.model)
