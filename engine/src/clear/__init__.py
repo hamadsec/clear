@@ -1,3 +1,3 @@
 """Clear: a single-user, self-hosted second brain."""
 
-__version__ = "0.3.2"
+__version__ = "0.3.3"

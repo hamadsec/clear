@@ -47,20 +47,20 @@ Commands are for a terminal (PowerShell, Terminal or a Linux shell). Use any fol
 
    ```
    mkdir secrets
-   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.2 > secrets/backup_identity.txt
+   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.3 > secrets/backup_identity.txt
    ```
 
    Windows PowerShell (do not use `>` here: PowerShell 5.1 would save the key in a format the backup cannot read):
 
    ```
    mkdir secrets
-   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.2 | Set-Content -Encoding ascii secrets\backup_identity.txt
+   docker run --rm --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.3 | Set-Content -Encoding ascii secrets\backup_identity.txt
    ```
 
    Check the key. This must print a line starting `age1`; an error means the key is bad, so make it again:
 
    ```
-   docker run --rm -v "${PWD}/secrets:/k:ro" --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.2 -y /k/backup_identity.txt
+   docker run --rm -v "${PWD}/secrets:/k:ro" --entrypoint age-keygen ghcr.io/hamadsec/clear-engine:0.3.3 -y /k/backup_identity.txt
    ```
 
    (In a macOS or Linux shell use `"$PWD/secrets:/k:ro"`.)
@@ -253,7 +253,7 @@ In Git Bash on Windows, put `MSYS_NO_PATHCONV=1` in front of each of these two c
 
 `try` makes one real call, which counts against your monthly limit, and prints what came back. Nothing it returns is kept. `--point read` takes a picture or a PDF, and `--point transcribe` a sound file.
 
-The `check` line says what Clear's own rules make of the reply. If one fact breaks a rule of its own (for example an amount with no number, a confidence that is not between 0 and 1, or a value longer than 300 characters), that fact is left out and the line says how many were. The other facts are kept. If facts were left out and none is left, the reply is rejected, so an item's earlier interpretation stays. A reply that tries anything outside what Clear allows, or quotes words that are not in the content, is refused whole. Quotes must match the content exactly; only runs of white space, Unicode's composed and decomposed letters, and typographic punctuation (curly quotes, dashes, the ellipsis) count as the same.
+The `check` line says what Clear's own rules make of the reply. If one fact breaks a rule of its own (for example an amount with no number, a confidence that is not between 0 and 1, or a value longer than 300 characters), that fact is left out and the line says how many were. The other facts are kept. If facts were left out and none is left, the reply is rejected, so an item's earlier interpretation stays. A reply that tries anything outside what Clear allows, or quotes words that are not in the content, is refused whole. Quotes must match the content exactly; only runs of white space, Unicode's composed and decomposed letters, and typographic punctuation (curly quotes, dashes, the ellipsis) count as the same. When the quoted words appear only once, that is where the fact comes from, whatever occurrence number the model gave.
 
 Each derive answer may use up to 8,000 output tokens. Reading a scanned PDF may use 1,500 a page, at least 8,000 and at most 64,000. The estimate and the monthly limit count each call at its full budget, so a long scan is estimated high; spend never passes the limit by more than one call's estimate.
 
@@ -307,7 +307,7 @@ It removes what that proposal added, as a unit, and brings back what it replaced
 
 2. Change `CLEAR_VERSION` in `.env` to the new version.
 3. Download the new version's `compose.yaml` from its [release page](https://github.com/hamadsec/clear/releases) over your old one. Keep your `.env` and `clear.toml`.
-4. **From 0.2.0 to 0.3.0, 0.3.1 or 0.3.2 only:** make the two AI key files before you start, or Clear will not start. In Windows PowerShell: `New-Item secrets\openrouter_key.txt, secrets\openrouter_key_2.txt -ItemType File`. In macOS or Linux: `touch secrets/openrouter_key.txt secrets/openrouter_key_2.txt`. Leave them empty for now if you like; see "Let Clear read what it holds". From 0.3.0 the worker also has a network of its own with a route to the internet, for OpenRouter; nothing else changes on your side.
+4. **From 0.2.0 to 0.3.0 or later:** make the two AI key files before you start, or Clear will not start. In Windows PowerShell: `New-Item secrets\openrouter_key.txt, secrets\openrouter_key_2.txt -ItemType File`. In macOS or Linux: `touch secrets/openrouter_key.txt secrets/openrouter_key_2.txt`. Leave them empty for now if you like; see "Let Clear read what it holds". From 0.3.0 the worker also has a network of its own with a route to the internet, for OpenRouter; nothing else changes on your side.
 5. Then:
 
    ```
