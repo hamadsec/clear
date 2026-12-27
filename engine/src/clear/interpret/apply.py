@@ -382,13 +382,20 @@ _AMOUNT = re.compile(r"-?[0-9]{1,12}(\.[0-9]{1,4})?")
 _CURRENCY_CODE = re.compile(r"[A-Z]{3}")
 
 
+def _plain_norm(text: str) -> str:
+    """NFC and white space folded, without the typographic folding: that is for locating a
+    quote only, so a dash before a number is never read as a minus sign (0.3.4, review M2)."""
+    return " ".join(unicodedata.normalize("NFC", text).split())
+
+
 def _fact(op: AddFact, words: str) -> AddFact:
     """The fact as it will be stored: code's parse in place of the model's where it has one,
     and then the quote's own words as the value. Raises _BadValue on a rule broken."""
-    quote = _norm(words)
+    quote = _plain_norm(words)
     update: dict[str, str | None] = {}
     if op.type in ("person", "place"):
-        if not _norm(op.value) or _norm(op.value).casefold() not in quote.casefold():
+        value = _plain_norm(op.value)
+        if not value or value.casefold() not in quote.casefold():
             raise _BadValue(f"a {op.type}'s value is not in its quote")
     elif op.type == "date":
         matched, parsed = _parse_date(quote, op.iso_date)

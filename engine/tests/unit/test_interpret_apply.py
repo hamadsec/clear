@@ -33,7 +33,7 @@ from clear.interpret.apply import (
 )
 from clear.interpret.openrouter import Reply
 from clear.interpret.points import BadProposal, parse_proposal
-from clear.interpret.schemas import DeriveProposal
+from clear.interpret.schemas import AddFact, DeriveProposal
 from clear.items import Item, ItemStore
 from clear.layers import Actor
 from clear.migrate import migrate
@@ -1305,3 +1305,13 @@ def test_a_unique_quote_with_a_wrong_occurrence_is_applied(db: Db) -> None:
     assert got == "applied"
     rows = db.facts(item)
     assert sorted(LUNCH[r["span_start"] : r["span_end"]] for r in rows) == ["Lunch", "Sam"]
+
+
+# --- 0.3.4: the typographic folding is for locating only (review M2) ----------------------------
+
+
+def test_a_dash_before_an_amount_is_not_read_as_a_minus_sign() -> None:
+    text = "Ostokset:\n\u201350 \u20ac lounas"
+    f = fact("\u201350 \u20ac", type="amount", value="50 euros", amount="50", currency="EUR")
+    (loc,) = check(proposal(f), source=text, offset=0).located
+    assert isinstance(loc.op, AddFact) and loc.op.amount == "50"
