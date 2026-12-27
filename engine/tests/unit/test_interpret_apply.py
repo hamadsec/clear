@@ -1214,3 +1214,61 @@ def test_a_lone_fact_left_out_for_its_fields_is_rejected(db: Db) -> None:
     )
     assert got == "rejected" and db.status(old) == "applied"
 
+
+# --- 0.3.2: typographic punctuation is the same character to locate ---------------------------
+
+TYPOGRAPHIC = [
+    ("Aino\u2019s keys", "Aino's keys"),  # right single quotation mark as apostrophe
+    ("Aino's keys", "Aino\u2019s keys"),
+    ("\u2018kiva\u2019 sana", "'kiva' sana"),
+    ("\u201cLasku\u201d maksettu", '"Lasku" maksettu'),
+    ("\u201eLasku\u201d maksettu", '"Lasku" maksettu'),  # Finnish and German low opening mark
+    ("\u00bbLasku\u00bb maksettu", '"Lasku" maksettu'),  # guillemets
+    ("9\u201317 daily", "9-17 daily"),  # en dash
+    ("Tampere \u2014 Helsinki", "Tampere - Helsinki"),  # em dash
+    ("Tampere - Helsinki", "Tampere \u2014 Helsinki"),
+    ("non\u2011stop", "non-stop"),  # non-breaking hyphen
+    ("\u221212 astetta", "-12 astetta"),  # minus sign
+    ("wait\u2026 then pay", "wait... then pay"),  # ellipsis
+    ("wait... then pay", "wait\u2026 then pay"),
+]
+
+
+@pytest.mark.parametrize(("source", "quote"), TYPOGRAPHIC)
+def test_locate_treats_typographic_punctuation_as_its_plain_form(source: str, quote: str) -> None:
+    text = f"Note: {source}. End."
+    start, end = locate(text, quote, 1)
+    assert text[start:end] == source  # the span is the original's own characters
+
+
+def test_a_typographic_quote_maps_back_inside_check() -> None:
+    text = "Muista \u201cAino Virtanen\u201d \u2014 soita."
+    got = check(proposal(fact('"Aino Virtanen"', value="Aino Virtanen")), source=text, offset=0)
+    (loc,) = got.located
+    assert text[loc.start : loc.end] == "\u201cAino Virtanen\u201d"
+
+
+@pytest.mark.parametrize(
+    ("source", "quote"),
+    [
+        ("wait\u2026now", "..now"),  # a match may not begin inside an ellipsis
+        ("wait\u2026now", "wait.."),  # ... nor end inside one
+        ("Lunch with **Sam**", "Lunch with Sam"),  # markdown is not stripped
+        ("Lunch with Sam", "lunch with sam"),  # case is kept
+        ("\uff21ino", "Aino"),  # no compatibility (NFKC) folding: full-width A
+        ("Aino \u2014 Sam", "Aino -- Sam"),  # a dash is one character, not two
+        ("Aino and Sam", "Aino ... Sam"),  # an ellipsis joins nothing
+        ("Aino, Sam", "Aino Sam"),  # punctuation is not dropped
+    ],
+)
+def test_locate_adds_no_fuzzy_match(source: str, quote: str) -> None:
+    with pytest.raises(Rejected, match="quote not found in the content"):
+        locate(source, quote, 1)
+
+
+def test_typographic_folding_counts_occurrences_alike() -> None:
+    text = "Aino\u2019s keys, then Aino's keys again"
+    start, end = locate(text, "Aino's keys", 2)
+    assert text[start:end] == "Aino's keys" and start > 10
+    with pytest.raises(Rejected):
+        locate(text, "Aino's keys", 3)

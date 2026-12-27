@@ -1,10 +1,11 @@
 """Proposals checked by code and applied in one write transaction (CON-5.11 to CON-5.14).
 
 A model proposes; this module decides. `check` holds the rules: every quote must be found in
-the text the model was given, exactly (after Unicode NFC and white-space folding), and every
-value must pass its type's rule. A fact whose value breaks its own rule, or whose own field
-broke its schema rule (0.3.2), is left out alone and counted in the proposal's reason (0.3.1),
-and if no fact is left the proposal is rejected (0.3.2). Every rule that guards against
+the text the model was given, exactly (after Unicode NFC, white-space folding and, from 0.3.2,
+typographic punctuation in its plain form), and every value must pass its type's rule. A fact
+whose value breaks its own rule, or whose own field broke its schema rule (0.3.2), is left out
+alone and counted in the proposal's reason (0.3.1), and if no fact is left the proposal is
+rejected (0.3.2). Every rule that guards against
 injected text (a quote not found, the same fact twice, too many operations; and, before this,
 anything outside the vocabulary) still rejects the whole proposal. Nothing is repaired.
 `apply_proposal` then writes facts, flags and change rows in one `write_tx`, for one visible,
@@ -119,10 +120,24 @@ _SEGMENT_MAX = 32
 
 Folded = tuple[str, list[int], list[int]]
 
+# Typographic punctuation and its plain form are the same character to `locate` (0.3.2): curly
+# quotes and apostrophes, guillemets, dashes, the minus sign and the ellipsis. Each is mapped
+# on both sides, and the span found is the original's own characters. Nothing else is folded:
+# no case, no compatibility forms, no markup, no dropped or joined words.
+_PLAIN = str.maketrans(
+    {
+        **dict.fromkeys("\u2018\u2019\u201a\u201b\u2039\u203a", "'"),
+        **dict.fromkeys("\u201c\u201d\u201e\u201f\u00ab\u00bb", '"'),
+        **dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212", "-"),
+        "\u2026": "...",
+    }
+)
+
 
 def _folded(text: str) -> Folded:
-    """`text` in NFC with every run of white space as one space, and for each character of
-    that the [start, end) in `text` it came from.
+    """`text` in NFC with typographic punctuation in its plain form and every run of white
+    space as one space, and for each character of that the [start, end) in `text` it came
+    from (an ellipsis's three dots all come from the ellipsis).
 
     NFC is taken piece by piece: a piece is a starter with the marks after it, and a new piece
     begins only where normalising the two together changes nothing. A starter blocks any
@@ -132,7 +147,7 @@ def _folded(text: str) -> Folded:
     ends: list[int] = []
 
     def emit(piece: str, at: int, to: int) -> None:
-        for ch in unicodedata.normalize("NFC", piece):
+        for ch in unicodedata.normalize("NFC", piece).translate(_PLAIN):
             if ch.isspace():
                 if chars and chars[-1] == " " and ends[-1] == at:
                     ends[-1] = to
@@ -158,13 +173,15 @@ def _folded(text: str) -> Folded:
 
 
 def _norm(text: str) -> str:
-    """NFC, white space folded to single spaces, and trimmed."""
-    return " ".join(unicodedata.normalize("NFC", text).split())
+    """NFC, typographic punctuation in its plain form, white space folded to single spaces,
+    and trimmed."""
+    return " ".join(unicodedata.normalize("NFC", text).translate(_PLAIN).split())
 
 
 def locate(source: str, quote: str, occurrence: int) -> tuple[int, int]:
     """[start, end) in `source` of the `occurrence`-th (from 1, not overlapping) exact match of
-    `quote`, both compared in NFC with white space folded; case is kept. The span found must
+    `quote`, both compared in NFC with white space folded and typographic punctuation in its
+    plain form (0.3.2); case is kept. The span found must
     fold to exactly the quote, so a match that begins or ends inside a composed letter fails.
     Raises Rejected: no fuzzy match, no repair (Review Focus 5).
 
