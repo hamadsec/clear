@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 VOCABULARY = "derive/1"
 LANGUAGE = r"^[a-z]{2,3}$"  # ISO 639 code, lower case
+READING_TEXT_MAX = 200_000  # characters in one reading
 
 _CLOSED = ConfigDict(extra="forbid", strict=True)
 
@@ -62,7 +63,7 @@ class DeriveProposal(BaseModel):
 
 class ReadingOut(BaseModel):  # points 3 and 4
     model_config = _CLOSED
-    text: str = Field(max_length=200_000)
+    text: str = Field(max_length=READING_TEXT_MAX)
     language: str = Field(pattern=LANGUAGE)
     confidence: float = Field(ge=0, le=1)
 

@@ -7,7 +7,7 @@ nothing and writes nothing: this module has no client, and it opens no transacti
 
 PDFs and Word files are read by code in the capped child (`pdf_text`, `docx_read`), as the
 worker would. A reading's text is not known before it is made, so each reading is priced as
-followed by one derive chunk of the most text it can return.
+followed by the derive chunks of the most text it can return.
 """
 
 import sqlite3
@@ -22,6 +22,7 @@ from clear.interpret.points import (
     READING_MAX_TOKENS,
     SEND_MAX_BYTES,
     chunks,
+    scan_max_tokens,
 )
 from clear.interpret.readers import NotReadable, docx_read, pdf_text, plan_for
 from clear.interpret.settings import READABLE_LAYERS, InterpretSettings, Point, load_settings
@@ -29,7 +30,8 @@ from clear.interpret.spend import CHARS_PER_TOKEN, estimate_usd
 from clear.items import _SELECT, _VISIBLE, Item, _item
 
 LOW_SHARE = 1 / 3
-# The most text one reading can come back with, priced as one derive chunk.
+# The most text one reading of a photo or a recording can come back with, priced as one derive
+# chunk; a scanned PDF's, as the chunks its page budget would need.
 READING_CHARS = READING_MAX_TOKENS * CHARS_PER_TOKEN
 
 Plan = Literal["derive_text", "pdf", "docx", "read_image", "transcribe", "nothing"]
@@ -106,13 +108,14 @@ class _Pricer:
         images: int = 0,
         audio_bytes: int = 0,
         scan: bool = False,
+        max_tokens: int = READING_MAX_TOKENS,
     ) -> None:
         self.call(
             point,
             input_chars=len(prompts.reading_text(prompt, what)),
             images=images,
             audio_bytes=audio_bytes,
-            max_tokens=READING_MAX_TOKENS,
+            max_tokens=max_tokens,
             scan=scan,
         )
 
@@ -189,8 +192,16 @@ def _one(item: Item, plan: str, artifacts: ArtifactStore, e: Estimate, price: _P
         if pdf.scanned_pages > 0:
             if item.byte_size > SEND_MAX_BYTES:
                 raise NotReadable("too large to send")
-            price.reading("read", "document", prompts.READ_PROMPT, images=pdf.pages, scan=True)
-            price.derive("x" * READING_CHARS, item.captured_at)
+            budget = scan_max_tokens(pdf.pages)
+            price.reading(
+                "read",
+                "document",
+                prompts.READ_PROMPT,
+                images=pdf.pages,
+                scan=True,
+                max_tokens=budget,
+            )
+            price.derive("x" * (budget * CHARS_PER_TOKEN), item.captured_at)
         return
     if plan == "docx":
         text, _ = docx_read(path)

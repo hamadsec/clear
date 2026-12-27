@@ -153,14 +153,14 @@ def test_estimate_counts_by_plan_pages_images_and_audio(
     assert (e.pdf_pages, e.scanned_pages, e.images, e.audio_bytes) == (12, 4, 1, 170)
     assert e.characters == len(NOTE) + len("made-up text")
     # note derive; photo read + derive; audio transcribe + derive; pdf scan + derive of text +
-    # derive of the scan's reading.
-    assert e.calls == 1 + 2 + 2 + 3
+    # the derive chunks of the scan's reading (12 pages: 18,000 tokens, 54,000 characters, 3).
+    assert e.calls == 1 + 2 + 2 + (1 + 1 + 3)
     scan = estimate_usd(
         _row(env, SCAN_MODEL),
         input_chars=len(prompts.reading_text(prompts.READ_PROMPT, "document")),
         images=12,
         audio_bytes=0,
-        max_tokens=READING_MAX_TOKENS,
+        max_tokens=18_000,
     )
     assert e.usd_high > scan + _derive_usd(env, NOTE)
     assert e.usd_low == pytest.approx(e.usd_high / 3)
@@ -178,6 +178,29 @@ def test_a_reading_is_priced_as_a_full_derive_chunk(env: Env) -> None:
     )
     derive = _derive_usd(env, "x" * (READING_MAX_TOKENS * CHARS_PER_TOKEN), captured_at=AFTER)
     assert e.usd_high == pytest.approx(read + derive)
+
+
+def test_a_scan_is_priced_at_its_page_budget(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """0.3.2: a scanned PDF's reading budget grows with its pages, and the reading it may
+    return is priced as the derive chunks its most text would need."""
+    from clear.interpret.points import chunks, scan_max_tokens
+
+    monkeypatch.setattr(est, "pdf_text", lambda path: PdfText("", 30, 30))
+    env.add(None, form="document", media_type="application/pdf", data=b"%PDF-1.4 made-up")
+    e = env.run()
+    budget = scan_max_tokens(30)
+    assert budget == 45_000
+    scan = estimate_usd(
+        _row(env, SCAN_MODEL),
+        input_chars=len(prompts.reading_text(prompts.READ_PROMPT, "document")),
+        images=30,
+        audio_bytes=0,
+        max_tokens=budget,
+    )
+    pieces = chunks("x" * (budget * CHARS_PER_TOKEN))
+    derive = sum(_derive_usd(env, piece) for _, piece in pieces)
+    assert e.calls == 1 + len(pieces)
+    assert e.usd_high == pytest.approx(scan + derive)
 
 
 def test_held_and_batch_select_the_backlog(env: Env) -> None:

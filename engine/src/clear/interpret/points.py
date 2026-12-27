@@ -31,8 +31,15 @@ from clear.interpret.spend import estimate_usd
 
 DERIVE_CHUNK_CHARS = 24_000
 DERIVE_MAX_CHUNKS = 10
-DERIVE_MAX_TOKENS = 4_000
-READING_MAX_TOKENS = 8_000
+# 0.3.2: twice the largest derive reply that finished in the owner's first full run (3,969 of
+# the old 4,000); real notes with many facts ran past 4,000, about 3% of chunks.
+DERIVE_MAX_TOKENS = 8_000
+READING_MAX_TOKENS = 8_000  # a photo or a recording; a scanned PDF: `scan_max_tokens`
+# A scanned PDF's reading: 1,500 tokens a page (the first full run's largest was about 1,200),
+# never under READING_MAX_TOKENS, and never over what a reading's text limit can hold at three
+# characters a token (a longer reply could not be accepted anyway).
+SCAN_TOKENS_PER_PAGE = 1_500
+SCAN_MAX_TOKENS = 64_000
 CHOOSE_MAX_TOKENS = 1_000
 SEND_MAX_BYTES = 20 * 1024 * 1024  # images, audio and scanned PDFs (pre-flight F31)
 CAPTURED_AT_MAX = 40
@@ -41,6 +48,12 @@ CHOOSE_EXCERPT_MAX_CHARS = 4_000
 CHOOSE_QUESTION_MAX_CHARS = 2_000
 EMBED_MAX_TEXTS = 64
 EMBED_TEXT_MAX_CHARS = 8_000
+
+
+def scan_max_tokens(pages: int) -> int:
+    """The output budget for reading a scanned PDF of `pages` pages."""
+    return min(SCAN_MAX_TOKENS, max(READING_MAX_TOKENS, pages * SCAN_TOKENS_PER_PAGE))
+
 
 TOO_LARGE = "too large to send in one call"
 PHOTO_TYPE = "a photo type the reading model cannot take"
@@ -364,6 +377,7 @@ def _reading(
     images: int = 0,
     audio_bytes: int = 0,
     scan: bool = False,
+    max_tokens: int = READING_MAX_TOKENS,
 ) -> tuple[ReadingOut, Reply]:
     messages = [{"role": "user", "content": [{"type": "text", "text": prompt}, part]}]
     ps = or_.settings.points[point]
@@ -375,7 +389,7 @@ def _reading(
         input_chars=_chars(messages),
         images=images,
         audio_bytes=audio_bytes,
-        max_tokens=READING_MAX_TOKENS,
+        max_tokens=max_tokens,
     )
     reply = or_.call(
         point,
@@ -384,7 +398,7 @@ def _reading(
         messages=messages,
         schema=strict_json_schema(ReadingOut),
         estimate_usd=estimate,
-        max_tokens=READING_MAX_TOKENS,
+        max_tokens=max_tokens,
         scan=scan,
     )
     try:
@@ -418,7 +432,8 @@ def read_scan(
     or_: OpenRouter, *, item_id: str | None, digest: str | None, pdf: bytes, pages: int
 ) -> tuple[ReadingOut, Reply]:
     """The text of a scanned PDF, read natively by the read point's scan model (pre-flight F2),
-    metered as point `read`. Each page counts as an image in the estimate (F31).
+    metered as point `read`. Each page counts as an image in the estimate (F31), and the output
+    budget grows with the pages (`scan_max_tokens`, 0.3.2).
 
     No plugin is sent: zero data retention does not cover plugins. And without `file` input in
     the model's catalog row OpenRouter could fall back to an OCR plugin, so such a model is
@@ -449,6 +464,7 @@ def read_scan(
         part=part,
         images=pages,
         scan=True,
+        max_tokens=scan_max_tokens(pages),
     )
 
 
