@@ -1272,3 +1272,36 @@ def test_typographic_folding_counts_occurrences_alike() -> None:
     assert text[start:end] == "Aino's keys" and start > 10
     with pytest.raises(Rejected):
         locate(text, "Aino's keys", 3)
+
+
+# --- 0.3.3: a quote found exactly once is that span, whatever its occurrence number ----------
+
+
+def test_a_unique_quote_with_a_wrong_occurrence_is_its_one_span() -> None:
+    text = "Lunch with Sam on Friday."
+    start, end = locate(text, "Sam", 2)
+    assert text[start:end] == "Sam"
+    start, end = locate("Muista \u201cSam\u201d nyt", '"Sam"', 5)  # after the folding
+    assert (start, end) == (7, 12)
+
+
+def test_a_repeated_quote_with_an_occurrence_out_of_range_is_rejected() -> None:
+    with pytest.raises(Rejected, match="quote not found in the content"):
+        locate("Sam, then Sam again.", "Sam", 3)
+    with pytest.raises(Rejected):
+        locate("Lunch with Sam.", "Sam", 0)  # no occurrence 0
+
+
+def test_a_unique_quote_does_not_loosen_anything_else() -> None:
+    for quote in ("sam", "Samuel", "with  Sam on Saturday"):
+        with pytest.raises(Rejected):
+            locate("Lunch with Sam on Friday.", quote, 2)
+
+
+def test_a_unique_quote_with_a_wrong_occurrence_is_applied(db: Db) -> None:
+    item = db.item(LUNCH)
+    p = proposal(fact("Sam", occurrence=2), fact("Lunch", type="commitment", occurrence=3))
+    got, _ = db.apply(item, p, source=LUNCH)
+    assert got == "applied"
+    rows = db.facts(item)
+    assert sorted(LUNCH[r["span_start"] : r["span_end"]] for r in rows) == ["Lunch", "Sam"]

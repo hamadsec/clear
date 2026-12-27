@@ -183,7 +183,9 @@ def locate(source: str, quote: str, occurrence: int) -> tuple[int, int]:
     `quote`, both compared in NFC with white space folded and typographic punctuation in its
     plain form (0.3.2); case is kept. The span found must
     fold to exactly the quote, so a match that begins or ends inside a composed letter fails.
-    Raises Rejected: no fuzzy match, no repair (Review Focus 5).
+    A quote found exactly once is that span whatever its occurrence number (0.3.3); a quote
+    found more often needs an occurrence it reaches. Raises Rejected: no fuzzy match, no repair
+    (Review Focus 5).
 
     A quote of the text as the model saw it, with the frame's own tag escaped by `fence`, is
     found too, and maps to the tag in `source` (Task 10 review I1). No other escape is undone."""
@@ -247,11 +249,14 @@ def _locate(source: str, folding: Folded, quote: str, occurrence: int) -> tuple[
         raise Rejected(NOT_FOUND)
     folded, starts, ends = folding
     pos, at = -1, 0
-    for _ in range(occurrence):
-        pos = folded.find(q, at)
-        if pos < 0:
+    for n in range(occurrence):
+        found = folded.find(q, at)
+        if found < 0:
+            # Found exactly once: that is the one span, whatever number the model gave (0.3.3).
+            if n == 1:
+                break
             raise Rejected(NOT_FOUND)
-        at = pos + len(q)
+        pos, at = found, found + len(q)
     start, end = starts[pos], ends[pos + len(q) - 1]
     if _norm(source[start:end]) != q:
         raise Rejected(NOT_FOUND)
