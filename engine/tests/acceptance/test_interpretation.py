@@ -654,3 +654,33 @@ def test_a_fact_whose_value_is_too_long_is_left_out_alone(
         "1 fact was left out because it broke a rule "
         "(operation 2: a fact's value is missing or longer than 300 characters)"
     )
+
+
+def test_queue_route_takes_exactly_one_choice(client: TestClient) -> None:
+    for body in (
+        {"all": True, "failed": True},
+        {"batch_id": "x", "failed": True},
+        {"all": True, "batch_id": "x", "failed": True},
+        {},
+    ):
+        r = client.post("/v1/interpretation/queue", json=body)
+        assert r.status_code == 422, body
+    ok = client.post("/v1/interpretation/queue", json={"failed": True})
+    assert (ok.status_code, ok.json()) == (200, {"queued": 0})
+
+
+def test_queue_failed_requeues_a_failed_item_and_audits_it(
+    client: TestClient, interpreted: str, cfg: Config, worker_once: WorkerOnce
+) -> None:
+    holdings = _open(cfg, Store.HOLDINGS)
+    try:
+        holdings.execute(
+            "UPDATE interpret_state SET status = 'failed', reason = 'made-up failure' "
+            "WHERE item_id = ?",
+            (interpreted,),
+        )
+    finally:
+        holdings.close()
+    r = client.post("/v1/interpretation/queue", json={"failed": True})
+    assert (r.status_code, r.json()) == (200, {"queued": 1})
+    assert _get(client, interpreted)["state"] == "waiting"

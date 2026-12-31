@@ -25,6 +25,7 @@ from clear.interpret.points import (
     chunks,
     scan_max_tokens,
 )
+from clear.interpret.queue import select_failed
 from clear.interpret.readers import NotReadable, docx_read, pdf_text, plan_for
 from clear.interpret.settings import READABLE_LAYERS, InterpretSettings, Point, load_settings
 from clear.interpret.spend import CHARS_PER_TOKEN, estimate_usd
@@ -145,6 +146,19 @@ def _selected(
     return [_item(r) for r in rows]
 
 
+def _failed_items(holdings: sqlite3.Connection, s: InterpretSettings) -> list[Item]:
+    """The items `queue_failed` would queue, newest first. Read only."""
+    ids = select_failed(holdings, s).item_ids
+    items: list[Item] = []
+    for start in range(0, len(ids), 500):
+        part = ids[start : start + 500]
+        marks = ",".join("?" * len(part))
+        rows = holdings.execute(f"{_SELECT} WHERE i.id IN ({marks})", part).fetchall()  # noqa: S608
+        items.extend(_item(r) for r in rows)
+    items.sort(key=lambda i: (i.recorded_at, i.id), reverse=True)
+    return items
+
+
 def estimate(
     holdings: sqlite3.Connection,
     artifacts: ArtifactStore,
@@ -152,14 +166,23 @@ def estimate(
     *,
     held: bool = False,
     batch_id: str | None = None,
+    failed: bool = False,
 ) -> Estimate:
-    """Count and price the waiting items, or the held ones (of one import batch, if given)."""
+    """Count and price the waiting items, the held ones (of one import batch, if given), or the
+    failed and rejected ones `queue_failed` would queue: exactly one of the three."""
+    if failed and (held or batch_id is not None):
+        raise ValueError("failed items are estimated on their own: not with held or a batch")
     if batch_id is not None and not held:
         raise ValueError("a batch is estimated among the held items: give --held with it")
     s = load_settings(ops)
     e = Estimate()
     price = _Pricer(ops, s, e)
-    for item in _selected(holdings, s, held=held, batch_id=batch_id):
+    chosen = (
+        _failed_items(holdings, s)
+        if failed
+        else _selected(holdings, s, held=held, batch_id=batch_id)
+    )
+    for item in chosen:
         plan, _ = plan_for(item)
         e.items += 1
         e.by_plan[plan] = e.by_plan.get(plan, 0) + 1

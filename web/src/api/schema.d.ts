@@ -161,6 +161,7 @@ export interface paths {
         /**
          * Post Queue
          * @description Owner decision D4: the held backlog is read only when queued, all or by import batch.
+         *     `failed` (0.3.5) queues the items that failed or were rejected, to be read again.
          */
         post: operations["post_queue_v1_interpretation_queue_post"];
         delete?: never;
@@ -925,7 +926,8 @@ export interface components {
         };
         /**
          * QueueIn
-         * @description Exactly one of: every held item (all), or the held items of one import batch.
+         * @description Exactly one of: every held item (all), the held items of one import batch, or the items
+         *     that failed or were rejected (failed).
          */
         QueueIn: {
             /**
@@ -935,6 +937,11 @@ export interface components {
             all: boolean;
             /** Batch Id */
             batch_id?: string | null;
+            /**
+             * Failed
+             * @default false
+             */
+            failed: boolean;
         };
         /** Queued */
         Queued: {

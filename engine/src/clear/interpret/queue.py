@@ -10,9 +10,11 @@ read newest first (NFR-1.4: a new capture comes before the backlog).
 
 import sqlite3
 from collections.abc import Collection
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from clear.db import write_tx
+from clear.interpret.points import TOO_LONG
 from clear.interpret.settings import READABLE_LAYERS, InterpretSettings
 from clear.items import _VISIBLE  # the one rule for which items readers may see
 
@@ -135,6 +137,64 @@ def reinterpret(holdings: sqlite3.Connection, item_id: str) -> bool:
             (item_id, now),
         )
     return True
+
+
+@dataclass(frozen=True)
+class Retryable:
+    """The items that have no interpretation from their latest pass and may be read again, and
+    the ones left out because sending them again cannot help."""
+
+    item_ids: tuple[str, ...]
+    skipped_at_largest_budget: tuple[str, ...]
+
+
+# Failed, or done with a rejected proposal and no applied one created after the latest rejected.
+_FAILED_WHERE = (
+    "(st.status = 'failed' OR (st.status = 'done' "
+    "AND EXISTS (SELECT 1 FROM proposal r WHERE r.item_id = i.id AND r.status = 'rejected') "
+    "AND NOT EXISTS (SELECT 1 FROM proposal a WHERE a.item_id = i.id AND a.status = 'applied' "
+    "AND a.created_at > (SELECT max(r2.created_at) FROM proposal r2 "
+    "WHERE r2.item_id = i.id AND r2.status = 'rejected'))))"
+)
+
+
+def select_failed(holdings: sqlite3.Connection, s: InterpretSettings) -> Retryable:
+    """Items whose latest pass left them with no interpretation: failed, or rejected only.
+
+    Visible, of a permitted layer, never 'locked'. A scan cut short at its largest budget
+    (state reason holds TOO_LONG, 0.3.4) is listed, not queued: sending it again cannot help.
+    Read only."""
+    layers = _layers(s)
+    if not layers:
+        return Retryable((), ())
+    rows = holdings.execute(
+        "SELECT i.id, st.reason FROM item i "  # noqa: S608
+        "JOIN interpret_state st ON st.item_id = i.id "
+        f"WHERE {_VISIBLE} AND i.layer IN ({_marks(layers)}) AND i.layer != 'locked' "
+        f"AND {_FAILED_WHERE} ORDER BY i.recorded_at DESC, i.id DESC",
+        layers,
+    ).fetchall()
+    retry: list[str] = []
+    skipped: list[str] = []
+    for r in rows:
+        (skipped if r["reason"] and TOO_LONG in r["reason"] else retry).append(str(r["id"]))
+    return Retryable(tuple(retry), tuple(skipped))
+
+
+def queue_failed(holdings: sqlite3.Connection, s: InterpretSettings) -> int:
+    """Queue the retryable items as `reinterpret` does: waiting, step 'read', no attempts. Their
+    earlier interpretation, if any, is superseded only when a new one applies. Spends nothing."""
+    now = stamp(datetime.now(UTC))
+    with write_tx(holdings):
+        ids = select_failed(holdings, s).item_ids
+        for item_id in ids:
+            holdings.execute(
+                "UPDATE interpret_state SET status = 'waiting', step = 'read', attempts = 0, "
+                "next_try_at = NULL, reason = NULL, wait_for_settings = 0, "
+                "version = version + 1, updated_at = ? WHERE item_id = ?",
+                (now, item_id),
+            )
+    return len(ids)
 
 
 def try_waiting_now(holdings: sqlite3.Connection) -> int:

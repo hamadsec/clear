@@ -240,7 +240,7 @@ macOS or Linux: the same, with the JSON in single quotes and no backslashes: `'{
 docker compose exec worker python -m clear interpret estimate --held
 ```
 
-counts the held items, says what reading them involves (text, PDF pages, photos, audio, and what cannot be read) and gives a cost range, deliberately high. It sends nothing. Without `--held` it counts the items waiting to be read. Add `--batch <id>` (an id from `import list`) for the held items of one import.
+counts the held items, says what reading them involves (text, PDF pages, photos, audio, and what cannot be read) and gives a cost range, deliberately high. It sends nothing. Without `--held` it counts the items waiting to be read. Add `--batch <id>` (an id from `import list`) for the held items of one import. Add `--failed` instead for the items that failed or were rejected, the ones `queue --failed` below would read again.
 
 To check a model and the providers before your own items go, run one point on a made-up sample of your own. The sample must be a file inside the worker's container; its `/tmp` is the place:
 
@@ -266,6 +266,15 @@ docker compose exec api python -m clear interpret queue --all
 ```
 
 queues every held item. `--batch <id>` queues only one import's. Items are read newest first, and the monthly limit still applies.
+
+### Read the failed and rejected items again
+
+```
+docker compose exec worker python -m clear interpret estimate --failed
+docker compose exec api python -m clear interpret queue --failed
+```
+
+The first counts and prices the items that have no interpretation from their last pass (it failed, or every reply was rejected) and sends nothing. The second queues them to be read from their kept originals, newest first; it spends nothing itself, and the worker sends each call only if it fits the monthly limit. An earlier interpretation, if there is one, is replaced only when a new one applies. Items of locked content, of layers you have not permitted, or of an import still in progress are never included. A long scan that failed with "too long to read in one call" is left out, because sending it again cannot help; `queue --failed` prints its id so you can still reinterpret it by hand. The route `POST /v1/interpretation/queue` takes `{"failed": true}` for the same, with exactly one of `all`, `batch_id` or `failed`.
 
 ### What you see
 

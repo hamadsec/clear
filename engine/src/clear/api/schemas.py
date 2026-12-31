@@ -321,10 +321,12 @@ class ProposalReverted(BaseModel):
 
 
 class QueueIn(BaseModel):
-    """Exactly one of: every held item (all), or the held items of one import batch."""
+    """Exactly one of: every held item (all), the held items of one import batch, or the items
+    that failed or were rejected (failed)."""
 
     model_config = ConfigDict(extra="forbid")
     all: bool = False
+    failed: bool = False
     batch_id: str | None = Field(default=None, max_length=64)
 
 

@@ -675,25 +675,29 @@ def _usd(value: float) -> str:
     return f"${value:,.2f}"
 
 
-def _interpret_estimate(held: bool, batch: str | None) -> int:
+def _interpret_estimate(held: bool, batch: str | None, failed: bool = False) -> int:
     from clear.artifacts import ArtifactStore
     from clear.interpret.estimate import estimate
     from clear.stores import artifact_root
 
     if batch is not None and not held:
         raise _Refused("A batch is estimated among the held items: give --held with --batch.")
+    if failed and (held or batch is not None):
+        raise _Refused("--failed stands alone: do not give it with --held or --batch.")
     cfg = load_config()
     holdings = _store(cfg, Store.HOLDINGS, readonly=True)
     try:
         ops = _store(cfg, Store.OPS, readonly=True)
         try:
             artifacts = ArtifactStore(artifact_root(cfg, Store.HOLDINGS), readonly=True)
-            e = estimate(holdings, artifacts, ops, held=held, batch_id=batch)
+            e = estimate(holdings, artifacts, ops, held=held, batch_id=batch, failed=failed)
         finally:
             ops.close()
     finally:
         holdings.close()
     which = "held" if held else "waiting"
+    if failed:
+        which = "failed or rejected, to be read again"
     if batch is not None:
         which += f" in import {batch}"
     print(f"{_count(e.items, 'item')} {which}:")
@@ -850,21 +854,40 @@ def _api_stores(cfg: Config) -> dict[Store, sqlite3.Connection]:
     return conns
 
 
-def _interpret_queue(all_held: bool, batch: str | None) -> int:
+def _interpret_queue(all_held: bool, batch: str | None, failed: bool = False) -> int:
     from clear.audit import AuditLog
-    from clear.interpret.queue import queue_held
+    from clear.interpret.queue import queue_failed, queue_held, select_failed
+    from clear.interpret.settings import load_settings
 
-    if all_held == (batch is not None):
-        raise _Refused("Say --all (every held item) or --batch ID (one import's held items).")
+    if [all_held, batch is not None, failed].count(True) != 1:
+        raise _Refused(
+            "Say --all (every held item), --batch ID (one import's held items) "
+            "or --failed (the items that failed or were rejected)."
+        )
     conns = _api_stores(load_config())
     try:
         AuditLog(conns[Store.AUDIT], SERVICE_API).append(
             actor=OWNER_ACTOR, purpose="owner", op="interpret.queue"
         )
-        n = queue_held(conns[Store.HOLDINGS], batch_id=batch, all_held=all_held)
+        if failed:
+            s = load_settings(conns[Store.OPS])
+            left_out = select_failed(conns[Store.HOLDINGS], s).skipped_at_largest_budget
+            n = queue_failed(conns[Store.HOLDINGS], s)
+        else:
+            n = queue_held(conns[Store.HOLDINGS], batch_id=batch, all_held=all_held)
     finally:
         for c in conns.values():
             c.close()
+    if failed:
+        print(f"Queued {_count(n, 'failed or rejected item')} to be read again, newest first.")
+        if left_out:
+            print(
+                f"{_count(len(left_out), 'long scan')} left out: too long to read in one call, "
+                "so sending again cannot help. Reinterpret one by hand if you want to; ids:"
+            )
+            for item_id in left_out:
+                print(f"  {item_id}")
+        return 0
     print(f"Queued {_count(n, 'held item')} to be read, newest first.")
     return 0
 
@@ -1025,11 +1048,11 @@ def _interpret(args: argparse.Namespace) -> int:
                 return _settings_show()
             return _settings_set(args.key, args.value)
         if args.action == "estimate":
-            return _interpret_estimate(args.held, args.batch)
+            return _interpret_estimate(args.held, args.batch, args.failed)
         if args.action == "try":
             return _interpret_try(args.point, args.file)
         if args.action == "queue":
-            return _interpret_queue(args.all, args.batch)
+            return _interpret_queue(args.all, args.batch, args.failed)
         return _interpret_show(args.item)
     except (_Refused, SchemaMismatch, UnsafeFilesystem) as err:
         print(" ".join(str(err).split()), file=sys.stderr)
@@ -1053,14 +1076,20 @@ def _interpret_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
     )
     est.add_argument("--held", action="store_true", help="the held items instead of waiting ones")
     est.add_argument("--batch", help="with --held: only the held items of this import")
+    est.add_argument(
+        "--failed", action="store_true", help="the items that failed or were rejected instead"
+    )
     tr = actions.add_parser(
         "try", help="(worker) run one point on a made-up sample file; metered, stores nothing"
     )
     tr.add_argument("--point", required=True, choices=["derive", "read", "transcribe"])
     tr.add_argument("--file", required=True, help="a made-up sample inside the container")
-    q = actions.add_parser("queue", help="(api) let held items be read: --all or --batch ID")
+    q = actions.add_parser(
+        "queue", help="(api) let items be read: --all or --batch ID (held), or --failed"
+    )
     q.add_argument("--all", action="store_true", help="every held item")
     q.add_argument("--batch", help="the held items of one import (from 'import list')")
+    q.add_argument("--failed", action="store_true", help="items that failed or were rejected")
     sh = actions.add_parser("show", help="(api) print an item's interpretation")
     sh.add_argument("item", help="the item's id")
     st = sub.add_parser("settings", help="(api) show or change the interpretation settings")

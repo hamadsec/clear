@@ -1556,7 +1556,7 @@
       },
       "QueueIn": {
         "additionalProperties": false,
-        "description": "Exactly one of: every held item (all), or the held items of one import batch.",
+        "description": "Exactly one of: every held item (all), the held items of one import batch, or the items\nthat failed or were rejected (failed).",
         "properties": {
           "all": {
             "default": false,
@@ -1574,6 +1574,11 @@
               }
             ],
             "title": "Batch Id"
+          },
+          "failed": {
+            "default": false,
+            "title": "Failed",
+            "type": "boolean"
           }
         },
         "title": "QueueIn",
@@ -2563,7 +2568,7 @@
     },
     "/v1/interpretation/queue": {
       "post": {
-        "description": "Owner decision D4: the held backlog is read only when queued, all or by import batch.",
+        "description": "Owner decision D4: the held backlog is read only when queued, all or by import batch.\n`failed` (0.3.5) queues the items that failed or were rejected, to be read again.",
         "operationId": "post_queue_v1_interpretation_queue_post",
         "requestBody": {
           "content": {
