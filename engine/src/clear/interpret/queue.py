@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from clear.db import write_tx
+from clear.interpret.apply import current_readings
 from clear.interpret.points import TOO_LONG
 from clear.interpret.settings import READABLE_LAYERS, InterpretSettings
 from clear.items import _VISIBLE  # the one rule for which items readers may see
@@ -179,10 +180,8 @@ def _latest_pass_applied(holdings: sqlite3.Connection, item_id: str) -> bool:
             if p["chunk"] == 0:
                 break
         return False
-    readings = holdings.execute(
-        "SELECT id, created_at FROM reading WHERE item_id = ? ORDER BY created_at, id",
-        (item_id,),
-    ).fetchall()
+    # Only a later pass that applied supersedes readings, so the latest pass's are current.
+    readings = current_readings(holdings, item_id)
     newest = max(
         (str(r["created_at"]) for r in readings if str(r["created_at"]) <= props[-1]["created_at"]),
         default="",
