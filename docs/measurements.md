@@ -2,7 +2,7 @@
 
 This is how Clear behaved under load on one home PC. It is the "real workload" check left to Phase 1 by Architecture 8.2, item 1.
 
-**Phase 4, search and Ask (2026-12-31): not measured yet.** Release 0.4.0 went out without these numbers. The test was written to measure word search and Ask on this PC with a made-up OpenRouter (the stub, 0.2 s a call), not a real model. A real model adds its own time to every Ask: Phase 0 measured about 1.8 to 2 s per call. The corpus was synthetic: 5,000 made-up notes in English, Finnish and Urdu, about 20 million characters and 20,000 passages. That is about a year's worth by item count, but not real material. The run was stopped about three minutes in, while the made-up notes were still being read and indexed. The PC ran short of memory with the owner's own Clear running beside the test stack, so the tool driving the test stopped it. No search or Ask time was recorded, so NFR-1.3 (word search p95 under 3 s) is **not shown yet on this PC**. The rebuild from an empty index (FR-13.2) was not measured either. What the short run did show is under "Search and Ask (Phase 4)" below. Year-three size (300,000 meaning entries) was measured only in Phase 0, with more memory than the worker has now.
+**Phase 4, search and Ask (2026-12-31), measured at one-fifth scale.** Word search and Ask were measured on this PC against a made-up OpenRouter (the stub, 0.2 s a call), not a real model. A real model adds its own time to every Ask: Phase 0 measured about 1.8 to 2 s per call. The corpus was synthetic: 1,000 made-up notes in English, Finnish and Urdu (4,000 passages), then about 2,000 more items from the capture load. That is **one fifth of the planned year's worth** (5,000 notes). A 5,000-note run was stopped by memory, because the owner's own Clear was running beside it. Word search p95 was 0.14 s under load (NFR-1.3 asks for under 3 s). The rebuild from an empty index took 114 s, but its answers did not all match the ones before: see "Search and Ask (Phase 4)" below. Year-three size (300,000 meaning entries) was measured only in Phase 0, with more memory than the worker has now.
 
 **Since Phase 3 (2026-12-21):** the worker is now measured as a writer alongside capture and an import: three writers on the holdings at once, and the worker killed five times mid-backlog. The model was a stub on the test's own network, so real model call times and costs are not measured here. A power cut is still untested. The material is synthetic: made-up files and notes, not a real folder. The Phase 3 corpus was a quarter of the planned size, because this PC's free memory cannot hold more (see below).
 
@@ -271,17 +271,64 @@ In Task 11's first run, at the old 192 MB limit with the worker near that limit 
 
 ## Search and Ask (Phase 4)
 
-Tests: `tests/stack/test_search_stack.py::test_task6_nfr_1_3_search_and_ask_under_load` and `::test_task6_fr_13_2_rebuild_on_the_stack` (both marked `pc`; run alone with `pytest tests/stack -m pc -k task6`). They share one throwaway stack. The stack imports 5,000 made-up notes and waits until all of them are read and indexed against the stub. Then the first test runs 200 word searches and 50 asks while `load.py` captures without pause. It asserts that word search p95 is under 3 s and capture p95 under 2 s, that no `database is locked` appears, and that integrity and the audit chain hold. The second test records the answers to 20 made-up questions and removes the index volume. It waits for the worker to rebuild the index, then asserts the same answers, quote for quote. It also records memory peaks, the index size per 1,000 passages, the working-set share, the first query after a restart and the `index` commands' output.
+Tests: `tests/stack/test_search_stack.py::test_task6_nfr_1_3_search_and_ask_under_load` and `::test_task6_fr_13_2_rebuild_on_the_stack` (both marked `pc`; run alone with `pytest tests/stack -m pc -k task6`). They share one throwaway stack. The stack imports the made-up notes and waits until all are read and indexed against the stub. The stub answers at once for this set-up and in 0.2 s for everything measured.
 
-**Run of 2026-12-31 (seed 518900391): stopped before any measurement.**
+**One fifth of the planned size.** The plan was 5,000 notes. The first run at that size was stopped about three minutes in, with 1.14 GiB free, while the notes were still being read. The owner's own Clear was running, and the tool driving the test stopped it for memory. So the corpus is 1,000 notes (`CLEAR_TEST_TASK6_NOTES=5000` runs the full size), as Phase 3 Task 11 ran a quarter. The memory floors were never lowered.
 
 | | |
 |---|---|
-| Host memory free | 1.98 GiB before the stack, 1.42 GiB with it up, 1.14 GiB when the run was stopped |
+| Date, seed | 2026-12-31, 3983899634 |
+| Host memory free | 1.53 GiB before the stack, 1.07 GiB with it up, 1.65 GiB before the load; lowest 787 MB (the floor is 700 MB) |
 | Other containers | The owner's own Clear install was running |
-| Corpus | 5,000 notes, 20,421,982 characters, imported in full |
-| When stopped (about 3 minutes in) | 1,336 of 5,000 notes read; 13,008 passages indexed by words, 5,652 of them with a meaning entry |
-| Memory then (`docker stats`, one sample) | worker 125 MB of 256 MB; api 63 MB of 224 MB; stub 18 MB |
+| Corpus | 1,000 notes, 4,083,927 characters, captured over the last 18 months |
+| Import, then read and indexed | 10.6 s, then 60.7 s (stub answering at once) |
+| Index after the corpus | 1,000 items, 4,000 passages, all with a meaning entry; 45.7 MB on disk |
 
-The tool driving the test stopped it because the PC ran short of memory. The test's own floor (700 MB free) was not reached, and nothing was lowered or bypassed. The memory limits stay as they are: the one sample is under 75 % of each limit, but it is not a peak. To measure, run the two tests while less else is running on the PC.
+### Word search and Ask under a capture load (NFR-1.3)
 
+The test ran 200 word searches and 50 asks, one after another, from fixed made-up lists, while `tests/stack/load.py` captured without pause and the worker read and indexed the new captures. The window lasted 45.6 s and the load got 2,572 captures acknowledged.
+
+| | Count | Median | 95th percentile | Max |
+|---|---|---|---|---|
+| Word search (`GET /v1/search`) | 200 | 0.103 s | **0.137 s** | 0.153 s |
+| Ask (`POST /v1/ask`, stub at 0.2 s a call) | 50 (all answered) | 0.493 s | 0.553 s | 0.632 s |
+| Text capture meanwhile | 1,407 | 0.012 s | 0.021 s | 0.092 s |
+| File capture meanwhile | 694 | 0.029 s | 0.062 s | 0.127 s |
+
+- NFR-1.3 asks for word search p95 under 3 s. It was 0.14 s.
+- An Ask is a question embedding and one `choose` call, about 0.4 s of stub time. With a real model, add about 1.8 to 2 s per call.
+- Capture p95 stayed under 0.1 s, well inside NFR-1.1's 2 s.
+- `database is locked`: 0 (api, worker, backup). `integrity_check` was `ok` on all five databases, and the audit chain held.
+
+### Rebuild from an empty index (FR-13.2)
+
+After the load's captures were read and indexed (142.6 s), the index held 3,080 items and 8,701 passages, all with a meaning entry. The test recorded the answers to 20 made-up questions. All 20 were answered. It then stopped and removed the api and worker containers (both mount the index volume), removed the volume and started them again.
+
+| | |
+|---|---|
+| Rebuild, from `up` to "words and meaning" | **113.5 s** (8,701 passages, the stub at 0.2 s a call) |
+| After the rebuild | 3,080 items and 8,701 passages, all with a meaning entry: the same counts |
+| Same answers, quote for quote and in order | **5 of 20**: the test failed |
+| First query after restarting api and worker | search 0.136 s (the next 0.141 s); Ask 0.623 s (the next 0.534 s) |
+
+Two causes were found for the different answers:
+
+1. **Equal scores were ordered by passage row id**, in word search, in the meaning list and in Ask's fusion. A rebuild hands row ids out again in another order. This was fixed in 0.4.1: ties go by item id, then by the passage's source, reading and offset. Engine tests prove it.
+2. **Word ranking depends on the index's history.** In FTS5 tables made with `contentless_delete=1`, which the word index uses, a deleted row still counts in the row total that bm25 weighs words by. `optimize` does not reset that total. This was checked in the engine image (SQLite 3.46.1): rows deleted and added back make a word's weight rise, as if the table held twice the rows. The worker deletes and re-adds an item's rows every time it re-indexes it. So an index that has been used a while ranks a little differently from a freshly rebuilt one. The order can differ while the same passages are found. This is not fixed. Only a rebuild resets the total.
+
+The rebuild test was not run again after the fix in 1. The run was stopped for memory while it waited for 1.5 GiB free. So it is not yet shown whether cause 2 alone still changes answers.
+
+### Memory, index size and the working set
+
+| | api | worker | stub |
+|---|---|---|---|
+| Peak while the corpus was read and indexed | 64.8 MB | 99.5 MB | 32.7 MB |
+| Peak during search, Ask and the capture load | 92.3 MB | 137.3 MB | 37.2 MB |
+| Peak during the rebuild | 73.3 MB | 134.0 MB | 34.7 MB |
+| `mem_limit` | 224 MB | 256 MB | |
+
+Both peaks stayed under 75 % of their limits (api 41 %, worker 54 %), so the limits stay as they are.
+
+- **Index on disk:** about 11.4 MB per 1,000 passages, with words, fragments and 768-number meaning entries together (45.7 MB for 4,000 passages; 98.7 MB for 8,701).
+- **Working set:** 66.5 % of the corpus (notes captured over 18 months: the last 365 days are in it). With the load's new captures, 89.1 % of items.
+- **Index commands:** `index status`, `index estimate`, `index estimate --held` and `index queue --held` (queued 0) all exited 0. `index rebuild` without `--yes` refused at a deliberately high $0.26 (exit 2). `index rebuild --yes` emptied the index, and `index status` then said it was catching up.

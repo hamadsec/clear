@@ -143,12 +143,15 @@ def test_capture_and_search_while_the_index_catches_up(stack_with_stub: StubStac
 
 
 # --- Task 6: search and Ask on this PC (marked `pc`) -------------------------------------------
-# A year's worth of notes by count, synthetic: 5,000 made-up notes in English, Finnish and Urdu,
-# about 4,000 characters each (about 20,000 passages), imported, then interpreted and indexed
-# against the stub. Run them alone, one stack at a time: `pytest tests/stack -m pc -k task6`.
-# Every word below is made up (FR-21.10).
+# Synthetic notes in English, Finnish and Urdu, about 4,000 characters each (about four passages
+# a note), imported, then interpreted and indexed against the stub. The plan's size is a year's
+# worth by count, 5,000 notes; this PC's free memory holds one fifth of it beside the owner's
+# install (the 5,000-note run was stopped by memory, docs/measurements.md), as Phase 3 Task 11
+# ran a quarter. CLEAR_TEST_TASK6_NOTES=5000 runs the full size on a PC with room for it. Run
+# them alone, one stack at a time: `pytest tests/stack -m pc -k task6`. Every word below is made
+# up (FR-21.10).
 
-SEARCH_NOTES = 5_000
+SEARCH_NOTES = int(os.environ.get("CLEAR_TEST_TASK6_NOTES") or 1_000)
 NOTE_CHARS = 4_000
 DAY_NS = 86_400 * 10**9
 SPREAD_DAYS = 548  # captured over the last eighteen months: about two in three in the working set
