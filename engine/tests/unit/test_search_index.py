@@ -10,8 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from clear.db import open_db
 from clear.layers import Actor
-from clear.search import indexer
+from clear.search import indexer, vectors
 from clear.search.passages import base_version
 from clear.search.words import WordHit, search_index
 from tests.unit.search_helpers import NOW, Idx, make_idx
@@ -234,6 +235,8 @@ def test_forget_on_its_own_purges_and_the_daily_check_merges(idx: Idx) -> None:
     assert indexer.forget(idx.index, gone) > 0  # as the askline's /forget runs it
     assert b"qqmurkel" not in _index_bytes(idx)
     stale = idx.note("Made-up note: qqplinth.")
+    for n in range(10):  # one deleted row stays under a fifth: the purge path, not a re-create
+        idx.note(f"Made-up filler note {n}.")
     idx.drain()
     idx.index.execute(
         "DELETE FROM passage_words WHERE rowid IN (SELECT id FROM passage WHERE item_id = ?)",
@@ -386,3 +389,162 @@ def test_word_ties_follow_item_and_offset_not_row_id(idx: Idx) -> None:
     assert pids[first] > pids[third], "not vacuous: the row ids are out of item order"
     hits = search_index(idx.index, "copper kettle", layers=BOTH, live_only=False, limit=10)
     assert [h.item_id for h in hits if h.passage_id is not None] == [first, second, third]
+
+
+# --- deleted rows in the word tables' totals (0.4.2) -------------------------------------------
+# A contentless-delete FTS5 table keeps a deleted row in its row and token totals, which bm25
+# reads; 'optimize' and 'merge' do not lower them and 'rebuild' is refused for a contentless
+# table. Only a new table (or 'delete-all') starts them again, so the daily check re-creates the
+# word tables from base once deleted rows pass a fifth of the live ones.
+
+BM25_QUERIES = ("umbrella", "tampere", "made", "euroa", "kokous", "zq")
+GRAM_QUERIES = ("umb", "tam", "made", "eur", "kok")
+
+
+def _bm25(idx: Idx) -> dict[tuple[str, str], list[tuple[object, ...]]]:
+    """Every raw bm25 score of every word table, by the row's place, not its row id."""
+    out: dict[tuple[str, str], list[tuple[object, ...]]] = {}
+    places = {
+        "passage": "e.item_id, e.source, coalesce(e.reading_id, ''), e.start",
+        "fact_entry": "e.item_id, e.fact_id",
+    }
+    for table, join, queries in (
+        ("passage_words", "passage", BM25_QUERIES),
+        ("passage_grams", "passage", GRAM_QUERIES),
+        ("fact_words", "fact_entry", BM25_QUERIES),
+    ):
+        for q in queries:
+            rows = idx.rows(
+                f"SELECT {places[join]}, round({table}.rank, 9) FROM {table} "  # noqa: S608
+                f"JOIN {join} e ON e.id = {table}.rowid WHERE {table} MATCH ? "
+                f"ORDER BY {places[join]}",
+                f'"{q}"',
+            )
+            out[(table, q)] = [tuple(r) for r in rows]
+    return out
+
+
+def _reindex_all(idx: Idx) -> None:
+    """Every item gets a new fact: its base version changes and the worker writes its rows
+    again, deleting the old ones (the drift a long-used index has)."""
+    for (item_id,) in idx.rows("SELECT item_id FROM indexed_item ORDER BY item_id"):
+        idx.fact(item_id, "commitment", "made-up zq value")
+    idx.drain()
+
+
+def _deleted(idx: Idx) -> dict[str, int]:
+    return {t: d for t, (d, _) in indexer.word_drift(idx.index).items()}
+
+
+def test_drift_then_recreate_scores_like_a_fresh_build(idx: Idx) -> None:
+    _corpus(idx)
+    idx.drain()
+    _reindex_all(idx)
+    _reindex_all(idx)
+    drifted = _bm25(idx)
+    assert sum(map(len, drifted.values())) >= 15, "not vacuous: the queries find rows"
+    assert all(_deleted(idx).values()), "not vacuous: every word table holds deleted rows"
+    words = find(idx, "umbrella")
+    indexer.recreate_words(idx.holdings, idx.index)
+    assert _deleted(idx) == {t: 0 for t in _deleted(idx)}
+    recreated, recreated_snapshot = _bm25(idx), _snapshot(idx)
+    assert find(idx, "umbrella") == words
+    indexer.rebuild(idx.index)
+    idx.drain()
+    fresh = _bm25(idx)
+    assert drifted != fresh, "not vacuous: the deleted rows changed the scores"
+    assert recreated == fresh
+    assert recreated_snapshot == _snapshot(idx)
+
+
+def test_rebuild_starts_the_word_totals_again(idx: Idx) -> None:
+    _corpus(idx)
+    idx.drain()
+    _reindex_all(idx)
+    assert any(_deleted(idx).values())
+    indexer.rebuild(idx.index)
+    assert all((d, live) == (0, 0) for d, live in indexer.word_drift(idx.index).values())
+    idx.drain()
+    assert _deleted(idx) == {t: 0 for t in _deleted(idx)}
+
+
+def _notes(idx: Idx, n: int) -> list[str]:
+    return [idx.note(f"Made-up note {i}: the copper kettle {i} is in the attic.") for i in range(n)]
+
+
+def test_daily_check_recreates_words_past_a_fifth_deleted(idx: Idx) -> None:
+    notes = _notes(idx, 10)
+    idx.drain()
+    for item_id in notes[:3]:  # 3 of 10 passages written again: 30 % deleted
+        idx.fact(item_id, "commitment", "made-up zq value")
+    idx.drain()
+    assert _deleted(idx)["passage_words"] == 3
+    report = indexer.daily_check(idx.holdings, idx.index, NOW)
+    assert report.words_recreated
+    assert _deleted(idx) == {t: 0 for t in _deleted(idx)}
+    assert set(find(idx, "copper kettle")) == set(notes)
+    assert find(idx, "zq") and set(find(idx, "zq")) == set(notes[:3])
+
+
+def test_daily_check_leaves_words_below_a_fifth_deleted(idx: Idx) -> None:
+    notes = _notes(idx, 10)
+    idx.drain()
+    for item_id in notes[:2]:  # 2 of 10: a fifth exactly, not past it
+        idx.fact(item_id, "commitment", "made-up zq value")
+    idx.drain()
+    assert _deleted(idx)["passage_words"] == 2
+    report = indexer.daily_check(idx.holdings, idx.index, NOW)
+    assert not report.words_recreated
+    assert _deleted(idx)["passage_words"] == 2  # optimize alone does not lower the total
+    assert set(find(idx, "copper kettle")) == set(notes)
+
+
+def test_search_works_during_and_after_the_recreate(idx: Idx) -> None:
+    notes = _notes(idx, 6)
+    gone = notes[-1]
+    idx.drain()
+    _reindex_all(idx)
+    reader = open_db(idx.index_path, readonly=True)
+    other = open_db(idx.index_path)  # as the askline's /forget opens it
+    vectors.load(other)
+    try:
+
+        def seen_now() -> set[str]:
+            hits = search_index(reader, "copper kettle", layers=BOTH, live_only=False, limit=50)
+            return set(_items(hits))
+
+        assert seen_now() == set(notes)
+        seen: list[set[str]] = []
+
+        def between() -> None:
+            seen.append(seen_now())
+            if len(seen) == 1:  # a retract while the new tables are filled
+                assert idx.store.retract(gone, Actor("owner", "owner"))
+                assert indexer.forget(other, gone) > 0
+
+        indexer.recreate_words(idx.holdings, idx.index, batch=2, between=between)
+        assert len(seen) >= 3, "not vacuous: the re-create ran in several transactions"
+        assert seen[0] == set(notes)
+        assert all(s == set(notes[:-1]) for s in seen[1:])
+        assert seen_now() == set(notes[:-1])
+        assert set(find(idx, "copper kettle")) == set(notes[:-1])
+        assert indexer.word_drift(idx.index)["passage_words"][1] == len(notes) - 1
+    finally:
+        reader.close()
+        other.close()
+
+
+def test_recreate_leaves_no_deleted_token_in_the_file(idx: Idx) -> None:
+    """The secure-delete behaviour holds on the re-create path too: the old tables are dropped
+    and secure_delete zeroes their pages, so a forgotten item's tokens leave the file."""
+    gone = idx.note("Made-up note: qqsnorkel ui.")
+    notes = _notes(idx, 4)
+    idx.drain()
+    assert idx.store.retract(gone, Actor("owner", "owner"))
+    indexer.forget(idx.index, gone, purge=False)
+    idx.index.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    assert b"qqsnorkel" in _index_bytes(idx), "not vacuous: a tombstone only"
+    report = indexer.daily_check(idx.holdings, idx.index, NOW)
+    assert report.words_recreated
+    assert b"qqsnorkel" not in _index_bytes(idx)
+    assert set(find(idx, "copper kettle")) == set(notes)

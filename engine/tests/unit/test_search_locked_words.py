@@ -19,7 +19,7 @@ from clear.config import Config
 from clear.db import open_db
 from clear.migrate import migrate
 from clear.search import vectors
-from clear.search.words import search_locked
+from clear.search.words import fts_drift, search_locked
 from clear.stores import Store, db_path
 from tests.unit.backup_helpers import Installation, build
 
@@ -87,6 +87,36 @@ def test_api_start_rebuilds_locked_words_when_counts_differ(
     assert search_locked(locked, "kameleontti", limit=5) == []
     start_stores(inst.cfg)
     assert search_locked(locked, "kameleontti", limit=5) == [item.id]
+
+
+def test_api_start_recreates_locked_words_past_a_fifth_deleted(
+    inst: Installation, locked: sqlite3.Connection
+) -> None:
+    """0.4.2: a contentless-delete table keeps deleted rows in bm25's totals. Locked words are
+    only ever deleted by a retract; the api's start, when no capture can run, starts the
+    totals again once deleted rows pass a fifth of the live ones."""
+    items = [
+        inst.capture(text=f"Made-up locked note {i}: kameleontti.", locked=True) for i in range(5)
+    ]
+    for item in items[:2]:
+        inst.retract(item.id)
+    assert fts_drift(locked, "locked_words") == (2, 3)
+    start_stores(inst.cfg)
+    assert fts_drift(locked, "locked_words") == (0, 3)
+    assert set(search_locked(locked, "kameleontti", limit=10)) == {i.id for i in items[2:]}
+
+
+def test_api_start_leaves_locked_words_below_a_fifth_deleted(
+    inst: Installation, locked: sqlite3.Connection
+) -> None:
+    items = [
+        inst.capture(text=f"Made-up locked note {i}: kameleontti.", locked=True) for i in range(6)
+    ]
+    inst.retract(items[0].id)
+    assert fts_drift(locked, "locked_words") == (1, 5)  # a fifth exactly, not past it
+    start_stores(inst.cfg)
+    assert fts_drift(locked, "locked_words") == (1, 5)
+    assert set(search_locked(locked, "kameleontti", limit=10)) == {i.id for i in items[1:]}
 
 
 def _target(database: Any, uri: bool) -> tuple[Path, bool]:

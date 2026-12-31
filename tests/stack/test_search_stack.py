@@ -316,6 +316,44 @@ print(json.dumps(out))
 """
 
 
+# The next day's daily check, brought forward (0.4.2): the worker re-creates the word tables
+# once deleted rows pass a fifth of the live ones, but only at its daily check, which a fresh
+# stack ran on its empty index long before the corpus was read. Its mark goes; the worker runs
+# the check at its next settled pass and writes the mark again. The drift is read either side.
+WORD_DRIFT = """
+import json, sys
+from pathlib import Path
+from clear.db import open_db, write_tx
+from clear.search.indexer import word_drift
+ix = open_db(Path('/data/index/index.db'))
+if sys.argv[1] == 'clear':
+    with write_tx(ix):
+        ix.execute("DELETE FROM index_mark WHERE name = 'daily_check'")
+mark = ix.execute("SELECT value FROM index_mark WHERE name = 'daily_check'").fetchone()
+print(json.dumps({"drift": word_drift(ix), "checked": mark is not None}))
+"""
+
+
+def word_drift_now(s: Stack, action: str = "read") -> dict[str, Any]:
+    done = s.compose("exec", "-T", "worker", "python", "-c", WORD_DRIFT, action)
+    assert done.returncode == 0, done.stdout + done.stderr
+    out: dict[str, Any] = json.loads(done.stdout.strip().splitlines()[-1])
+    return out
+
+
+def next_daily_check(s: Stack, deadline_s: float = 600) -> dict[str, Any]:
+    """Bring the daily check forward and wait for it; the word drift before and after."""
+    before = word_drift_now(s, "clear")
+    began = time.monotonic()
+    while time.monotonic() - began < deadline_s:
+        now = word_drift_now(s)
+        if now["checked"]:
+            return {"before": before["drift"], "after": now["drift"],
+                    "check_s": round(time.monotonic() - began, 1)}  # fmt: skip
+        time.sleep(5)
+    raise AssertionError("the daily check did not run: " + s.logs("worker"))
+
+
 def index_facts(s: Stack) -> dict[str, Any]:
     done = s.compose("exec", "-T", "worker", "python", "-c", INDEX_FACTS)
     assert done.returncode == 0, done.stdout + done.stderr
@@ -518,6 +556,8 @@ def test_task6_fr_13_2_rebuild_on_the_stack(task6: Built, tmp_path: Path) -> Non
     assert first_ask is not None, "Ask did not come back after the restart"
     second_ask, _ = ask(c, QUESTIONS[1])
 
+    daily = next_daily_check(s)
+    print(f"[daily check] word drift (deleted, live): {daily}", flush=True)
     before = [answer_of(ask(c, q)[1]) for q in QUESTIONS[:REBUILD_QUESTIONS]]
     # FR-13.2: the index is derived. Its volume goes; the worker makes it again from base. The
     # api mounts the volume too, so both stop and their containers go before it can be removed.
@@ -548,6 +588,7 @@ def test_task6_fr_13_2_rebuild_on_the_stack(task6: Built, tmp_path: Path) -> Non
         "second_search_s": round(second_search, 3),
         "first_ask_after_restart_s": round(first_ask, 3),
         "second_ask_s": round(second_ask, 3),
+        "daily_check_word_drift": daily,
         "rebuild_s": round(rebuild_s, 1),
         "rebuild_peaks_mb": peaks,
         "index_after": after_facts,

@@ -19,6 +19,52 @@ RRF_K = 60  # reciprocal rank fusion: score = sum of 1 / (RRF_K + rank) over the
 INDEXED_LAYERS = ("own", "external")
 
 
+# The word tables (all FTS5, content='', contentless_delete=1) whose totals `fts_drift` reads.
+WORD_TABLES = frozenset({"passage_words", "passage_grams", "fact_words", "locked_words"})
+# A word table is made again from base once its deleted rows pass this share of its live rows.
+WORDS_REDO_SHARE = 0.2
+
+
+def _varint(data: bytes, at: int) -> tuple[int, int]:
+    """One SQLite varint (big-endian, 7 bits a byte, the ninth byte whole) and where it ends."""
+    value = 0
+    for n in range(9):
+        if at >= len(data):
+            raise ValueError("a varint runs past its record")
+        byte = data[at]
+        at += 1
+        if n == 8:
+            return (value << 8) | byte, at
+        value = (value << 7) | (byte & 0x7F)
+        if not byte & 0x80:
+            return value, at
+    raise AssertionError("unreachable")
+
+
+def fts_drift(conn: sqlite3.Connection, table: str) -> tuple[int, int]:
+    """(deleted, live) rows of a contentless-delete word table, read from its shadow tables.
+
+    bm25 takes the row total from the averages record (%_data id 1, sqlite.org/fts5.html 9.2.3:
+    "The first varint contains the total number of rows in the FTS5 table"). A DELETE on a
+    contentless-delete table removes the row's %_docsize entry but never lowers that total, and
+    neither 'optimize' nor 'merge' does (checked on SQLite 3.46.1). So the deleted rows bm25
+    still counts are the total less the %_docsize rows. Read it outside a write transaction:
+    the record is written at commit. A table never written has no record: (0, live)."""
+    if table not in WORD_TABLES:
+        raise ValueError("not a word table")
+    live = int(conn.execute(f"SELECT count(*) FROM {table}_docsize").fetchone()[0])  # noqa: S608
+    row = conn.execute(f"SELECT block FROM {table}_data WHERE id = 1").fetchone()  # noqa: S608
+    if row is None or not row[0]:
+        return 0, live
+    total, _ = _varint(bytes(row[0]), 0)
+    return max(0, total - live), live
+
+
+def drift_past_share(deleted: int, live: int) -> bool:
+    """True once deleted rows pass WORDS_REDO_SHARE of the live ones."""
+    return deleted > live * WORDS_REDO_SHARE
+
+
 def fold(text: str) -> str:
     """The one normal form for indexed text and for queries alike."""
     return unicodedata.normalize("NFKC", text).casefold()

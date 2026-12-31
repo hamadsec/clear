@@ -24,7 +24,13 @@ from clear.items import SWEEP_AGE, ItemStore
 from clear.migrate import migrate
 from clear.runs import beat
 from clear.search.client import new_token
-from clear.search.words import locked_text_items, locked_words_rows, rebuild_locked_words
+from clear.search.words import (
+    drift_past_share,
+    fts_drift,
+    locked_text_items,
+    locked_words_rows,
+    rebuild_locked_words,
+)
 from clear.stores import Store, artifact_root, db_path
 
 log = logging.getLogger("clear.api")
@@ -53,7 +59,12 @@ def start_stores(cfg: Config) -> None:
                 items = ItemStore(conn, ArtifactStore(artifact_root(cfg, store)))
                 items.recover()
                 items.sweep(older_than=SWEEP_AGE, now=datetime.now(UTC))
-            if store is Store.LOCKED and locked_words_rows(conn) != locked_text_items(conn):
+            if store is Store.LOCKED and (
+                locked_words_rows(conn) != locked_text_items(conn)
+                or drift_past_share(*fts_drift(conn, "locked_words"))
+            ):
+                # Also when retracts left deleted rows past a fifth in bm25's totals (0.4.2):
+                # 'delete-all' starts them again, here where no capture can run yet.
                 rebuild_locked_words(conn)
             if store is Store.OPS and repair_interpret_from(conn, datetime.now(UTC)):
                 log.warning(

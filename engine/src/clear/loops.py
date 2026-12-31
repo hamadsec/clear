@@ -134,7 +134,10 @@ def _index_safely(
                 )
                 run.cost_usd = report.cost_usd
         if check is not None and (
-            check.orphans_removed or check.versions_fixed or check.missing_added
+            check.orphans_removed
+            or check.versions_fixed
+            or check.missing_added
+            or check.words_recreated
         ):
             with record_run(ops, "worker", "index_check", started=started) as run:
                 run.result(
@@ -142,6 +145,7 @@ def _index_safely(
                     orphans_removed=check.orphans_removed,
                     versions_fixed=check.versions_fixed,
                     missing_added=check.missing_added,
+                    words_recreated=check.words_recreated,
                 )
     except Exception as e:
         print(

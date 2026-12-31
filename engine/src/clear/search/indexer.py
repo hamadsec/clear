@@ -18,9 +18,10 @@ reports, marks and errors hold counts, ids and fixed sentences only.
 
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from typing import Literal
 
 from clear.audit import AuditLog
@@ -31,8 +32,8 @@ from clear.interpret.openrouter import ModelError, OpenRouter
 from clear.interpret.settings import InterpretSettings
 from clear.items import _VISIBLE
 from clear.search import vectors
-from clear.search.passages import cut, passage_text, text_digest, version_of
-from clear.search.words import INDEXED_LAYERS, fold
+from clear.search.passages import cut, passage_text, source_text, text_digest, version_of
+from clear.search.words import INDEXED_LAYERS, drift_past_share, fold, fts_drift
 
 EMBED_BATCH = 64
 INDEX_BATCH_ITEMS = 50
@@ -97,6 +98,7 @@ class CheckReport:
     orphans_removed: int
     versions_fixed: int
     missing_added: int
+    words_recreated: bool = False
 
 
 @dataclass(frozen=True)
@@ -275,6 +277,121 @@ def _forget_rows(index: sqlite3.Connection, item_id: str) -> int:
 
 
 _WORD_TABLES = ("passage_words", "passage_grams", "fact_words")
+
+
+def word_drift(index: sqlite3.Connection) -> dict[str, tuple[int, int]]:
+    """(deleted, live) rows bm25 counts in each word table (`words.fts_drift`)."""
+    return {table: fts_drift(index, table) for table in _WORD_TABLES}
+
+
+def _next(table: str) -> str:
+    return f"{table}_next"
+
+
+def _create_like(index: sqlite3.Connection, table: str, name: str) -> None:
+    """CREATE `name` as `table` is made, from its own schema text (tokenizer and options)."""
+    sql = str(
+        index.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+        ).fetchone()[0]
+    )
+    using = sql.upper().index(" USING ")
+    index.execute(f"CREATE VIRTUAL TABLE {name}{sql[using:]}")
+
+
+def _drop_next(index: sqlite3.Connection) -> None:
+    """Drop the half-made tables of a re-create that stopped. The caller holds write_tx."""
+    for table in _WORD_TABLES:
+        index.execute(f"DROP TABLE IF EXISTS {_next(table)}")
+
+
+def _word_rows(
+    holdings: sqlite3.Connection, index: sqlite3.Connection
+) -> Iterator[tuple[str, int, str]]:
+    """(table, row id, folded text) of every words row, cut from base as `_index_item` cuts it,
+    one at a time: the text is never all in memory. A row whose text is gone from base is left
+    out; the next cycle forgets its item."""
+    texts: dict[tuple[str, str, str | None], str | None] = {}
+    for p in index.execute(
+        "SELECT id, item_id, source, reading_id, start, end FROM passage ORDER BY item_id, id"
+    ).fetchall():
+        key = (p[1], p[2], p[3])
+        if key not in texts:
+            texts = {key: source_text(holdings, *key)}  # one source's text at a time
+        text = texts[key]
+        if text is not None and 0 <= p[4] < p[5] <= len(text):
+            folded = fold(text[p[4] : p[5]])
+            yield "passage_words", p[0], folded
+            yield "passage_grams", p[0], folded
+    facts: dict[str, dict[str, sqlite3.Row]] = {}
+    for f in index.execute(
+        "SELECT id, item_id, fact_id FROM fact_entry ORDER BY item_id, id"
+    ).fetchall():
+        if f[1] not in facts:
+            facts = {f[1]: {x["id"]: x for x in current_facts(holdings, f[1])}}
+        fact = facts[f[1]].get(f[2])
+        if fact is not None:
+            yield "fact_words", f[0], fold(_fact_words(fact))
+
+
+def recreate_words(
+    holdings: sqlite3.Connection,
+    index: sqlite3.Connection,
+    *,
+    batch: int = INDEX_TX_PASSAGES,
+    between: Callable[[], None] | None = None,
+) -> int:
+    """Make the word tables again from base, so bm25 counts no deleted row; returns the rows.
+
+    A contentless-delete table never lowers its row and token totals on DELETE, and neither
+    'optimize' nor 'merge' does; 'rebuild' is refused for a contentless table (sqlite.org/
+    fts5.html 6.12, checked on SQLite 3.46.1). The worker re-indexes an item by delete and
+    add, so a long-used index ranks unlike a fresh build (Task 6). A new table starts again.
+
+    New tables are filled beside the old ones, `batch` rows per transaction (`between` runs
+    after each), so search keeps reading the old ones and the askline's /forget waits for one
+    batch at most. Then, in one short transaction, rows forgotten meanwhile leave the new
+    tables, the old ones are dropped (secure_delete zeroes their pages, so deleted tokens leave
+    the file) and the new ones take their names. A new table holds no tombstone, so it needs
+    no 'optimize' unless rows were forgotten during the fill. Readers see the old tables or
+    the new, never a half. Run by the worker only, outside any transaction, never beside a
+    cycle."""
+    with write_tx(index):
+        _drop_next(index)
+        for table in _WORD_TABLES:
+            _create_like(index, table, _next(table))
+    rows = 0
+    for chunk in batched(_word_rows(holdings, index), max(1, batch), strict=False):
+        with write_tx(index):
+            for table, rowid, text in chunk:
+                index.execute(
+                    f"INSERT INTO {_next(table)} (rowid, text) VALUES (?, ?)",  # noqa: S608
+                    (rowid, text),
+                )
+        rows += len(chunk)
+        if between is not None:
+            between()
+    with write_tx(index):
+        kept = {
+            "passage": {r[0] for r in index.execute("SELECT id FROM passage")},
+            "fact_entry": {r[0] for r in index.execute("SELECT id FROM fact_entry")},
+        }
+        for table in _WORD_TABLES:
+            owner = "fact_entry" if table == "fact_words" else "passage"
+            stray = [
+                r[0]
+                for r in index.execute(f"SELECT rowid FROM {_next(table)}")  # noqa: S608
+                if r[0] not in kept[owner]
+            ]
+            for rowid in stray:
+                index.execute(f"DELETE FROM {_next(table)} WHERE rowid = ?", (rowid,))  # noqa: S608
+            if stray:
+                index.execute(
+                    f"INSERT INTO {_next(table)} ({_next(table)}) VALUES ('optimize')"  # noqa: S608
+                )
+            index.execute(f"DROP TABLE {table}")
+            index.execute(f"ALTER TABLE {_next(table)} RENAME TO {table}")
+    return rows
 
 
 def purge_words(index: sqlite3.Connection) -> None:
@@ -700,11 +817,16 @@ def daily_due(index: sqlite3.Connection, now: datetime) -> bool:
 
 
 def daily_check(
-    holdings: sqlite3.Connection, index: sqlite3.Connection, now: datetime
+    holdings: sqlite3.Connection,
+    index: sqlite3.Connection,
+    now: datetime,
+    *,
+    beat: Callable[[], None] | None = None,
 ) -> CheckReport:
     """FR-13.6: compare the index with base and fix every difference: rows of items gone or
     unknown, words rows of no passage, wrong versions, items missing. Then the working set is
-    recomputed for every item. Meaning entries follow in the next cycles."""
+    recomputed for every item, and the word tables are made again if deleted rows weigh on
+    their ranks (`recreate_words`). Meaning entries follow in the next cycles."""
     bases = _scan(holdings)
     indexed = _indexed(index)
     gone = sorted(set(indexed) - set(bases))
@@ -723,10 +845,21 @@ def daily_check(
         else:
             fixed += 1
     refresh_working_set(holdings, index, now)
-    purge_words(index)  # tokens of re-indexed or forgotten rows leave the file (review I3)
+    # Deleted rows past a fifth of the live ones: the word tables are made again (0.4.2), which
+    # also drops every deleted token. Otherwise 'optimize' merges them out (review I3).
+    recreated = any(drift_past_share(d, live) for d, live in word_drift(index).values())
+    if recreated:
+        recreate_words(holdings, index, between=beat)
+    else:
+        purge_words(index)
     with write_tx(index):
         _set_mark(index, M_DAILY, now.astimezone(UTC).date().isoformat())
-    return CheckReport(orphans_removed=orphans, versions_fixed=fixed, missing_added=missing)
+    return CheckReport(
+        orphans_removed=orphans,
+        versions_fixed=fixed,
+        missing_added=missing,
+        words_recreated=recreated,
+    )
 
 
 # --- the owner's commands ----------------------------------------------------------------------
@@ -742,10 +875,14 @@ def queue_held_vectors(index: sqlite3.Connection) -> int:
 
 
 def rebuild(index: sqlite3.Connection) -> None:
-    """Drop every row (the owner's D3 answer is kept); the next cycles rebuild from base."""
+    """Drop every row (the owner's D3 answer is kept); the next cycles rebuild from base. The
+    word tables are made again, empty, so their totals start from nothing (0.4.2)."""
     with write_tx(index):
-        for table in ("passage_words", "passage_grams", "fact_words"):
-            index.execute(f"INSERT INTO {table} ({table}) VALUES ('delete-all')")  # noqa: S608
+        _drop_next(index)
+        for table in _WORD_TABLES:
+            _create_like(index, table, _next(table))
+            index.execute(f"DROP TABLE {table}")
+            index.execute(f"ALTER TABLE {_next(table)} RENAME TO {table}")
         index.execute("DELETE FROM passage")
         index.execute("DELETE FROM fact_entry")
         index.execute("DELETE FROM indexed_item")
@@ -830,5 +967,5 @@ def index_pass(
     now = datetime.now(UTC)
     check = None
     if settled and not stop() and daily_due(index, now):
-        check = daily_check(holdings, index, now)
+        check = daily_check(holdings, index, now, beat=beat)
     return total, check
