@@ -349,8 +349,8 @@ def test_worker_reaches_only_the_configured_endpoint(stack_with_stub: StubStack)
         assert headers["host"] == STUB_HOST
         assert r["path"] in ENDPOINTS, r["path"]
         assert headers["authorization"] == f"Bearer {STUB_KEY}"  # the key goes only here
-    # The worker's one network is internal and shared with the stub alone: the stub answers,
-    # and an address outside fails. Only TCP is opened; no request is sent to either.
+    # The worker's networks are internal: egress is shared with the stub alone, so the stub
+    # answers and an address outside fails. Only TCP is opened; no request is sent to either.
     s = stack_with_stub.stack
     probe = "import socket,sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), 5)"
     reach = s.compose("exec", "-T", "worker", "python", "-c", probe, "openrouter-stub", "8080")
@@ -361,7 +361,13 @@ def test_worker_reaches_only_the_configured_endpoint(stack_with_stub: StubStack)
     assert done.returncode == 0, done.stderr
     config = json.loads(done.stdout)
     assert config["networks"]["egress"]["internal"] is True
-    assert set(config["services"]["worker"]["networks"]) == {"egress"}
+    # Its second network is askline, internal too, where only the api asks it questions.
+    assert set(config["services"]["worker"]["networks"]) == {"egress", "askline"}
+    assert config["networks"]["askline"]["internal"] is True
+    on_askline = {
+        name for name, svc in config["services"].items() if "askline" in svc.get("networks", {})
+    }
+    assert on_askline == {"api", "worker"}
 
 
 def test_capture_works_while_the_provider_is_down(stack_with_stub: StubStack) -> None:
