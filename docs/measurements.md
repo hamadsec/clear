@@ -314,9 +314,21 @@ After the load's captures were read and indexed (142.6 s), the index held 3,080 
 Two causes were found for the different answers:
 
 1. **Equal scores were ordered by passage row id**, in word search, in the meaning list and in Ask's fusion. A rebuild hands row ids out again in another order. This was fixed in 0.4.1: ties go by item id, then by the passage's source, reading and offset. Engine tests prove it.
-2. **Word ranking depends on the index's history.** In FTS5 tables made with `contentless_delete=1`, which the word index uses, a deleted row still counts in the row total that bm25 weighs words by. `optimize` does not reset that total. This was checked in the engine image (SQLite 3.46.1): rows deleted and added back make a word's weight rise, as if the table held twice the rows. The worker deletes and re-adds an item's rows every time it re-indexes it. So an index that has been used a while ranks a little differently from a freshly rebuilt one. The order can differ while the same passages are found. This is not fixed. Only a rebuild resets the total.
+2. **Word ranking depended on the index's history.** In FTS5 tables made with `contentless_delete=1`, which the word index uses, a deleted row still counts in the row and token totals that bm25 weighs words by. `optimize` and `merge` do not lower them, and `rebuild` is refused for a contentless table. This was checked in the engine image (SQLite 3.46.1). The worker deletes and re-adds an item's rows every time it re-indexes it, so an index that had been used a while ranked differently from a freshly rebuilt one. Fixed in 0.4.2: the daily check makes the word tables again from base once deleted rows pass a fifth of the live ones, and `index rebuild` always makes them again. Search keeps working while it runs. Engine tests prove the scores then match a fresh build.
 
-The rebuild test was not run again after the fix in 1. The run was stopped for memory while it waited for 1.5 GiB free. So it is not yet shown whether cause 2 alone still changes answers.
+**Rerun on 0.4.2** (2026-12-31, seed 2243239406, 1,000 notes; host free 1.64 GiB before, lowest 942 MB):
+
+| | |
+|---|---|
+| Deleted rows before the daily check | 7,232 against 8,306 live passages (87 %). Facts: 0 of 8,820 |
+| Daily check, word tables made again | 6.9 s, then 0 deleted |
+| Rebuild, from `up` to "words and meaning" | 103.2 s (8,306 passages, the same counts after) |
+| Same answers, quote for quote and in order | **20 of 20** (all 20 answered): the test passed |
+| Word search p50 / p95 under the capture load | 0.098 / 0.144 s |
+| Ask p50 / p95 | 0.486 / 0.597 s |
+| Worker peak during the rebuild | 92.0 MB (limit 256 MB) |
+
+The test brings the daily check forward before it records its answers. A fresh stack runs its check on the empty index, long before the corpus is read, so without that step the answers would come from an index still carrying the deleted rows. Between daily checks the deleted rows can reach a fifth of the live ones, so a used index can still rank slightly differently from a rebuilt one until the next check.
 
 ### Memory, index size and the working set
 
