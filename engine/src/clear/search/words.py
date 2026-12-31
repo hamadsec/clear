@@ -86,16 +86,27 @@ def _ranked(
     layers: list[str],
     live_only: bool,
     limit: int,
-) -> list[tuple[int, str]]:
+) -> list[tuple[int, str, tuple[str, int]]]:
+    """(row id, item id, place): best first. Equal ranks go by the item and the row's place in
+    it, never by the row id, which a re-index or a rebuild gives out again (Task 6, FR-13.2)."""
     marks = ",".join("?" for _ in layers)
     live = " AND ii.live = 1" if live_only else ""
+    where, at = _PLACE[join]
     sql = (
-        f"SELECT e.id, e.item_id FROM {table} JOIN {join} e ON e.id = {table}.rowid "  # noqa: S608
-        f"JOIN indexed_item ii ON ii.item_id = e.item_id "
+        f"SELECT e.id, e.item_id, {where}, {at} FROM {table} JOIN {join} e "  # noqa: S608
+        f"ON e.id = {table}.rowid JOIN indexed_item ii ON ii.item_id = e.item_id "
         f"WHERE {table} MATCH ? AND e.layer IN ({marks}) AND e.layer != 'locked'{live} "
-        f"ORDER BY {table}.rank, e.id LIMIT ?"
+        f"ORDER BY {table}.rank, e.item_id, {where}, {at} LIMIT ?"
     )
-    return [(r[0], r[1]) for r in index.execute(sql, (match, *layers, limit))]
+    return [(r[0], r[1], (r[2], r[3])) for r in index.execute(sql, (match, *layers, limit))]
+
+
+# A row's place in its item, stable across a rebuild: a passage by its source, reading and
+# offset, a fact by its id.
+_PLACE = {
+    "passage": ("e.source || ':' || coalesce(e.reading_id, '')", "e.start"),
+    "fact_entry": ("e.fact_id", "length(e.fact_id)"),  # one fact per fact id: `at` is filler
+}
 
 
 def search_index(
@@ -117,16 +128,16 @@ def search_index(
     if words is None or not allowed or limit <= 0:
         return []
     grams = match_grams(toks, any_word=any_word)
-    lists: list[list[tuple[str, int, str]]] = [
+    lists: list[list[tuple[str, int, str, tuple[str, int]]]] = [
         [
-            ("p", i, item)
-            for i, item in _ranked(
+            ("p", i, item, place)
+            for i, item, place in _ranked(
                 index, "passage_words", "passage", words, allowed, live_only, limit
             )
         ],
         [
-            ("f", i, item)
-            for i, item in _ranked(
+            ("f", i, item, place)
+            for i, item, place in _ranked(
                 index, "fact_words", "fact_entry", words, allowed, live_only, limit
             )
         ],
@@ -134,20 +145,23 @@ def search_index(
     if grams is not None:
         lists.append(
             [
-                ("p", i, item)
-                for i, item in _ranked(
+                ("p", i, item, place)
+                for i, item, place in _ranked(
                     index, "passage_grams", "passage", grams, allowed, live_only, limit
                 )
             ]
         )
     scores: dict[tuple[str, int], float] = {}
     items: dict[tuple[str, int], str] = {}
+    places: dict[tuple[str, int], tuple[str, int]] = {}
     for ranked in lists:
-        for rank, (kind, row_id, item_id) in enumerate(ranked, start=1):
+        for rank, (kind, row_id, item_id, place) in enumerate(ranked, start=1):
             key = (kind, row_id)
             scores[key] = scores.get(key, 0.0) + 1.0 / (RRF_K + rank)
             items[key] = item_id
-    order = sorted(scores, key=lambda k: (-scores[k], k[0], k[1]))[:limit]
+            places[key] = place
+    # Ties by item and place, not row id (Task 6): the same order after a rebuild.
+    order = sorted(scores, key=lambda k: (-scores[k], k[0], items[k], places[k]))[:limit]
     return [
         WordHit(
             passage_id=row_id if kind == "p" else None,

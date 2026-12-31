@@ -22,8 +22,10 @@ import json
 import sqlite3
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from clear.db import write_tx
 from clear.interpret import points
@@ -31,7 +33,7 @@ from clear.interpret.openrouter import SENTENCES, ModelError, OpenRouter
 from clear.interpret.settings import InterpretSettings
 from clear.search import indexer, vectors
 from clear.search.check import summary_problem
-from clear.search.passages import ASK_EXCERPTS, checked, passage_refs
+from clear.search.passages import ASK_EXCERPTS, PassageRef, checked, passage_refs
 from clear.search.words import INDEXED_LAYERS, search_index
 
 KNN_K = 100
@@ -77,14 +79,24 @@ class AskResult:
     passage_ids: tuple[int, ...]
 
 
-def fuse(*ranked: list[int], k: int = FUSE_K) -> list[int]:
+def fuse(*ranked: list[int], k: int = FUSE_K, key: Callable[[int], Any] | None = None) -> list[int]:
     """Reciprocal rank fusion: each id scores the sum of 1 / (k + rank) over the lists it is in
-    (a repeat within one list counts once); best first, ties by the lower passage id."""
+    (a repeat within one list counts once); best first, ties by `key(id)`, or by the lower
+    passage id when no key is given."""
     scores: dict[int, float] = {}
     for lst in ranked:
         for rank, pid in enumerate(dict.fromkeys(lst), start=1):
             scores[pid] = scores.get(pid, 0.0) + 1.0 / (k + rank)
-    return sorted(scores, key=lambda p: (-scores[p], p))
+    tie: Callable[[int], Any] = key or (lambda p: p)
+    return sorted(scores, key=lambda p: (-scores[p], tie(p)))
+
+
+def _place(ref: PassageRef | None) -> tuple[str, str, str, int]:
+    """A passage's place, stable across a rebuild: its item, source, reading and offset. Ties
+    go by it, never by the row id, which a rebuild gives out again (Task 6, FR-13.2)."""
+    if ref is None:
+        return ("\uffff", "", "", 0)  # gone from the index: last, and dropped below anyway
+    return (ref.item_id, ref.source, ref.reading_id or "", ref.start)
 
 
 def unavailable_reason(e: ModelError, *, cap_usd: float | None) -> str:
@@ -137,14 +149,14 @@ def _excerpts(
         )
         if h.passage_id is not None
     ]
-    near: list[int] = []
+    hits: list[tuple[int, float]] = []
     if qvec is not None:
-        near = [
-            pid
-            for pid, _ in vectors.nearest(index, qvec, layers=layers, live_only=live_only, k=KNN_K)
-        ]
-    fused = [pid for pid in fuse(words, near) if pid not in leave_out]
-    refs = passage_refs(index, fused)
+        hits = vectors.nearest(index, qvec, layers=layers, live_only=live_only, k=KNN_K)
+    refs = passage_refs(index, [*words, *(pid for pid, _ in hits)])
+    near = [pid for pid, _ in sorted(hits, key=lambda h: (h[1], _place(refs.get(h[0]))))]
+    fused = [
+        pid for pid in fuse(words, near, key=lambda p: _place(refs.get(p))) if pid not in leave_out
+    ]
     out: list[tuple[int, str]] = []
     for pid in fused:
         ref = refs.get(pid)

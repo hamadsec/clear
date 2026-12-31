@@ -135,6 +135,29 @@ def test_fuse_is_deterministic() -> None:
     assert all(fuse([9, 4, 6, 1], [1, 6, 2], [4]) == first for _ in range(5))
 
 
+def test_fuse_breaks_ties_on_the_key_given() -> None:
+    place = {4: ("b", 0), 5: ("a", 0), 6: ("a", 900)}
+    assert fuse([5], [4]) == [4, 5]
+    assert fuse([5], [4], key=place.__getitem__) == [5, 4]
+    assert fuse([6], [5], [4], key=place.__getitem__) == [5, 6, 4]
+
+
+def test_ask_ties_follow_item_and_offset_not_row_id(idx: Idx) -> None:
+    """Passages that score the same go to choose in item order, whatever their row ids: a
+    rebuild gives the same answer in the same order (Task 6, FR-13.2)."""
+    text = "Made-up twin note: the copper kettle is kept in the attic."
+    notes = [idx.note(text, captured=NOW) for _ in range(3)]
+    build(idx)
+    idx.fact(notes[0], "commitment", "made-up zq value")  # indexed again: a newer row id
+    build(idx)
+    got = run_ask(idx, Model(choose=lambda ex: list(range(len(ex)))), "where is the copper kettle")
+    assert got.outcome == "answered"
+    items = [idx.rows("SELECT item_id FROM passage WHERE id = ?", p)[0][0] for p in got.passage_ids]
+    assert items == notes
+    pids = dict(zip(items, got.passage_ids, strict=True))
+    assert pids[notes[0]] > pids[notes[2]], "not vacuous: the row ids are out of item order"
+
+
 # --- ask, on the worker's side -----------------------------------------------------------------
 
 

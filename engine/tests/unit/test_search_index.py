@@ -370,3 +370,19 @@ def test_status_names_catching_up_and_held(idx: Idx) -> None:
     assert indexer.index_status(idx.index, idx.holdings).state == "catching_up"
     idx.drain()
     assert indexer.index_status(idx.index, idx.holdings).state == "meaning_held"
+
+
+def test_word_ties_follow_item_and_offset_not_row_id(idx: Idx) -> None:
+    """Equal ranks are ordered by item id and the passage's place in it, never by its row id,
+    which a re-index or a rebuild gives out again in another order (Task 6, FR-13.2)."""
+    text = "Made-up twin note: the copper kettle is kept in the attic."
+    first, second, third = (idx.note(text) for _ in range(3))
+    idx.drain()
+    idx.fact(first, "commitment", "made-up zq value")  # first is indexed again: a newer row id
+    idx.drain()
+    pids = {
+        r[0]: r[1] for r in idx.rows("SELECT item_id, id FROM passage WHERE source = 'original'")
+    }
+    assert pids[first] > pids[third], "not vacuous: the row ids are out of item order"
+    hits = search_index(idx.index, "copper kettle", layers=BOTH, live_only=False, limit=10)
+    assert [h.item_id for h in hits if h.passage_id is not None] == [first, second, third]
