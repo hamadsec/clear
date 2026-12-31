@@ -23,6 +23,9 @@ _LINKS = (
     re.compile(r"https?://\S+", re.IGNORECASE),
     re.compile(r"www\.\S+", re.IGNORECASE),
     re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"),
+    # A bare domain, with or without a path: no scheme, no www, no @ (Phase 4 review M2).
+    # The last label is lower-case ASCII letters, so a date or a decimal is never one.
+    re.compile(r"\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b(?:/\S*)?"),
 )
 _TRAILING = ".,;:!?)]}>'\"»”’"
 _PHRASES = re.compile(r'"([^"]{3,})"|“([^”]{3,})”|«([^»]{3,})»|„([^“”]{3,})[“”]')

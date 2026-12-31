@@ -26,6 +26,18 @@ const KIND_PLURAL: Record<Kind, string> = {
   imported: "imported items",
 };
 
+export const CATCHING_UP = "Search is still catching up, so the newest items may not be found yet.";
+
+/** FR-20's one status line for a word search, the catching-up note folded in (review M8). While
+ * search catches up it never says no item has the words (FR-6.3). */
+export function searchStatus({ state, any }: { state: "ok" | "catching_up"; any: boolean }): string {
+  if (any) {
+    const found = "Items with these words, best match first.";
+    return state === "catching_up" ? `${found} ${CATCHING_UP}` : found;
+  }
+  return state === "catching_up" ? `Nothing found yet. ${CATCHING_UP}` : "No item has these words.";
+}
+
 /** FR-20.13: where a filter hides anything, how many, outside any fold. null when it hides none. */
 export function hiddenLine(kind: Kind | undefined, hidden: number | null): string | null {
   if (kind === undefined || hidden === null || hidden <= 0) return null;

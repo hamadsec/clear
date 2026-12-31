@@ -255,6 +255,7 @@ def test_estimate_and_queue_failed_say_what_they_left_out(
     out = capsys.readouterr().out
     assert out.startswith("1 item failed or rejected")
     assert "Left out: 1 long scan, too long to read in one call" in out
+    assert "fail again at once; nothing is sent for them" in out  # review M10
     assert cli.main(["interpret", "queue", "--failed"]) == 0
     out = capsys.readouterr().out
     assert "Queued 1 failed or rejected item" in out

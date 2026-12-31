@@ -4,15 +4,13 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { listItems, searchWords, type Got } from "./api/client";
 import type { components } from "./api/schema";
 import { absoluteDate } from "./dates";
-import { formWord, hiddenLine, KIND_LABELS, NOTHING_YET, rowTitle } from "./items-state";
+import { formWord, hiddenLine, KIND_LABELS, NOTHING_YET, rowTitle, searchStatus } from "./items-state";
 import { MatchList } from "./Matches";
 import { href, KINDS, type Kind } from "./routes";
 
 type S = components["schemas"];
 
 type Listing = { items: S["ItemOut"][]; next: string | null; hidden: number | null };
-
-const CATCHING_UP = "Search is still catching up, so the newest items may not be found yet.";
 
 export default function Items({
   kind,
@@ -86,7 +84,7 @@ export default function Items({
   if (problem) status = problem;
   else if (q && found) {
     const any = found.matches.length + found.locked_matches.length > 0;
-    status = any ? "Items with these words, best match first." : "No item has these words.";
+    status = searchStatus({ state: found.state, any });
   } else if (!q && listing) {
     status = listing.items.length > 0 ? "Your items, newest first." : NOTHING_YET;
   }
@@ -133,7 +131,6 @@ export default function Items({
       </nav>
       {q && found && (
         <>
-          {found.state === "catching_up" && <p>{CATCHING_UP}</p>}
           {found.matches.length > 0 && <MatchList matches={found.matches} now={now} />}
           {found.locked_matches.length > 0 && (
             <>

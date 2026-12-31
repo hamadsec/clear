@@ -714,6 +714,10 @@ def _interpret_estimate(held: bool, batch: str | None, failed: bool = False) -> 
             f"Left out: {_count(e.left_out_too_long, 'long scan')}, too long to read in one call "
             "(ids with interpret queue --failed)."
         )
+        print(
+            "  Items that failed for their file (its type, its size or damage) fail again at "
+            "once; nothing is sent for them."
+        )
     print(f"Model calls: about {e.calls:,}")
     print(f"Cost: between {_usd(e.usd_low)} and {_usd(e.usd_high)} (deliberately high)")
     for note in e.unpriced:

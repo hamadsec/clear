@@ -1063,7 +1063,7 @@ async def get_search(
         holdings = db.conn(Store.HOLDINGS)
         stores = db.item_stores()
         matches: list[SearchMatch] = []
-        hidden = 0
+        hidden_items: set[str] = set()  # items, not passages (review M1)
         state: Literal["ok", "catching_up"] = "catching_up"
         index = db.index()
         if index is not None:
@@ -1091,7 +1091,7 @@ async def get_search(
                     continue
                 seen.add(key)
                 if not _shown(found[0], kind, since, until):
-                    hidden += 1
+                    hidden_items.add(found[0].id)
                 elif len(matches) < limit:
                     matches.append(_match(stores, *found, toks))
         locked_store = stores[Store.LOCKED]
@@ -1101,10 +1101,12 @@ async def get_search(
             if item is None or item.text is None:
                 continue
             if not _shown(item, kind, since, until):
-                hidden += 1
+                hidden_items.add(item.id)
             elif len(locked) < limit:
                 locked.append(_match(stores, item, "original", None, item.text, toks))
-        return SearchResults(matches=matches, locked_matches=locked, state=state, hidden=hidden)
+        return SearchResults(
+            matches=matches, locked_matches=locked, state=state, hidden=len(hidden_items)
+        )
 
     return await db.run(work)
 

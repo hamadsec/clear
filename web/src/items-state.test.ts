@@ -12,6 +12,7 @@ import {
   readingLabel,
   rowTitle,
   NOTHING_YET,
+  searchStatus,
 } from "./items-state";
 import { href, parse, type Route } from "./routes";
 
@@ -133,4 +134,16 @@ test("no dangerouslySetInnerHTML in web/src", () => {
     expect(String(text).includes(word), name).toBe(false);
     expect(String(text).includes("innerHTML"), name).toBe(false);
   }
+});
+
+test("FR-20 one status line: catching up is folded in, and never 'no item' while catching up", () => {
+  // Phase 4 review M8, FR-6.3.
+  expect(searchStatus({ state: "ok", any: true })).toBe("Items with these words, best match first.");
+  expect(searchStatus({ state: "ok", any: false })).toBe("No item has these words.");
+  expect(searchStatus({ state: "catching_up", any: true })).toBe(
+    "Items with these words, best match first. Search is still catching up, so the newest items may not be found yet.",
+  );
+  const none = searchStatus({ state: "catching_up", any: false });
+  expect(none).toBe("Nothing found yet. Search is still catching up, so the newest items may not be found yet.");
+  expect(none).not.toContain("No item");
 });

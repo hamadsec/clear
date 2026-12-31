@@ -115,7 +115,8 @@ export default function Ask({ onSignIn }: { onSignIn: () => void }) {
         <button type="submit">Ask</button>
       </form>
       {view?.canSummarise && (
-        <button type="button" onClick={requestSummary} disabled={summarising}>
+        // Busy, not disabled: its label carries progress and keeps full contrast (review M9).
+        <button type="button" onClick={requestSummary} aria-busy={summarising}>
           {summarising ? "Writing a summary…" : "Summarise"}
         </button>
       )}

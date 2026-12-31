@@ -39,6 +39,17 @@ def test_summary_withheld_for_a_link_not_in_the_quotes() -> None:
     assert summary_problem("See (https://example.invalid/lasku).", [QUOTE]) is None
 
 
+def test_summary_withheld_for_a_bare_domain_not_in_the_quotes() -> None:
+    """Phase 4 review M2: no scheme, no www, no @, still an address to send the owner to."""
+    assert summary_problem("Pay at bank-verify.example.invalid/login today.", [QUOTE]) is not None
+    assert summary_problem("Open pay.example.invalid.", [QUOTE]) is not None
+    quote = "The made-up shop is at shop.example.invalid/open, says the note."
+    assert summary_problem("The shop is at shop.example.invalid/open.", [quote]) is None
+    # A decimal or a date is a number, not a domain; a sentence end is no domain either.
+    assert summary_problem("It costs 1 234,50 € and is paid on 3.1.2027.", [QUOTE]) is None
+    assert summary_problem("It is paid.Later it is filed.", [QUOTE]) is None
+
+
 def test_an_email_address_in_the_quotes_may_be_repeated() -> None:
     quote = "Ask Aino at aino@example.invalid about the keys."
     assert summary_problem("Aino (aino@example.invalid) has the keys.", [quote]) is None

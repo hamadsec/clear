@@ -162,3 +162,19 @@ def test_fr_20_13_a_filter_says_how_many_it_hides(
 
 def test_search_needs_a_session(anon: TestClient) -> None:
     assert anon.get("/v1/search", params={"q": "x"}).status_code == 401
+
+
+def test_fr_20_13_hidden_counts_items_not_passages(
+    client: TestClient, worker_stub: WorkerStub
+) -> None:
+    """Phase 4 review M1: a long note with the word in several passages is one hidden item."""
+    sentence = "Made-up: lakka kasvaa suolla, ja suolla on hiljaista koko pitkän kesän ajan. "
+    worker_stub.note(sentence * 60)
+    worker_stub.index()
+    conn = open_db(db_path(worker_stub.cfg, Store.INDEX))
+    try:
+        assert conn.execute("SELECT count(*) FROM passage").fetchone()[0] >= 3, "not vacuous"
+    finally:
+        conn.close()
+    found = search(client, "lakka", kind="photo")
+    assert found["matches"] == [] and found["hidden"] == 1
