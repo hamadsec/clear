@@ -179,7 +179,7 @@ From version 0.3.0 Clear can read what it holds: the text of a note, the words i
 
 ### The two key files
 
-Clear uses two OpenRouter keys, in `secrets/openrouter_key.txt` (the main key) and `secrets/openrouter_key_2.txt` (the second key, for the embeddings model a later version uses). Both files must exist before Clear starts, and an empty file means "no key". If you installed 0.3.0 or later from the start, you made them in step 4 of "Install". If you upgraded from 0.2.0, make them as "Upgrade" below says.
+Clear uses two OpenRouter keys, in `secrets/openrouter_key.txt` (the main key) and `secrets/openrouter_key_2.txt` (the second key, for the embedding model that search by meaning uses, from 0.4.0). Both files must exist before Clear starts, and an empty file means "no key". If you installed 0.3.0 or later from the start, you made them in step 4 of "Install". If you upgraded from 0.2.0, make them as "Upgrade" below says.
 
 To put a key in, paste it alone on one line into the file with a text editor and run `docker compose restart worker`. Never share these files or put them in a backup folder.
 
@@ -199,7 +199,7 @@ prints every setting. `settings set <name> <value>` changes one; it checks the v
 docker compose exec api python -m clear settings set interpret.cap_usd 10
 ```
 
-**The model for each point.** Clear calls a model at three points: `derive` (notes facts from text), `read` (reads a photo or a scanned PDF; `scan_model` is the model for scanned PDFs) and `transcribe` (turns a voice note into text). `choose` and `embed` are kept for a later version. Each point has a `model` (an OpenRouter model name), a `key_slot` (`main` or `second`) and `enabled` (`true` or `false`). For example:
+**The model for each point.** Clear calls a model at three points: `derive` (notes facts from text), `read` (reads a photo or a scanned PDF; `scan_model` is the model for scanned PDFs) and `transcribe` (turns a voice note into text). From 0.4.0 two more are used by search: `choose` (picks which passages answer a question in Ask, and writes a summary when you ask for one) and `embed` (turns passages and questions into search entries by meaning). Each point has a `model` (an OpenRouter model name), a `key_slot` (`main` or `second`) and `enabled` (`true` or `false`). For example:
 
 ```
 docker compose exec api python -m clear settings set interpret.points.derive.model z-ai/glm-5.3-flash
@@ -306,6 +306,58 @@ await fetch('/v1/proposals/<proposal id>', {method: 'DELETE'})
 
 It removes what that proposal added, as a unit, and brings back what it replaced. Your item itself is not changed.
 
+## Find things: search and Ask
+
+From version 0.4.0 Clear can find what it holds. Open your Clear address on your phone and use the links at the top:
+
+- **My items** lists everything, newest first, with a search box and filters by kind (notes, photos, voice notes, documents, imported). The search finds items by their words, in any language. A word typed in part also finds longer words that contain it, which helps with Finnish. Each match shows a short excerpt with the words marked, cut from the item as it is now. Locked items are found by their words too and are shown in their own group. Word search works with no AI key and sends nothing.
+- **Ask** takes a question in your own words. Clear finds the passages that best match it, by words and by meaning, and a model picks the ones that answer it. Clear then shows those passages word for word, each with a link to its item. It never writes an answer of its own. If you press **Summarise**, a model writes a short summary of those quotes, marked as written by AI. Clear checks it first: a number, date, link or quoted phrase that is not in the quotes withholds it. If nothing answers the question, Ask says "Clear holds nothing that answers this."
+
+Ask needs an OpenRouter key, a monthly limit, and the `choose` and `embed` points switched on (see "Let Clear read what it holds"). Search by meaning uses the second key file.
+
+### What is sent, and where
+
+- **Your question, and the passages that best match it, go to the `choose` model**, through OpenRouter, with the same provider policy as reading. Only passages from the layers you allow are sent (`own` and `external` by default).
+- **Passages of your items go to the `embed` model** (by default `baai/bge-m3`), once each, to make their search entries by meaning. Your question goes there too, each time you ask.
+- **Locked items are never sent.** Locked items are left out of meaning search and Ask. The worker, which does the sending, is not given the locked store.
+- Neither your question nor your search words are stored or logged. Clear keeps only a count of each question's passages, its cost and how long it took.
+
+### What a question costs
+
+Clear prices one question as `index status` does: one embedding of the question (up to 200 characters), plus one `choose` call with 20 passages of up to 1,200 characters each and the most answer the call allows, at the prices in OpenRouter's model list and deliberately high. At the default models' prices on 2026-12-31, that comes to **between $0.0003 and $0.0009 a question**. Clear looks first at the items of the past year and those holding a date from 30 days ago onward. If they do not answer the question, it looks through all of them, which costs a second `choose` call. A summary costs about one call more. Every call counts against your monthly limit, and once the limit is reached Ask says "Ask is paused: the monthly limit is reached". Word search still works then.
+
+### See and steer the search index
+
+Clear keeps its search index beside your items and builds it from them. These commands are the same in Windows PowerShell and in a macOS or Linux shell. Run them in your install folder.
+
+```
+docker compose exec worker python -m clear index status
+```
+
+says how far the index is: how many items and passages it holds, how many have a search entry by meaning, how many are waiting, and what a question costs.
+
+```
+docker compose exec worker python -m clear index estimate --held
+docker compose exec worker python -m clear index queue --held
+```
+
+After an upgrade to 0.4.0, the items you already had wait for your yes before their passages are sent to the `embed` model. The first command counts those passages and their characters and gives a cost range, deliberately high. It sends nothing. The second queues them, and the worker makes their search entries in its next rounds, within your monthly limit. Without `--held`, `index estimate` counts every passage that has or will have an entry by meaning. That is what a rebuild would spend.
+
+```
+docker compose exec worker python -m clear index rebuild
+```
+
+empties the index, and the worker builds it again from your items. Words come back first, then the entries by meaning, which are paid again. If that could cost more than $0.05, it says so and changes nothing. Run it again with `--yes` to go ahead. You need a rebuild only after changing the `embed` model: entries of two models are never mixed, so until you rebuild, Ask finds by words only and says so.
+
+### What the status says
+
+`GET /v1/status` at your Clear address, My items and Ask all say where search stands:
+
+- **words and meaning**: everything is searchable, by words and by meaning.
+- **catching up**: Clear has items it has not indexed yet. This happens just after an upgrade, after a rebuild, or while a large import is read. Until it has caught up, Clear never says it holds nothing. It says "Search is still catching up" instead.
+- **meaning entries waiting for your yes**: words are searchable, but the items you had before the upgrade have no search entries by meaning yet. Run `index estimate --held`, then `index queue --held`, as above.
+- **words only: …**: search by meaning is paused, with the reason. For example, there is no key, the limit is reached, or the entries were made by another model.
+
 ## Upgrade
 
 1. Make a backup first:
@@ -317,6 +369,7 @@ It removes what that proposal added, as a unit, and brings back what it replaced
 2. Change `CLEAR_VERSION` in `.env` to the new version.
 3. Download the new version's `compose.yaml` from its [release page](https://github.com/hamadsec/clear/releases) over your old one. Keep your `.env` and `clear.toml`.
 4. **From 0.2.0 to 0.3.0 or later:** make the two AI key files before you start, or Clear will not start. In Windows PowerShell: `New-Item secrets\openrouter_key.txt, secrets\openrouter_key_2.txt -ItemType File`. In macOS or Linux: `touch secrets/openrouter_key.txt secrets/openrouter_key_2.txt`. Leave them empty for now if you like; see "Let Clear read what it holds". From 0.3.0 the worker also has a network of its own with a route to the internet, for OpenRouter; nothing else changes on your side.
+   **From 0.3.x to 0.4.0:** the new `compose.yaml` adds a private network, `askline`, that joins only the api and the worker. The api uses it to pass your questions to the worker. It also gives the api the search index's volume, which the api only reads. Both come with the file, so there is nothing to do on your side. After the upgrade Clear says search is "catching up" while it indexes what you have. Words become searchable first. Meaning search waits for your yes (see "Find things: search and Ask").
 5. Then:
 
    ```

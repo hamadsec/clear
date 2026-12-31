@@ -2,6 +2,8 @@
 
 This is how Clear behaved under load on one home PC. It is the "real workload" check left to Phase 1 by Architecture 8.2, item 1.
 
+**Phase 4, search and Ask (2026-12-31): not measured yet.** Release 0.4.0 went out without these numbers. The test was written to measure word search and Ask on this PC with a made-up OpenRouter (the stub, 0.2 s a call), not a real model. A real model adds its own time to every Ask: Phase 0 measured about 1.8 to 2 s per call. The corpus was synthetic: 5,000 made-up notes in English, Finnish and Urdu, about 20 million characters and 20,000 passages. That is about a year's worth by item count, but not real material. The run was stopped about three minutes in, while the made-up notes were still being read and indexed. The PC ran short of memory with the owner's own Clear running beside the test stack, so the tool driving the test stopped it. No search or Ask time was recorded, so NFR-1.3 (word search p95 under 3 s) is **not shown yet on this PC**. The rebuild from an empty index (FR-13.2) was not measured either. What the short run did show is under "Search and Ask (Phase 4)" below. Year-three size (300,000 meaning entries) was measured only in Phase 0, with more memory than the worker has now.
+
 **Since Phase 3 (2026-12-21):** the worker is now measured as a writer alongside capture and an import: three writers on the holdings at once, and the worker killed five times mid-backlog. The model was a stub on the test's own network, so real model call times and costs are not measured here. A power cut is still untested. The material is synthetic: made-up files and notes, not a real folder. The Phase 3 corpus was a quarter of the planned size, because this PC's free memory cannot hold more (see below).
 
 **Since Phase 2 (2026-12-14):** two writers on the real schema are tested: an import and phone captures writing the holdings at the same time.
@@ -266,3 +268,20 @@ The child's output goes to a temporary file in the worker's `/tmp`, which is mem
 In Task 11's first run, at the old 192 MB limit with the worker near that limit after its sends, the same happened to the real PDF child reading the 350 MB PDF.
 
 **Not rerun at 256 MB.** The capture and kill runs above (two and three writers, five kills) ran at the 448 MB limit, before the fix; they were not repeated at 192 MB or 256 MB. The worker's peaks in those runs (62 MB in `docker stats`) were under both.
+
+## Search and Ask (Phase 4)
+
+Tests: `tests/stack/test_search_stack.py::test_task6_nfr_1_3_search_and_ask_under_load` and `::test_task6_fr_13_2_rebuild_on_the_stack` (both marked `pc`; run alone with `pytest tests/stack -m pc -k task6`). They share one throwaway stack. The stack imports 5,000 made-up notes and waits until all of them are read and indexed against the stub. Then the first test runs 200 word searches and 50 asks while `load.py` captures without pause. It asserts that word search p95 is under 3 s and capture p95 under 2 s, that no `database is locked` appears, and that integrity and the audit chain hold. The second test records the answers to 20 made-up questions and removes the index volume. It waits for the worker to rebuild the index, then asserts the same answers, quote for quote. It also records memory peaks, the index size per 1,000 passages, the working-set share, the first query after a restart and the `index` commands' output.
+
+**Run of 2026-12-31 (seed 518900391): stopped before any measurement.**
+
+| | |
+|---|---|
+| Host memory free | 1.98 GiB before the stack, 1.42 GiB with it up, 1.14 GiB when the run was stopped |
+| Other containers | The owner's own Clear install was running |
+| Corpus | 5,000 notes, 20,421,982 characters, imported in full |
+| When stopped (about 3 minutes in) | 1,336 of 5,000 notes read; 13,008 passages indexed by words, 5,652 of them with a meaning entry |
+| Memory then (`docker stats`, one sample) | worker 125 MB of 256 MB; api 63 MB of 224 MB; stub 18 MB |
+
+The tool driving the test stopped it because the PC ran short of memory. The test's own floor (700 MB free) was not reached, and nothing was lowered or bypassed. The memory limits stay as they are: the one sample is under 75 % of each limit, but it is not a peak. To measure, run the two tests while less else is running on the PC.
+
