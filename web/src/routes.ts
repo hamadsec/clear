@@ -55,3 +55,9 @@ export function href(r: Route): string {
     }
   }
 }
+
+/** Which page is shown: focus moves to its heading when this changes, never on a search or a
+ * filter, so the search box keeps focus (Phase 4 review I4). */
+export function focusKey(route: Route): string {
+  return route.page === "item" ? `item:${route.id}` : route.page;
+}

@@ -19,7 +19,7 @@ import Items from "./Items";
 import ItemView from "./ItemView";
 import Nav from "./Nav";
 import { backoffSeconds, drain, indexedDbStore, type Pending } from "./queue";
-import { parse, type Route } from "./routes";
+import { focusKey, parse, type Route } from "./routes";
 import SignIn from "./SignIn";
 
 const store = indexedDbStore();
@@ -114,6 +114,28 @@ export default function App() {
     window.addEventListener("hashchange", moved);
     return () => window.removeEventListener("hashchange", moved);
   }, []);
+
+  // A new page by keyboard or link: focus its heading, so a screen reader starts there. The
+  // heading may come after a fetch (an item), so it is looked for over a few frames.
+  const page = focusKey(route);
+  const firstPage = useRef(true);
+  useEffect(() => {
+    if (firstPage.current) {
+      firstPage.current = false;
+      return;
+    }
+    let frame = 0;
+    let tries = 0;
+    const find = () => {
+      const h = document.querySelector<HTMLElement>("h1");
+      if (h) {
+        h.tabIndex = -1;
+        h.focus();
+      } else if (++tries < 120) frame = requestAnimationFrame(find);
+    };
+    frame = requestAnimationFrame(find);
+    return () => cancelAnimationFrame(frame);
+  }, [page]);
 
   // A page found the session gone: sign in again, then carry on where it was.
   const signInAgain = useCallback(() => setSession("out"), []);

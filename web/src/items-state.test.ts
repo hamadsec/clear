@@ -14,7 +14,7 @@ import {
   NOTHING_YET,
   searchStatus,
 } from "./items-state";
-import { href, parse, type Route } from "./routes";
+import { focusKey, href, parse, type Route } from "./routes";
 
 type ItemOut = components["schemas"]["ItemOut"];
 
@@ -146,4 +146,10 @@ test("FR-20 one status line: catching up is folded in, and never 'no item' while
   const none = searchStatus({ state: "catching_up", any: false });
   expect(none).toBe("Nothing found yet. Search is still catching up, so the newest items may not be found yet.");
   expect(none).not.toContain("No item");
+});
+
+test("focus moves on a page change, not on a search or a filter (Phase 4 review I4)", () => {
+  expect(focusKey({ page: "items" })).toBe(focusKey({ page: "items", q: "lasku", kind: "photo" }));
+  expect(focusKey({ page: "items" })).not.toBe(focusKey({ page: "ask" }));
+  expect(focusKey({ page: "item", id: "a" })).not.toBe(focusKey({ page: "item", id: "b" }));
 });

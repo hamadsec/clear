@@ -351,8 +351,9 @@ h2 {
   gap: 1rem;
 }
 
+/* 44 px tall however many lines the title takes (a line-height would double it). */
 .quotes .meta a {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
   min-height: 44px;
-  line-height: 44px;
 }
