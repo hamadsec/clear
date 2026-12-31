@@ -21,9 +21,9 @@ Clear is a single-user, self-hosted, open-source "second brain". You capture not
 
 ## How it works
 
-<img src="docs/how-it-works.svg" alt="A phone reaches Clear over a private network; Clear's web and api services on your own computer write to separate everyday and locked stores, which are backed up nightly, encrypted" width="100%">
+<img src="docs/how-it-works.svg" alt="A phone reaches Clear's web and api services on your own computer over a private network; they write to separate everyday and locked stores, and a worker reads only the everyday store and sends it to OpenRouter" width="100%">
 
-The private network is [Tailscale](https://tailscale.com), so Clear never has to be opened to the public internet. Locked items get a store of their own so that the parts of Clear that read your material can be kept away from it. Backups are plain [`age`](https://github.com/FiloSottile/age) files, so getting your data back does not depend on Clear.
+The private network is [Tailscale](https://tailscale.com), so Clear never has to be opened to the public internet. Locked items get a store of their own so that the parts of Clear that read your material can be kept away from it. The worker is the only part that talks to OpenRouter, and it never gets the locked store. Backups are plain [`age`](https://github.com/FiloSottile/age) files, so getting your data back does not depend on Clear.
 
 ## Why you can trust it
 
