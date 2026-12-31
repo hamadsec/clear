@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 from clear.artifacts import ArtifactMissing, ArtifactStore
 from clear.db import write_tx
@@ -48,6 +49,18 @@ _SELECT = (
 
 
 _COUNT = "SELECT count(*) FROM item i"
+
+# The kinds the "My items" page filters by (Phase 4 Task 4). Fixed in code: each is one SQL
+# condition on the item row. An imported photo is both a photo and imported.
+Kind = Literal["note", "photo", "voice", "document", "imported"]
+KINDS: dict[Kind, str] = {
+    "note": "i.form = 'text' AND i.import_batch_id IS NULL",
+    "photo": "i.form = 'image'",
+    "voice": "i.form = 'audio'",
+    "document": "i.form IN ('document', 'file')",
+    "imported": "i.import_batch_id IS NOT NULL",
+}
+TITLE_CHARS = 80
 
 # Stray files older than this are swept: a capture or import still writing is never so old.
 SWEEP_AGE = timedelta(hours=1)
@@ -281,17 +294,22 @@ class ItemStore:
         r = self.conn.execute(_SELECT + " WHERE i.client_capture_id = ?", (cid,)).fetchone()
         return _item(r) if r else None
 
-    def list(self, *, before: str | None, limit: int) -> list[Item]:
-        if before is None:
-            rows = self.conn.execute(
-                _SELECT + f" WHERE {_VISIBLE} ORDER BY i.id DESC LIMIT ?", (limit,)
-            )
-        else:
-            rows = self.conn.execute(
-                _SELECT + f" WHERE i.id < ? AND {_VISIBLE} ORDER BY i.id DESC LIMIT ?",
-                (before, limit),
-            )
+    def list(self, *, before: str | None, limit: int, kind: Kind | None = None) -> list[Item]:
+        where = [_VISIBLE]
+        args: builtins.list[object] = []
+        if kind is not None:
+            where.append(f"({KINDS[kind]})")
+        if before is not None:
+            where.append("i.id < ?")
+            args.append(before)
+        sql = _SELECT + " WHERE " + " AND ".join(where) + " ORDER BY i.id DESC LIMIT ?"
+        rows = self.conn.execute(sql, (*args, limit))
         return [_item(r) for r in rows.fetchall()]
+
+    def count(self, *, kind: Kind | None) -> int:
+        """How many items readers can see, of `kind` or of every kind."""
+        where = _VISIBLE if kind is None else f"{_VISIBLE} AND ({KINDS[kind]})"
+        return int(self.conn.execute(_COUNT + " WHERE " + where).fetchone()[0])
 
     def retract(self, item_id: str, actor: Actor) -> bool:
         # The file is moved aside under the write lock, so a concurrent insert (which checks

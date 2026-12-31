@@ -1,5 +1,5 @@
-// A stand-in for screens 1 and 14 (Architecture section 7), replaced whole in Phase 6.
-// No item list, no settings, no navigation.
+// A stand-in for screens 1, 4, 5, 7 and 14 (Architecture section 7), replaced whole in Phase 6.
+// Capture first; My items and Ask behind one line of links. No settings.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { helpSeen, sendCapture, signedIn, waitingHelp } from "./api/client";
 import Capture from "./Capture";
@@ -14,7 +14,12 @@ import {
   type NewCapture,
 } from "./capture-state";
 import HelpRoute from "./HelpRoute";
+import Ask from "./Ask";
+import Items from "./Items";
+import ItemView from "./ItemView";
+import Nav from "./Nav";
 import { backoffSeconds, drain, indexedDbStore, type Pending } from "./queue";
+import { parse, type Route } from "./routes";
 import SignIn from "./SignIn";
 
 const store = indexedDbStore();
@@ -25,6 +30,7 @@ export default function App() {
   const [refused, setRefused] = useState("");
   // FR-16.8: the route to help, shown before anything else until Continue.
   const [help, setHelp] = useState<Help | null>(null);
+  const [route, setRoute] = useState<Route>(() => parse(location.hash));
   const running = useRef(false);
   const again = useRef(false);
   const attempt = useRef(0);
@@ -103,6 +109,15 @@ export default function App() {
     };
   }, [now]);
 
+  useEffect(() => {
+    const moved = () => setRoute(parse(location.hash));
+    window.addEventListener("hashchange", moved);
+    return () => window.removeEventListener("hashchange", moved);
+  }, []);
+
+  // A page found the session gone: sign in again, then carry on where it was.
+  const signInAgain = useCallback(() => setSession("out"), []);
+
   // FR-16.8: a flag the worker raised while the page sat in the background shows when the
   // owner comes back to it ("the next time the app is in front of the owner").
   useEffect(() => {
@@ -154,8 +169,15 @@ export default function App() {
           }}
         />
       )}
-      {session === "in" && <Capture onCapture={capture} />}
-      {session !== "checking" && (
+      {session === "in" && <Nav route={route} />}
+      {session === "in" && route.page === "items" && (
+        <Items kind={route.kind} q={route.q} onSignIn={signInAgain} />
+      )}
+      {session === "in" && route.page === "item" && <ItemView id={route.id} onSignIn={signInAgain} />}
+      {session === "in" && route.page === "ask" && <Ask onSignIn={signInAgain} />}
+      {session === "in" && route.page === "capture" && <Capture onCapture={capture} />}
+      {/* The capture queue's line; the other pages lead with their own (FR-20.10). */}
+      {session !== "checking" && (route.page === "capture" || session === "out") && (
         <p className="status" role="status" aria-live="polite">
           {screen.status.text}
         </p>

@@ -162,6 +162,18 @@
           "recorded_at": {
             "title": "Recorded At",
             "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "the first non-empty line of the text (at most 80 characters); for an imported file, its file name; else the first line of its first current reading; null when there is none (name the kind instead, e.g. \"Photo\")",
+            "title": "Title"
           }
         },
         "required": [
@@ -1165,6 +1177,18 @@
           "recorded_at": {
             "title": "Recorded At",
             "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "the first non-empty line of the text (at most 80 characters); for an imported file, its file name; else the first line of its first current reading; null when there is none (name the kind instead, e.g. \"Photo\")",
+            "title": "Title"
           }
         },
         "required": [
@@ -1186,6 +1210,18 @@
       },
       "ItemPage": {
         "properties": {
+          "hidden": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "how many items the kind filter hides (FR-20.13); null with no filter",
+            "title": "Hidden"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/ItemOut"
@@ -1291,6 +1327,18 @@
               }
             ],
             "title": "Text"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "the first non-empty line of the text (at most 80 characters); for an imported file, its file name; else the first line of its first current reading; null when there is none (name the kind instead, e.g. \"Photo\")",
+            "title": "Title"
           }
         },
         "required": [
@@ -3044,6 +3092,7 @@
     },
     "/v1/items": {
       "get": {
+        "description": "Newest first. With `kind`, only that kind, and `hidden` says how many others there are\n(FR-20.13).",
         "operationId": "get_items_v1_items_get",
         "parameters": [
           {
@@ -3073,6 +3122,29 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "note",
+                    "photo",
+                    "voice",
+                    "document",
+                    "imported"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
             }
           }
         ],

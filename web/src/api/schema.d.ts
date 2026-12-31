@@ -220,7 +220,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Items */
+        /**
+         * Get Items
+         * @description Newest first. With `kind`, only that kind, and `hidden` says how many others there are
+         *     (FR-20.13).
+         */
         get: operations["get_items_v1_items_get"];
         put?: never;
         post?: never;
@@ -507,6 +511,11 @@ export interface components {
             origin: string;
             /** Recorded At */
             recorded_at: string;
+            /**
+             * Title
+             * @description the first non-empty line of the text (at most 80 characters); for an imported file, its file name; else the first line of its first current reading; null when there is none (name the kind instead, e.g. "Photo")
+             */
+            title?: string | null;
         };
         /**
          * ChangeSummary
@@ -861,9 +870,19 @@ export interface components {
             origin: string;
             /** Recorded At */
             recorded_at: string;
+            /**
+             * Title
+             * @description the first non-empty line of the text (at most 80 characters); for an imported file, its file name; else the first line of its first current reading; null when there is none (name the kind instead, e.g. "Photo")
+             */
+            title?: string | null;
         };
         /** ItemPage */
         ItemPage: {
+            /**
+             * Hidden
+             * @description how many items the kind filter hides (FR-20.13); null with no filter
+             */
+            hidden?: number | null;
             /** Items */
             items: components["schemas"]["ItemOut"][];
             /** Next Before */
@@ -903,6 +922,11 @@ export interface components {
             recorded_at: string;
             /** Text */
             text: string | null;
+            /**
+             * Title
+             * @description the first non-empty line of the text (at most 80 characters); for an imported file, its file name; else the first line of its first current reading; null when there is none (name the kind instead, e.g. "Photo")
+             */
+            title?: string | null;
         };
         /** LastRun */
         LastRun: {
@@ -1868,6 +1892,7 @@ export interface operations {
             query?: {
                 before?: string | null;
                 limit?: number;
+                kind?: ("note" | "photo" | "voice" | "document" | "imported") | null;
             };
             header?: never;
             path?: never;

@@ -1,11 +1,16 @@
 /* FR-20's floor: default-size text or larger, 44-point targets, one accent colour. */
+/* Calm: an off-white ground, near-black text, one accent, one alarm red used sparingly. */
 :root {
   --accent: #1f5fbf;
-  font-family: system-ui, sans-serif;
-  font-size: 112.5%;
+  --alarm: #a32a21;
+  --ground: #faf8f5;
+  --muted: #595959; /* 6.6:1 on the ground */
+  --line: #d9d5ce;
+  font-family: Inter, system-ui, sans-serif;
+  font-size: 106.25%; /* 17px body; nothing smaller anywhere */
   line-height: 1.5;
   color: #1a1a1a;
-  background: #fff;
+  background: var(--ground);
 }
 
 body {
@@ -34,6 +39,7 @@ button,
 }
 
 input[type="password"],
+input[type="search"],
 textarea {
   width: 100%;
   padding: 0.5rem;
@@ -50,7 +56,7 @@ button,
   padding: 0 1rem;
   border: 1px solid var(--accent);
   border-radius: 6px;
-  background: #fff;
+  background: var(--ground);
   color: var(--accent);
   cursor: pointer;
 }
@@ -145,4 +151,208 @@ button:disabled {
   font-size: 1.25rem;
   font-weight: 600;
   text-decoration: none;
+}
+
+[role="alert"] {
+  color: var(--alarm);
+}
+
+/* --- navigation, My items, one item, Ask (Phase 4 Task 4) ------------------------------- */
+
+.nav ul,
+.filters,
+.rows,
+.facts,
+.quotes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.nav {
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 0.5rem;
+}
+
+.nav ul,
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+}
+
+.nav a,
+.filters a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 0.5rem;
+  color: var(--accent);
+  text-decoration: none;
+  border-bottom: 3px solid transparent;
+}
+
+.nav a[aria-current],
+.filters a[aria-current] {
+  color: #1a1a1a;
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+.status {
+  font-weight: 600;
+}
+
+.search {
+  margin: 0.75rem 0;
+  gap: 0.25rem;
+}
+
+.search .row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.rows {
+  margin: 0.75rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.rows li {
+  border-bottom: 1px solid var(--line);
+}
+
+.row-link {
+  display: flex;
+  flex-direction: column;
+  min-height: 44px;
+  padding: 0.6rem 0.25rem;
+  color: inherit;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.row-title {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.meta,
+.derived,
+.hint,
+.hidden-line {
+  color: var(--muted);
+}
+
+.locked-mark {
+  color: #1a1a1a;
+  font-weight: 600;
+}
+
+mark {
+  background: #dce8f8;
+  color: #1a1a1a;
+  border-radius: 2px;
+}
+
+.verbatim,
+blockquote {
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0.5rem 0;
+  padding: 0.75rem;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+blockquote {
+  border-left: 4px solid var(--accent);
+}
+
+.photo {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+audio {
+  width: 100%;
+  min-height: 44px;
+}
+
+h1 {
+  font-size: 1.4rem;
+  font-weight: 600;
+  margin: 0.5rem 0;
+  overflow-wrap: anywhere;
+}
+
+h2 {
+  font-size: 1.15rem;
+  font-weight: 600;
+  margin: 1.25rem 0 0.5rem;
+}
+
+.facts {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.facts .fact {
+  justify-content: flex-start;
+  text-align: start;
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  color: #1a1a1a;
+  border-color: var(--line);
+}
+
+.facts .fact[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: #dce8f8;
+}
+
+/* FR-3.3: an unsure fact in a lighter style, still 4.5:1 or better. */
+.facts .fact.unsure {
+  color: var(--muted);
+  border-style: dashed;
+  font-style: italic;
+}
+
+.about {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+  margin: 1.25rem 0;
+}
+
+.about dt {
+  color: var(--muted);
+}
+
+.about dd {
+  margin: 0;
+}
+
+.summary {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0 0.75rem;
+  background: #fff;
+}
+
+.quotes {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.quotes .meta a {
+  display: inline-block;
+  min-height: 44px;
+  line-height: 44px;
 }

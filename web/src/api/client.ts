@@ -3,7 +3,8 @@
 import createClient from "openapi-fetch";
 import { helpOfCapture, helpOnStart, type Help } from "../capture-state";
 import type { Pending, SendResult } from "../queue";
-import type { paths } from "./schema";
+import type { Kind } from "../routes";
+import type { components, paths } from "./schema";
 
 // Same origin: the session cookie is the api's (HttpOnly); the page never touches it.
 const api = createClient<paths>({ baseUrl: location.origin, credentials: "same-origin" });
@@ -94,4 +95,86 @@ export async function helpSeen(): Promise<void> {
   } catch {
     // shown again on the next start, which is the safe side
   }
+}
+
+// --- My items and Ask (Phase 4 Task 4) ------------------------------------------------------
+
+type S = components["schemas"];
+
+/** What a read gives the page: the data, a sign-in, or a sentence to show. */
+export type Got<T> = { data: T } | { signIn: true } | { problem: string };
+
+const UNREACHABLE = "Clear cannot be reached. Check the connection and try again.";
+
+type Answer<T> = { data?: T; error?: unknown; response: Response };
+
+function got<T>(answer: Answer<T>, fallback: string): Got<T> {
+  if (answer.response.status === 401) return { signIn: true };
+  if (answer.data !== undefined && answer.response.ok) return { data: answer.data };
+  return { problem: messageOf(answer.error, fallback) };
+}
+
+async function attempt<T>(call: () => Promise<Got<T>>): Promise<Got<T>> {
+  try {
+    return await call();
+  } catch {
+    return { problem: UNREACHABLE };
+  }
+}
+
+export function listItems(kind: Kind | undefined, before: string | null): Promise<Got<S["ItemPage"]>> {
+  return attempt(async () =>
+    got(
+      await api.GET("/v1/items", { params: { query: { kind, before: before ?? undefined, limit: 50 } } }),
+      "Clear could not list your items. Try again in a moment.",
+    ),
+  );
+}
+
+export function getItem(id: string): Promise<Got<S["ItemWithText"]>> {
+  return attempt(async () =>
+    got(
+      await api.GET("/v1/items/{item_id}", { params: { path: { item_id: id } } }),
+      "This item is not here. It may have been removed.",
+    ),
+  );
+}
+
+export function getInterpretation(id: string): Promise<Got<S["Interpretation"]>> {
+  return attempt(async () =>
+    got(
+      await api.GET("/v1/items/{item_id}/interpretation", { params: { path: { item_id: id } } }),
+      "What Clear read from this item could not be loaded.",
+    ),
+  );
+}
+
+export function searchWords(q: string, kind?: Kind): Promise<Got<S["SearchResults"]>> {
+  return attempt(async () =>
+    got(
+      // openapi-fetch widens [start, end] pairs to number[]; the contract says pairs.
+      (await api.GET("/v1/search", { params: { query: { q, kind } } })) as Answer<S["SearchResults"]>,
+      "Word search did not work this time. Try again in a moment.",
+    ),
+  );
+}
+
+export function ask(question: string): Promise<Got<S["AskOut"]>> {
+  return attempt(async () =>
+    got(await api.POST("/v1/ask", { body: { question } }), "Ask did not work this time. Try again in a moment."),
+  );
+}
+
+export function summarise(question: string, passageIds: number[]): Promise<Got<S["SummaryOut"]>> {
+  return attempt(async () =>
+    got(
+      await api.POST("/v1/ask/summary", { body: { question, passage_ids: passageIds } }),
+      "The summary could not be written this time.",
+    ),
+  );
+}
+
+/** Where the page shows an item's original bytes (photo, voice note, file). */
+export function originalUrl(id: string): string {
+  return `/v1/items/${encodeURIComponent(id)}/original`;
 }

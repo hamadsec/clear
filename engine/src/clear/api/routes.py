@@ -87,6 +87,7 @@ from clear.auth import (
 from clear.capture import (
     InvalidCapture,
     UnsupportedType,
+    item_title,
     list_items,
     max_upload_bytes,
     read_item,
@@ -110,7 +111,7 @@ from clear.interpret.apply import current_facts, revert_proposal
 from clear.interpret.queue import queue_failed, queue_held, reinterpret, try_waiting_now
 from clear.interpret.settings import InterpretSettings, load_settings, save_settings
 from clear.interpret.spend import month_spent
-from clear.items import Item, ItemStore
+from clear.items import Item, ItemStore, Kind
 from clear.layers import Actor
 from clear.runs import last_run, runs_on_day, status
 from clear.search.ask import CHANGED, NO_LAYER, Scope, Unavailable
@@ -183,6 +184,10 @@ class RequestDb:
             await self.run(self._close)
         finally:
             self._executor.shutdown(wait=False)
+
+
+def _title(stores: dict[Store, ItemStore], item: Item) -> str | None:
+    return item_title(stores[Store.LOCKED if item.layer == "locked" else Store.HOLDINGS].conn, item)
 
 
 def _cfg(request: Request) -> Config:
@@ -403,7 +408,7 @@ async def create_capture(request: Request, response: Response, db: Db, actor: Ow
         # Called on the request's worker thread: fetch the next piece from the event loop.
         return asyncio.run_coroutine_threadsafe(next_chunk(), loop).result()
 
-    def work() -> tuple[Item, bool, HelpRouteOut | None]:
+    def work() -> tuple[Item, bool, HelpRouteOut | None, str | None]:
         form = read_capture_form(
             request.headers.get("content-type"), pull, text_cap=max_upload_bytes(cfg)
         )
@@ -425,10 +430,10 @@ async def create_capture(request: Request, response: Response, db: Db, actor: Ow
         route = None
         if shows_help_route(stores, item):
             route = HelpRouteOut.of(help_route(db.conn(Store.OPS)))
-        return item, created, route
+        return item, created, route, _title(stores, item)
 
     try:
-        item, created, route = await db.run(work)
+        item, created, route, title = await db.run(work)
     except InvalidCapture as e:
         raise ApiError(422, "invalid_capture", str(e)) from None
     except UnsupportedType as e:
@@ -448,7 +453,7 @@ async def create_capture(request: Request, response: Response, db: Db, actor: Ow
         raise storage_unavailable() from None
     if not created:
         response.status_code = 200
-    return CaptureOut(**ItemOut.of(item).model_dump(), help_route=route)
+    return CaptureOut(**ItemOut.of(item, title).model_dump(), help_route=route)
 
 
 @router.get("/items", response_model=ItemPage, responses=_errors(422))
@@ -457,21 +462,36 @@ async def get_items(
     actor: Owner,
     before: Annotated[str | None, Query(max_length=64)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    kind: Kind | None = None,
 ) -> ItemPage:
-    items, next_before = await db.run(
-        lambda: list_items(db.item_stores(), db.audit(), actor=actor, before=before, limit=limit)
-    )
-    return ItemPage(items=[ItemOut.of(i) for i in items], next_before=next_before)
+    """Newest first. With `kind`, only that kind, and `hidden` says how many others there are
+    (FR-20.13)."""
+
+    def work() -> ItemPage:
+        stores = db.item_stores()
+        items, next_before, hidden = list_items(
+            stores, db.audit(), actor=actor, before=before, limit=limit, kind=kind
+        )
+        return ItemPage(
+            items=[ItemOut.of(i, _title(stores, i)) for i in items],
+            next_before=next_before,
+            hidden=hidden,
+        )
+
+    return await db.run(work)
 
 
 @router.get("/items/{item_id}", response_model=ItemWithText, responses=_errors(404))
 async def get_item(item_id: str, db: Db, actor: Owner) -> ItemWithText:
-    item = await db.run(
-        lambda: read_item(db.item_stores(), db.audit(), actor=actor, item_id=item_id)
-    )
-    if item is None:
+    def work() -> ItemWithText | None:
+        stores = db.item_stores()
+        item = read_item(stores, db.audit(), actor=actor, item_id=item_id)
+        return None if item is None else ItemWithText.with_text(item, _title(stores, item))
+
+    got = await db.run(work)
+    if got is None:
         raise not_found()
-    return ItemWithText.with_text(item)
+    return got
 
 
 @router.get(
@@ -981,11 +1001,16 @@ def _excerpt(text: str, toks: list[str]) -> tuple[str, list[tuple[int, int]]]:
 
 
 def _match(
-    item: Item, source: str, reading_kind: str | None, text: str, toks: list[str]
+    stores: dict[Store, ItemStore],
+    item: Item,
+    source: str,
+    reading_kind: str | None,
+    text: str,
+    toks: list[str],
 ) -> SearchMatch:
     excerpt, spans = _excerpt(text, toks)
     return SearchMatch(
-        item=ItemOut.of(item),
+        item=ItemOut.of(item, _title(stores, item)),
         source=cast(Any, source),
         reading_kind=reading_kind,
         derived=source != "original",
@@ -1036,6 +1061,7 @@ async def get_search(
     def work() -> SearchResults:
         db.audit().append(actor=actor.name, purpose="view", op="search")
         holdings = db.conn(Store.HOLDINGS)
+        stores = db.item_stores()
         matches: list[SearchMatch] = []
         hidden = 0
         state: Literal["ok", "catching_up"] = "catching_up"
@@ -1067,8 +1093,8 @@ async def get_search(
                 if not _shown(found[0], kind, since, until):
                     hidden += 1
                 elif len(matches) < limit:
-                    matches.append(_match(*found, toks))
-        locked_store = db.item_stores()[Store.LOCKED]
+                    matches.append(_match(stores, *found, toks))
+        locked_store = stores[Store.LOCKED]
         locked: list[SearchMatch] = []
         for item_id in search_locked(db.conn(Store.LOCKED), q, limit=200):
             item = locked_store.get(item_id)
@@ -1077,7 +1103,7 @@ async def get_search(
             if not _shown(item, kind, since, until):
                 hidden += 1
             elif len(locked) < limit:
-                locked.append(_match(item, "original", None, item.text, toks))
+                locked.append(_match(stores, item, "original", None, item.text, toks))
         return SearchResults(matches=matches, locked_matches=locked, state=state, hidden=hidden)
 
     return await db.run(work)
@@ -1117,7 +1143,7 @@ def _quotes(db: RequestDb, ids: tuple[int, ...], scope: Scope) -> list[Quote] | 
             return None
         out.append(
             Quote(
-                item=ItemOut.of(got.item),
+                item=ItemOut.of(got.item, item_title(holdings, got.item)),
                 passage_id=pid,
                 text=got.text,
                 source=cast(Any, ref.source),

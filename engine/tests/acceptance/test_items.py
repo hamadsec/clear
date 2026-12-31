@@ -6,6 +6,12 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from clear.config import Config
+from clear.imports.batch import ImportOptions
+from clear.imports.run import run_import
+from tests.acceptance.ask_bench import WorkerStub
+from tests.unit.import_helpers import ALL, fake_mounts, make
+
 
 def _artifact(data_root: Path, body: bytes) -> Path:
     d = hashlib.sha256(body).hexdigest()
@@ -99,7 +105,11 @@ def test_list_is_newest_first_across_both_stores_and_pages(client: TestClient) -
     assert page["next_before"] == ids[1]
     assert all("text" not in i for i in page["items"])
     rest = client.get(f"/v1/items?limit=2&before={page['next_before']}").json()
-    assert rest == {"items": [client.get("/v1/items").json()["items"][2]], "next_before": None}
+    assert rest == {
+        "items": [client.get("/v1/items").json()["items"][2]],
+        "next_before": None,
+        "hidden": None,
+    }
     for bad in ("limit=0", "limit=101", "limit=many"):
         r = client.get(f"/v1/items?{bad}")
         assert r.status_code == 422 and r.json()["error"]["code"] == "invalid_request"
@@ -112,7 +122,7 @@ def test_unknown_item_is_not_found(client: TestClient) -> None:
 
 
 def test_fr_15_8_empty_installation_is_valid(client: TestClient) -> None:
-    assert client.get("/v1/items").json() == {"items": [], "next_before": None}
+    assert client.get("/v1/items").json() == {"items": [], "next_before": None, "hidden": None}
     assert client.get("/v1/status").status_code == 200
 
 
@@ -145,3 +155,109 @@ def test_originals_are_served_inert(client: TestClient) -> None:
         assert o.headers["content-disposition"] == "inline"
         assert o.headers["x-content-type-options"] == "nosniff"
         assert o.headers["content-security-policy"] == csp
+
+
+# --- the "My items" page (Phase 4 Task 4): kinds, titles, the hidden count. Made-up text only. ---
+
+
+def _import_one(cfg: Config, tmp_path: Path, rel: str, data: bytes) -> str:
+    src = tmp_path / "source"
+    make(src / rel, data)
+    mounts = fake_mounts(tmp_path / "proc", src)
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    opts = ImportOptions(name="made-up batch", layer="external", source=src, only=ALL)
+    s = run_import(cfg, opts, reports_dir=reports, mounts_file=mounts)
+    assert s.status == "complete", s
+    return s.batch_id
+
+
+def _photo(client: TestClient, n: int) -> str:
+    body = b"made-up photo " + bytes([n])
+    r = client.post("/v1/captures", files={"file": ("p.jpg", body, "image/jpeg")})
+    return str(r.json()["id"])
+
+
+def _listed(client: TestClient, **params: Any) -> dict[str, Any]:
+    r = client.get("/v1/items", params=params)
+    assert r.status_code == 200, r.text
+    body: dict[str, Any] = r.json()
+    return body
+
+
+def test_items_filter_by_kind_and_report_hidden(
+    client: TestClient, cfg: Config, tmp_path: Path
+) -> None:
+    notes = [
+        client.post("/v1/captures", data={"text": f"made-up note {n}"}).json()["id"]
+        for n in range(3)
+    ]
+    photos = [_photo(client, n) for n in range(2)]
+    _import_one(cfg, tmp_path, "made-up.unknownext", b"\x00\x01 made-up bytes")
+    page = _listed(client, kind="photo")
+    assert [i["id"] for i in page["items"]] == photos[::-1]
+    assert page["hidden"] == 4
+    page = _listed(client, kind="note")
+    assert sorted(i["id"] for i in page["items"]) == sorted(notes) and page["hidden"] == 3
+    page = _listed(client, kind="imported")
+    assert len(page["items"]) == 1 and page["hidden"] == 5
+    (imported,) = page["items"]
+    page = _listed(client, kind="document")
+    assert [i["id"] for i in page["items"]] == [imported["id"]] and page["hidden"] == 5
+    assert _listed(client, kind="voice") == {"items": [], "next_before": None, "hidden": 6}
+    # Paging keeps the filter.
+    first = _listed(client, kind="note", limit=2)
+    assert len(first["items"]) == 2 and first["next_before"] is not None
+    rest = _listed(client, kind="note", limit=2, before=first["next_before"])
+    assert len(rest["items"]) == 1 and rest["next_before"] is None
+    r = client.get("/v1/items", params={"kind": "bogus"})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "invalid_request"
+
+
+def test_item_titles_from_text_file_name_or_reading(
+    client: TestClient, cfg: Config, tmp_path: Path, worker_stub: WorkerStub
+) -> None:
+    long = client.post("/v1/captures", data={"text": "\n  \n  " + "a" * 200 + "\nsecond"}).json()
+    short = client.post("/v1/captures", data={"text": "  Made-up first line  \nnext"}).json()
+    assert short["title"] == "Made-up first line"
+    assert long["title"] == "a" * 80
+    photo = _photo(client, 9)
+    doc = worker_stub.document("\nMade-up reading line one\nline two")
+    _import_one(cfg, tmp_path, "folder/made-up letter.unknownext", b"\x00\x01 made-up")
+    titles = {i["id"]: i["title"] for i in _listed(client)["items"]}
+    assert titles[short["id"]] == "Made-up first line"
+    assert titles[long["id"]] == "a" * 80
+    assert titles[doc] == "Made-up reading line one"
+    assert titles[photo] is None
+    assert "made-up letter.unknownext" in titles.values()
+    assert client.get(f"/v1/items/{doc}").json()["title"] == "Made-up reading line one"
+
+
+def test_locked_items_listed_with_their_layer(client: TestClient) -> None:
+    locked = client.post(
+        "/v1/captures", data={"text": "Made-up locked line\nmore", "locked": "true"}
+    ).json()["id"]
+    own = client.post("/v1/captures", data={"text": "made-up open note"}).json()["id"]
+    page = _listed(client)
+    assert [(i["id"], i["layer"]) for i in page["items"]] == [(own, "own"), (locked, "locked")]
+    assert page["items"][1]["title"] == "Made-up locked line"
+    assert page["hidden"] is None
+    page = _listed(client, kind="note")
+    assert [i["id"] for i in page["items"]] == [own, locked] and page["hidden"] == 0
+
+
+def test_fr_20_12_no_item_hidden_for_lacking_the_attribute(
+    client: TestClient, cfg: Config, tmp_path: Path
+) -> None:
+    made = [
+        client.post("/v1/captures", data={"text": "made-up note"}).json()["id"],
+        _photo(client, 1),  # no title, no reading
+        client.post(
+            "/v1/captures", files={"file": ("v.webm", b"made-up voice", "audio/webm")}
+        ).json()["id"],
+        client.post("/v1/captures", data={"text": "made-up secret", "locked": "true"}).json()["id"],
+    ]
+    _import_one(cfg, tmp_path, "made-up.unknownext", b"\x00\x01 made-up bytes")
+    page = _listed(client)
+    assert len(page["items"]) == 5 and set(made) <= {i["id"] for i in page["items"]}
+    assert page["hidden"] is None

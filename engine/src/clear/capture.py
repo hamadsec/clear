@@ -16,7 +16,8 @@ from clear.artifacts import CHUNK, TooLarge
 from clear.audit import AuditLog
 from clear.config import Config
 from clear.help.route import flag_word_list, matches_risk, word_list_flagged
-from clear.items import Item, ItemStore
+from clear.interpret.apply import current_readings
+from clear.items import TITLE_CHARS, Item, ItemStore, Kind
 from clear.layers import Actor, Form, assign_layer
 from clear.search.words import index_locked_text
 from clear.stores import Store
@@ -257,21 +258,64 @@ def list_items(
     actor: Actor,
     before: str | None,
     limit: int,
-) -> tuple[list[Item], str | None]:
-    """Newest first across both stores; returns (items, next_before)."""
+    kind: Kind | None = None,
+) -> tuple[list[Item], str | None, int | None]:
+    """Newest first across both stores; returns (items, next_before, hidden).
+
+    `hidden` is how many items the kind filter hides (FR-20.13), None with no filter. Every
+    item has exactly one form, so no item is hidden for lacking a kind (FR-20.12)."""
     merged = sorted(
         (
             i
             for store in (Store.HOLDINGS, Store.LOCKED)
-            for i in stores[store].list(before=before, limit=limit + 1)
+            for i in stores[store].list(before=before, limit=limit + 1, kind=kind)
         ),
         key=lambda i: i.id,
         reverse=True,
     )
     page = merged[:limit]
+    hidden: int | None = None
+    if kind is not None:
+        hidden = sum(
+            stores[s].count(kind=None) - stores[s].count(kind=kind)
+            for s in (Store.HOLDINGS, Store.LOCKED)
+        )
     audit.append(actor=actor.name, purpose="view", op="item.list")
     next_before = page[-1].id if len(merged) > limit else None
-    return page, next_before
+    return page, next_before, hidden
+
+
+def _first_line(text: str) -> str | None:
+    for line in text.splitlines():
+        if line.strip():
+            return line.strip()[:TITLE_CHARS]
+    return None
+
+
+def item_title(conn: sqlite3.Connection, item: Item) -> str | None:
+    """What a list row calls the item: the first non-empty line of its text; for a file, the
+    name it was imported under; else the first line of its first current reading. None when
+    there is none of these (the page then names its kind, "Photo"). `conn` is the item's own
+    store."""
+    if item.text is not None:
+        line = _first_line(item.text)
+        if line is not None:
+            return line
+    if item.import_batch_id is not None:
+        row = conn.execute(
+            "SELECT rel_path FROM import_entry WHERE item_id = ? AND outcome = 'imported' "
+            "ORDER BY rowid LIMIT 1",
+            (item.id,),
+        ).fetchone()
+        if row is not None:
+            name = str(row[0]).rsplit("/", 1)[-1].strip()
+            if name:
+                return name[:TITLE_CHARS]
+    for reading in current_readings(conn, item.id):
+        line = _first_line(str(reading["text"]))
+        if line is not None:
+            return line
+    return None
 
 
 @dataclass(frozen=True)

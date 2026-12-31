@@ -61,9 +61,15 @@ class ItemOut(BaseModel):
     media_type: str
     byte_size: int
     client_capture_id: str | None
+    title: str | None = Field(
+        default=None,
+        description="the first non-empty line of the text (at most 80 characters); for an "
+        "imported file, its file name; else the first line of its first current reading; null "
+        'when there is none (name the kind instead, e.g. "Photo")',
+    )
 
     @classmethod
-    def of(cls, item: Item) -> ItemOut:
+    def of(cls, item: Item, title: str | None = None) -> ItemOut:
         return cls(
             id=item.id,
             form=item.form,
@@ -77,6 +83,7 @@ class ItemOut(BaseModel):
             media_type=item.media_type,
             byte_size=item.byte_size,
             client_capture_id=item.client_capture_id,
+            title=title,
         )
 
 
@@ -122,13 +129,17 @@ class ItemWithText(ItemOut):
     text: str | None
 
     @classmethod
-    def with_text(cls, item: Item) -> ItemWithText:
-        return cls(**ItemOut.of(item).model_dump(), text=item.text)
+    def with_text(cls, item: Item, title: str | None = None) -> ItemWithText:
+        return cls(**ItemOut.of(item, title).model_dump(), text=item.text)
 
 
 class ItemPage(BaseModel):
     items: list[ItemOut]
     next_before: str | None
+    hidden: int | None = Field(
+        default=None,
+        description="how many items the kind filter hides (FR-20.13); null with no filter",
+    )
 
 
 class ServiceOut(BaseModel):
