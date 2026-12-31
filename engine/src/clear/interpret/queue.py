@@ -187,9 +187,7 @@ def _latest_pass_applied(holdings: sqlite3.Connection, item_id: str) -> bool:
         (str(r["created_at"]) for r in readings if str(r["created_at"]) <= props[-1]["created_at"]),
         default="",
     )
-    before = max(
-        (str(p["created_at"]) for p in props if str(p["created_at"]) < newest), default=""
-    )
+    before = max((str(p["created_at"]) for p in props if str(p["created_at"]) < newest), default="")
     batch = {str(r["id"]) for r in readings if before < str(r["created_at"]) <= newest}
     return any(p["status"] == "applied" and p["reading_id"] in batch for p in props)
 

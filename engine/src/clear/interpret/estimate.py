@@ -147,9 +147,7 @@ def _selected(
     return [_item(r) for r in rows]
 
 
-def _failed_items(
-    holdings: sqlite3.Connection, s: InterpretSettings, e: Estimate
-) -> list[Item]:
+def _failed_items(holdings: sqlite3.Connection, s: InterpretSettings, e: Estimate) -> list[Item]:
     """The items `queue_failed` would queue, newest first; the ones it leaves out are counted
     in `e`. Read only."""
     chosen = select_failed(holdings, s)
