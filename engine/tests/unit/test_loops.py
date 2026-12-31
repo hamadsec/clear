@@ -224,3 +224,76 @@ def test_the_worker_interprets_a_new_note(cfg: Config, tmp_path: Path) -> None:
     finally:
         holdings.close()
         ops.close()
+
+
+def test_the_worker_indexes_a_new_note_after_interpreting_it(cfg: Config, tmp_path: Path) -> None:
+    """Phase 4 Task 2: words, then a meaning entry; one `index` run with counts only."""
+    from clear.artifacts import ArtifactStore
+    from clear.interpret.settings import ensure_embed_from
+    from clear.items import Item, ItemStore
+    from clear.stores import artifact_root
+    from tests.unit.interpret_helpers import (
+        MADE_UP_KEY,
+        MADE_UP_KEY_2,
+        Fake,
+        Recorder,
+        seed_catalog,
+    )
+
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "openrouter_key").write_text(MADE_UP_KEY, encoding="ascii")
+    (secrets / "openrouter_key_2").write_text(MADE_UP_KEY_2, encoding="ascii")
+    ops = _ops(cfg)
+    seed_catalog(ops)
+    ensure_embed_from(ops, datetime(2026, 1, 1, tzinfo=UTC))
+    save_settings(ops, replace(load_settings(ops), cap_usd=5.0))
+    holdings = open_db(db_path(cfg, Store.HOLDINGS))
+    when = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    item = str(uuid.uuid7())
+    text = "Made-up note: the lighthouse is painted white."
+    ItemStore(holdings, ArtifactStore(artifact_root(cfg, Store.HOLDINGS))).insert(
+        Item(
+            item,
+            "text",
+            "own",
+            "made up",
+            False,
+            "capture",
+            "owner",
+            when,
+            when,
+            text,
+            None,
+            "text/plain; charset=utf-8",
+            len(text.encode()),
+            None,
+        )
+    )
+
+    def embedded() -> bool:
+        if not db_path(cfg, Store.INDEX).exists():
+            return False
+        index = open_db(db_path(cfg, Store.INDEX), readonly=True)
+        try:
+            row = index.execute("SELECT vector FROM passage WHERE item_id = ?", (item,)).fetchone()
+        except sqlite3.OperationalError:
+            return False
+        finally:
+            index.close()
+        return row is not None and row[0] == "done" and last_run(ops, "worker", "index") is not None
+
+    try:
+        _run_briefly(cfg, embedded, transport=Recorder(Fake()).transport(), secrets=secrets)
+        runs = ops.execute(
+            "SELECT detail FROM run WHERE service = 'worker' AND kind = 'index' AND result = 'ok'"
+        ).fetchall()
+        details = [json.loads(r[0]) for r in runs]
+        assert details and all(
+            set(d) == {"items", "passages", "vectors", "removed", "cost_usd"} for d in details
+        )
+        assert sum(d["vectors"] for d in details) >= 1
+        assert "lighthouse" not in json.dumps(details)
+    finally:
+        holdings.close()
+        ops.close()

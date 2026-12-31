@@ -16,6 +16,7 @@ dependencies = [
     "argon2-cffi==25.1.0",
     "httpx==0.29.0",
     "pypdf==7.4.2",
+    "sqlite-vec==0.1.9",
 ]
 
 [dependency-groups]
@@ -45,6 +46,11 @@ strict = true
 python_version = "3.14"
 files = ["src", "tests"]
 mypy_path = "src"
+
+[[tool.mypy.overrides]]
+# sqlite-vec ships no type information; vectors.py is its only user (and one test).
+module = ["sqlite_vec"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

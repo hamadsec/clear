@@ -45,6 +45,8 @@ CHAT_REPLY_MAX_BYTES = 4 * 1024 * 1024
 EMBED_REPLY_MAX_BYTES = 16 * 1024 * 1024
 LIST_REPLY_MAX_BYTES = 32 * 1024 * 1024
 EMBED_DIMENSIONS = 768  # Architecture 8.2
+# Phase 4 Task 2: a vector of another length is refused, never truncated or padded.
+WRONG_SIZE = "the embedding model returned vectors of the wrong size"
 ERROR_TEXT_MAX = 200
 RETRY_AFTER_MAX_S = 86_400.0
 AUDIT_ACTOR = "worker"
@@ -278,10 +280,11 @@ class _Bad(Exception):
     """A 200 reply that is not usable. `partial` is the reply's text when it had some: an
     attribute only, never in `args`, and taken off before any other error is raised."""
 
-    def __init__(self, kind: ErrorKind) -> None:
+    def __init__(self, kind: ErrorKind, reason: str | None = None) -> None:
         super().__init__(kind)
         self.kind: ErrorKind = kind
         self.partial: str | None = None
+        self.reason = reason  # a fixed sentence of Clear's own, never reply text
 
 
 def _bad_with_text(kind: ErrorKind, text: str) -> _Bad:
@@ -476,9 +479,13 @@ class OpenRouter:
             seconds=sent.seconds,
         )
 
-    def embed(self, *, texts: list[str], estimate_usd: float) -> tuple[list[list[float]], float]:
+    def embed(
+        self, *, texts: list[str], estimate_usd: float, item_id: str | None = None
+    ) -> tuple[list[list[float]], float]:
         """One vector per text, EMBED_DIMENSIONS long and of unit length (Architecture 8.2:
-        sqlite-vec compares by straight-line distance)."""
+        sqlite-vec compares by straight-line distance). `item_id`: the one item whose text is
+        sent, named in the audit line and the call's row (None for several, or a question).
+        A vector of another length is refused: ModelError("bad_request"), reason WRONG_SIZE."""
         ps = self.settings.points["embed"]
         body: dict[str, Any] = {
             "model": ps.model,
@@ -496,7 +503,7 @@ class OpenRouter:
             ps,
             "/embeddings",
             body,
-            None,
+            item_id,
             None,
             estimate_usd,
             vectors,
@@ -660,6 +667,7 @@ class OpenRouter:
             prompt: int | None = None,
             completion: int | None = None,
             partial: str | None = None,
+            reason: str | None = None,
         ) -> NoReturn:
             self._finish(
                 call_id,
@@ -673,7 +681,7 @@ class OpenRouter:
                 prompt_tokens=prompt,
                 completion_tokens=completion,
             )
-            err = ModelError(kind, retry_after, status)
+            err = ModelError(kind, retry_after, status, reason=reason)
             err.partial = partial
             raise err
 
@@ -727,10 +735,11 @@ class OpenRouter:
         prompt, completion = _tokens(usage, "prompt_tokens"), _tokens(usage, "completion_tokens")
         bad_kind: ErrorKind | None = None
         partial: str | None = None
+        bad_reason: str | None = None
         try:
             parsed = parse(reply)
         except _Bad as bad:
-            bad_kind, partial, bad.partial = bad.kind, bad.partial, None
+            bad_kind, partial, bad.partial, bad_reason = bad.kind, bad.partial, None, bad.reason
         if bad_kind is not None:
             fail(
                 bad_kind,
@@ -741,6 +750,7 @@ class OpenRouter:
                 prompt=prompt,
                 completion=completion,
                 partial=partial if keep_partial else None,
+                reason=bad_reason,
             )
         seconds = time.monotonic() - started
         self._finish(
@@ -792,7 +802,7 @@ def _embed_vectors(reply: dict[str, Any], count: int) -> list[list[float]]:
         if not isinstance(index, int) or not isinstance(vector, list):
             raise _Bad("not_json")
         if len(vector) != EMBED_DIMENSIONS:
-            raise _Bad("not_json")  # the provider did not honour `dimensions`
+            raise _Bad("bad_request", WRONG_SIZE)  # the provider did not honour `dimensions`
         if not all(
             isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
             for x in vector

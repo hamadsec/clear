@@ -1100,6 +1100,177 @@ def _interpret_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
     sset.add_argument("value", help="a JSON value, or plain text for a model name")
 
 
+# --- the search index (Phase 4, worker) -------------------------------------------------------
+
+REBUILD_ASK_USD = 0.05  # above this top estimate, `index rebuild` needs --yes
+_STATES = {
+    "up_to_date": "up to date",
+    "catching_up": "catching up",
+    "meaning_held": "words ready; meaning entries for older items wait for you "
+    "(index queue --held)",
+    "words_only": "words only",
+}
+
+
+def _index_store(cfg: Config, *, readonly: bool) -> sqlite3.Connection:
+    from clear.search import vectors
+
+    if not db_path(cfg, Store.INDEX).exists():
+        raise _Refused("Clear has no search index yet: start the worker first.")
+    conn = _store(cfg, Store.INDEX, readonly=readonly)
+    if not readonly:
+        vectors.load(conn)
+        vectors.ensure_table(conn)
+    return conn
+
+
+def _print_vector_estimate(label: str, e: Any) -> None:
+    print(f"{label}: {_count(e.passages, 'passage')}, {e.chars:,} characters")
+    if e.unpriced:
+        print("  Cost: not priced (the embedding model has no listed price yet)")
+    else:
+        print(f"  Cost: between ${e.usd_low:,.4f} and ${e.usd_high:,.4f} (deliberately high)")
+
+
+def _index_status() -> int:
+    from clear.search.estimate import estimate_question
+    from clear.search.indexer import index_status
+
+    cfg = load_config()
+    index = _index_store(cfg, readonly=True)
+    try:
+        holdings = _store(cfg, Store.HOLDINGS, readonly=True)
+        try:
+            st = index_status(index, holdings)
+            counts = dict(
+                index.execute("SELECT vector, count(*) FROM passage GROUP BY vector").fetchall()
+            )
+            items = index.execute("SELECT count(*), coalesce(sum(live), 0) FROM indexed_item")
+            indexed, live = items.fetchone()
+        finally:
+            holdings.close()
+        ops = _store(cfg, Store.OPS, readonly=True)
+        try:
+            low, high = estimate_question(ops)
+        finally:
+            ops.close()
+    finally:
+        index.close()
+    print(f"Search index: {_STATES[st.state]}" + (f" ({st.reason})" if st.reason else ""))
+    print(f"  Items indexed: {indexed:,}, of them in the working set: {live:,}")
+    print(f"  Passages: {sum(counts.values()):,}")
+    for state, words in (
+        ("done", "with a meaning entry"),
+        ("wanted", "waiting for a meaning entry"),
+        ("held", "held until you say yes"),
+        ("skipped", "never sent (a sign of risk)"),
+    ):
+        if counts.get(state):
+            print(f"    {words}: {counts[state]:,}")
+    if high:
+        print(f"  A question costs between ${low:,.4f} and ${high:,.4f}")
+    return 0
+
+
+def _index_estimate(held: bool) -> int:
+    from clear.search.estimate import estimate_vectors
+
+    cfg = load_config()
+    index = _index_store(cfg, readonly=True)
+    try:
+        holdings = _store(cfg, Store.HOLDINGS, readonly=True)
+        ops = _store(cfg, Store.OPS, readonly=True)
+        try:
+            e = estimate_vectors(index, holdings, ops, held=held)
+        finally:
+            ops.close()
+            holdings.close()
+    finally:
+        index.close()
+    label = "Meaning entries held until you say yes" if held else "All meaning entries"
+    _print_vector_estimate(label, e)
+    print("Nothing was sent.")
+    return 0
+
+
+def _index_queue() -> int:
+    from clear.search.indexer import queue_held_vectors
+
+    cfg = load_config()
+    index = _index_store(cfg, readonly=False)
+    try:
+        n = queue_held_vectors(index)
+    finally:
+        index.close()
+    print(f"Queued {_count(n, 'passage')} for meaning entries; the worker makes them next.")
+    return 0
+
+
+def _index_rebuild(yes: bool) -> int:
+    from clear.search.estimate import estimate_vectors
+    from clear.search.indexer import rebuild
+
+    cfg = load_config()
+    index = _index_store(cfg, readonly=False)
+    try:
+        holdings = _store(cfg, Store.HOLDINGS, readonly=True)
+        ops = _store(cfg, Store.OPS, readonly=True)
+        try:
+            e = estimate_vectors(index, holdings, ops, held=False)
+        finally:
+            ops.close()
+            holdings.close()
+        _print_vector_estimate("Meaning entries to make again", e)
+        if e.usd_high > REBUILD_ASK_USD and not yes:
+            raise _Refused(
+                f"That could cost more than ${REBUILD_ASK_USD:.2f}: run it again with --yes "
+                "to rebuild. Nothing was changed."
+            )
+        rebuild(index)
+    finally:
+        index.close()
+    print("The search index was emptied; the worker builds it again from your items.")
+    return 0
+
+
+def _index(args: argparse.Namespace) -> int:
+    import sqlite3
+
+    from clear.db import StoreBusy, is_busy
+
+    try:
+        if args.action == "status":
+            return _index_status()
+        if args.action == "estimate":
+            return _index_estimate(args.held)
+        if args.action == "queue":
+            return _index_queue()
+        return _index_rebuild(args.yes)
+    except (_Refused, SchemaMismatch, UnsafeFilesystem) as err:
+        print(" ".join(str(err).split()), file=sys.stderr)
+        return 2
+    except sqlite3.OperationalError as err:
+        busy = isinstance(err, StoreBusy) or is_busy(err)
+        said = "Clear's database is busy; try again in a minute." if busy else None
+        print(said or f"The index command failed: {type(err).__name__}.", file=sys.stderr)
+        return 1
+    except Exception as err:
+        print(f"The index command failed: {type(err).__name__}.", file=sys.stderr)
+        return 1
+
+
+def _index_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    ix = sub.add_parser("index", help="(worker) see and steer the search index (Phase 4)")
+    actions = ix.add_subparsers(dest="action", required=True)
+    actions.add_parser("status", help="how far the index is, and what a question costs")
+    est = actions.add_parser("estimate", help="count and price meaning entries; sends nothing")
+    est.add_argument("--held", action="store_true", help="those held until you say yes")
+    q = actions.add_parser("queue", help="make meaning entries for the held items (--held)")
+    q.add_argument("--held", action="store_true", required=True, help="every held passage")
+    rb = actions.add_parser("rebuild", help="empty the index; the worker builds it again")
+    rb.add_argument("--yes", action="store_true", help="go ahead when it costs over $0.05")
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="clear")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1116,6 +1287,7 @@ def main(argv: list[str]) -> int:
     restore_cmd.add_argument("--set", dest="set_name", help="the set to restore (default: newest)")
     _import_parser(sub)
     _interpret_parser(sub)
+    _index_parser(sub)
     args = parser.parse_args(argv)
     if args.command == "version":
         print(__version__)
@@ -1141,6 +1313,8 @@ def main(argv: list[str]) -> int:
         return _import(args)
     elif args.command in ("interpret", "settings"):
         return _interpret(args)
+    elif args.command == "index":
+        return _index(args)
     return 0
 
 

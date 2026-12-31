@@ -12,6 +12,7 @@ from pathlib import Path
 from clear.artifacts import ArtifactMissing, ArtifactStore
 from clear.db import write_tx
 from clear.layers import Actor, Form, Layer
+from clear.search.words import forget_locked_text
 
 
 @dataclass(frozen=True)
@@ -305,6 +306,8 @@ class ItemStore:
                 if row is None:
                     return False
                 digest = row["artifact_digest"]
+                # A locked text's words go with it, in the same transaction (a no-op elsewhere).
+                forget_locked_text(self.conn, item_id)
                 self.conn.execute("DELETE FROM item WHERE id = ?", (item_id,))
                 _change(
                     self.conn, actor=actor.name, op="item.retract", item_id=item_id, digest=digest

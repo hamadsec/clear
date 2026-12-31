@@ -1,0 +1,773 @@
+"""The worker builds index.db from holdings: words, facts, meaning entries, the working set.
+
+index.db is derived (FR-13.2): every row records the base version it was made from (FR-13.4),
+and `rebuild` empties it for the next cycles to fill again. It holds no text: passages are
+offsets, the word tables are contentless. Read paths never trust it: every hit is re-checked
+against base before it is shown or sent (FR-13.3, Review Focus 1).
+
+Each cycle (`index_cycle`): items gone from base are forgotten; up to INDEX_BATCH_ITEMS items
+whose base version is new or changed get their rows rewritten, one write transaction per item
+(per INDEX_TX_PASSAGES passages for a long one); then up to EMBED_BATCH 'wanted' passages are
+embedded through the embed point, with no transaction open during the call. A pause (no key,
+cap, refused, a wrong vector size) stops meaning entries only; words never wait for it.
+
+Locked items are never selected: the layer filter is own and external, and `layer != 'locked'`
+again as a second fence (Phase 3). Nothing here writes content anywhere but index.db's tokens:
+reports, marks and errors hold counts, ids and fixed sentences only.
+"""
+
+import json
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+
+from clear.audit import AuditLog
+from clear.db import write_tx
+from clear.interpret import points
+from clear.interpret.apply import current_facts, current_readings
+from clear.interpret.openrouter import ModelError, OpenRouter
+from clear.interpret.settings import InterpretSettings
+from clear.items import _VISIBLE
+from clear.search import vectors
+from clear.search.passages import cut, passage_text, text_digest, version_of
+from clear.search.words import INDEXED_LAYERS, fold
+
+EMBED_BATCH = 64
+INDEX_BATCH_ITEMS = 50
+WORKING_SET_DAYS = 365
+DATED_FROM_DAYS = 30
+INDEX_TX_PASSAGES = 200  # no index.db transaction holds more passages than this
+
+# index_mark names
+M_SINCE, M_DAILY, M_WORKING, M_RELEASED, M_PAUSE, M_EMBED_FROM = (
+    "since",  # the newest change the index has taken
+    "daily_check",  # the UTC date of the last daily check
+    "working_set",  # the UTC date the working set was last recomputed for every item
+    "held_released",  # the owner queued the held meaning entries (D3): later ones are wanted
+    "vector_pause",  # why meaning entries are paused, for the model, until when (JSON)
+    "embed_from",  # search.embed_from as the cycle last read it, for the daily check
+)
+
+CATCHING_UP_WORDS = "Search is still catching up with recent changes"
+CATCHING_UP_MEANING = "meaning entries are still being made"
+EMBED_OFF = "the embed point is switched off"
+NO_LAYER = "no layer may be sent to a model"
+LAYER_OFF = "the rest are of a layer that may not be sent to a model"
+
+# How long a failed embedding waits before it is tried again. Pauses that send nothing and
+# write no row (no key, cap, key refused) are checked again every cycle.
+_RETRY: dict[str, timedelta | None] = {
+    "no_key": None,
+    "cap_reached": None,
+    "key_invalid": None,
+    "disabled": None,
+    "out_of_credit": timedelta(hours=1),
+    "refused": timedelta(days=1),
+    "bad_request": timedelta(days=1),
+}
+_RETRY_OTHER = timedelta(minutes=15)
+
+# The original's text digest per item id. An original never changes (DR-1, a trigger) and an
+# id is never reused, so the digest is read once per process, not every cycle.
+_TEXT_DIGESTS: dict[str, str] = {}
+
+
+@dataclass(frozen=True)
+class IndexReport:
+    items: int
+    passages: int
+    vectors: int
+    removed: int
+    cost_usd: float
+    paused: str | None
+
+
+@dataclass(frozen=True)
+class CheckReport:
+    orphans_removed: int
+    versions_fixed: int
+    missing_added: int
+
+
+@dataclass(frozen=True)
+class IndexStatus:
+    state: Literal["up_to_date", "catching_up", "meaning_held", "words_only"]
+    reason: str | None
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+# --- marks -------------------------------------------------------------------------------------
+
+
+def _mark(index: sqlite3.Connection, name: str) -> str | None:
+    row = index.execute("SELECT value FROM index_mark WHERE name = ?", (name,)).fetchone()
+    return None if row is None else str(row[0])
+
+
+def _set_mark(index: sqlite3.Connection, name: str, value: str | None) -> None:
+    """Set or clear a mark. The caller holds write_tx."""
+    if value is None:
+        index.execute("DELETE FROM index_mark WHERE name = ?", (name,))
+    else:
+        index.execute(
+            "INSERT INTO index_mark (name, value) VALUES (?, ?) "
+            "ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+            (name, value),
+        )
+
+
+def _pause(index: sqlite3.Connection) -> dict[str, str | None] | None:
+    raw = _mark(index, M_PAUSE)
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) and isinstance(value.get("reason"), str) else None
+
+
+def _set_pause(
+    index: sqlite3.Connection, reason: str | None, *, model: str = "", until: str | None = None
+) -> None:
+    value = (
+        None
+        if reason is None
+        else json.dumps({"reason": reason, "model": model, "until": until}, sort_keys=True)
+    )
+    if value != _mark(index, M_PAUSE):
+        with write_tx(index):
+            _set_mark(index, M_PAUSE, value)
+
+
+# --- what base holds ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Base:
+    item_id: str
+    layer: str
+    captured_at: str
+    recorded_at: str
+    changed_at: str
+    version: str
+
+
+def _original_key(holdings: sqlite3.Connection, item_id: str, digest: str | None) -> str:
+    if digest is not None:
+        return digest
+    cached = _TEXT_DIGESTS.get(item_id)
+    if cached is None:
+        row = holdings.execute("SELECT text FROM original WHERE item_id = ?", (item_id,)).fetchone()
+        cached = text_digest(row[0] if row is not None and row[0] is not None else "")
+        _TEXT_DIGESTS[item_id] = cached
+    return cached
+
+
+def _applied(holdings: sqlite3.Connection, item_id: str) -> list[str]:
+    return [
+        r[0]
+        for r in holdings.execute(
+            "SELECT id FROM proposal WHERE item_id = ? AND status = 'applied'", (item_id,)
+        )
+    ]
+
+
+def _scan(holdings: sqlite3.Connection) -> dict[str, _Base]:
+    """Every visible own or external item with its current base version."""
+    rows = holdings.execute(
+        "SELECT i.id, i.layer, i.captured_at, i.recorded_at, o.artifact_digest, "  # noqa: S608
+        "st.updated_at FROM item i JOIN original o ON o.item_id = i.id "
+        "LEFT JOIN interpret_state st ON st.item_id = i.id "
+        f"WHERE i.layer IN ('own', 'external') AND i.layer != 'locked' AND {_VISIBLE}"
+    ).fetchall()
+    out: dict[str, _Base] = {}
+    for r in rows:
+        item_id = r[0]
+        version = version_of(
+            r[1],
+            _original_key(holdings, item_id, r[4]),
+            [x["id"] for x in current_readings(holdings, item_id)],
+            _applied(holdings, item_id),
+        )
+        out[item_id] = _Base(item_id, r[1], r[2], r[3], max(r[3], r[5] or ""), version)
+    return out
+
+
+def _indexed(index: sqlite3.Connection) -> dict[str, str]:
+    return {r[0]: r[1] for r in index.execute("SELECT item_id, base_version FROM indexed_item")}
+
+
+def _risky(holdings: sqlite3.Connection, item_id: str) -> bool:
+    return (
+        holdings.execute(
+            "SELECT 1 FROM item_flag WHERE item_id = ? AND kind = 'risk' LIMIT 1", (item_id,)
+        ).fetchone()
+        is not None
+    )
+
+
+def _live(captured_at: str, facts: list[sqlite3.Row], now: datetime) -> bool:
+    """The working set (plan addition 5, FR-13.7): captured within WORKING_SET_DAYS, or holding
+    a date fact from DATED_FROM_DAYS ago onward. A fixed rule: no setting, no attention."""
+    if captured_at >= _stamp(now - timedelta(days=WORKING_SET_DAYS)):
+        return True
+    since = (now.astimezone(UTC).date() - timedelta(days=DATED_FROM_DAYS)).isoformat()
+    return any(f["type"] == "date" and f["iso_date"] and f["iso_date"] >= since for f in facts)
+
+
+# --- writing and forgetting one item ----------------------------------------------------------
+
+
+def _drop_passages(index: sqlite3.Connection, ids: list[int]) -> None:
+    for pid in ids:
+        index.execute("DELETE FROM passage_words WHERE rowid = ?", (pid,))
+        index.execute("DELETE FROM passage_grams WHERE rowid = ?", (pid,))
+        index.execute("DELETE FROM passage WHERE id = ?", (pid,))
+    if ids and vectors.has_table(index):
+        vectors.drop(index, ids)
+
+
+def _drop_facts(index: sqlite3.Connection, ids: list[int]) -> None:
+    for fid in ids:
+        index.execute("DELETE FROM fact_words WHERE rowid = ?", (fid,))
+        index.execute("DELETE FROM fact_entry WHERE id = ?", (fid,))
+
+
+def _forget_rows(index: sqlite3.Connection, item_id: str) -> int:
+    pids = [r[0] for r in index.execute("SELECT id FROM passage WHERE item_id = ?", (item_id,))]
+    fids = [r[0] for r in index.execute("SELECT id FROM fact_entry WHERE item_id = ?", (item_id,))]
+    _drop_passages(index, pids)
+    _drop_facts(index, fids)
+    gone = index.execute("DELETE FROM indexed_item WHERE item_id = ?", (item_id,)).rowcount
+    return len(pids) + len(fids) + gone
+
+
+def forget(index: sqlite3.Connection, item_id: str) -> int:
+    """Remove every row of the item (passages, words, fragments, facts, meaning entries, its
+    working-set row); returns how many rows went. In the caller's write_tx, or its own."""
+    if index.in_transaction:
+        return _forget_rows(index, item_id)
+    with write_tx(index):
+        return _forget_rows(index, item_id)
+
+
+def _fact_words(f: sqlite3.Row) -> str:
+    amount = " ".join(x for x in (f["amount"], f["currency"]) if x)
+    return " ".join(x for x in (f["value"], f["iso_date"], amount) if x)
+
+
+@dataclass(frozen=True)
+class _Cut:
+    source: str
+    reading_id: str | None
+    start: int
+    end: int
+    text: str
+
+
+def _cuts(original: str | None, readings: list[sqlite3.Row]) -> list[_Cut]:
+    out: list[_Cut] = []
+    sources: list[tuple[str, str | None, str]] = []
+    if original is not None:
+        sources.append(("original", None, original))
+    sources += [("reading", r["id"], r["text"]) for r in readings]
+    for source, reading_id, text in sources:
+        for start, end in cut(text):
+            piece = text[start:end]
+            if piece.strip():
+                out.append(_Cut(source, reading_id, start, end, piece))
+    return out
+
+
+def _vector_state(risk: bool, recorded_at: str, embed_from: str | None, released: bool) -> str:
+    if risk:
+        return "skipped"  # FR-16.8 carry: a risk disclosure is never sent to a model
+    if released or (embed_from is not None and recorded_at >= embed_from):
+        return "wanted"
+    return "held"  # recorded before meaning entries began: waits for the owner (D3)
+
+
+def _index_item(
+    holdings: sqlite3.Connection,
+    index: sqlite3.Connection,
+    base: _Base,
+    embed_from: str | None,
+    now: datetime,
+) -> int:
+    """Rewrite one item's rows from base; returns its passage count. A meaning entry already
+    made for the same text (same source, reading and offsets) is kept, not bought again."""
+    row = holdings.execute(
+        "SELECT o.text, o.artifact_digest FROM item i JOIN original o ON o.item_id = i.id "
+        "WHERE i.id = ? AND i.layer IN ('own', 'external') AND i.layer != 'locked'",
+        (base.item_id,),
+    ).fetchone()
+    if row is None:
+        return 0
+    readings = current_readings(holdings, base.item_id)
+    facts = current_facts(holdings, base.item_id)
+    risk = _risky(holdings, base.item_id)
+    version = version_of(
+        base.layer,
+        _original_key(holdings, base.item_id, row[1]),
+        [r["id"] for r in readings],
+        _applied(holdings, base.item_id),
+    )
+    live = _live(base.captured_at, facts, now)
+    released = _mark(index, M_RELEASED) is not None
+    state = _vector_state(risk, base.recorded_at, embed_from, released)
+    cuts = _cuts(row[0], readings)
+    kept: dict[tuple[str, str | None, int, int], bytes] = {}
+    if not risk and vectors.has_table(index):
+        for p in index.execute(
+            "SELECT id, source, reading_id, start, end FROM passage "
+            "WHERE item_id = ? AND vector = 'done'",
+            (base.item_id,),
+        ).fetchall():
+            blob = vectors.raw(index, p[0])
+            if blob is not None:
+                kept[(p[1], p[2], p[3], p[4])] = blob
+    groups = [cuts[i : i + INDEX_TX_PASSAGES] for i in range(0, len(cuts), INDEX_TX_PASSAGES)]
+    groups = groups or [[]]
+    for n, group in enumerate(groups):
+        with write_tx(index):
+            if n == 0:
+                _forget_rows(index, base.item_id)
+                for f in facts:
+                    cur = index.execute(
+                        "INSERT INTO fact_entry (item_id, fact_id, layer, base_version) "
+                        "VALUES (?, ?, ?, ?)",
+                        (base.item_id, f["id"], base.layer, version),
+                    )
+                    index.execute(
+                        "INSERT INTO fact_words (rowid, text) VALUES (?, ?)",
+                        (cur.lastrowid, fold(_fact_words(f))),
+                    )
+            for c in group:
+                blob = kept.get((c.source, c.reading_id, c.start, c.end))
+                cur = index.execute(
+                    "INSERT INTO passage (item_id, layer, source, reading_id, start, end, "
+                    "base_version, vector) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        base.item_id,
+                        base.layer,
+                        c.source,
+                        c.reading_id,
+                        c.start,
+                        c.end,
+                        version,
+                        "done" if blob is not None else state,
+                    ),
+                )
+                pid = int(cur.lastrowid or 0)
+                folded = fold(c.text)
+                index.execute(
+                    "INSERT INTO passage_words (rowid, text) VALUES (?, ?)", (pid, folded)
+                )
+                index.execute(
+                    "INSERT INTO passage_grams (rowid, text) VALUES (?, ?)", (pid, folded)
+                )
+                if blob is not None:
+                    vectors.put_raw(index, pid, blob, base.layer, live)
+            if n == len(groups) - 1:
+                index.execute(
+                    "INSERT INTO indexed_item (item_id, layer, base_version, captured_at, live, "
+                    "risk, indexed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        base.item_id,
+                        base.layer,
+                        version,
+                        base.captured_at,
+                        int(live),
+                        int(risk),
+                        _stamp(now),
+                    ),
+                )
+    return len(cuts)
+
+
+# --- meaning entries ---------------------------------------------------------------------------
+
+
+def _embed_batch(
+    holdings: sqlite3.Connection,
+    index: sqlite3.Connection,
+    or_: OpenRouter,
+    s: InterpretSettings,
+    now: datetime,
+) -> tuple[int, str | None]:
+    """Embed up to EMBED_BATCH wanted passages; returns (vectors made, pause reason)."""
+    ps = s.points["embed"]
+    if not ps.enabled:
+        _set_pause(index, EMBED_OFF, model=ps.model)
+        return 0, EMBED_OFF
+    layers = sorted(set(s.layers) & set(INDEXED_LAYERS))
+    pause = _pause(index)
+    if pause is not None and pause.get("model") == ps.model:
+        until = pause.get("until")
+        if until is not None and until > _stamp(now):
+            return 0, pause["reason"]
+    if not layers:
+        _set_pause(index, NO_LAYER, model=ps.model)
+        return 0, NO_LAYER
+    marks = ",".join("?" for _ in layers)
+    rows = index.execute(
+        "SELECT id, item_id, layer, source, reading_id, start, end, base_version "  # noqa: S608
+        f"FROM passage WHERE vector = 'wanted' AND layer IN ({marks}) ORDER BY id LIMIT ?",
+        (*layers, EMBED_BATCH),
+    ).fetchall()
+    if not rows:
+        other = index.execute("SELECT 1 FROM passage WHERE vector = 'wanted' LIMIT 1").fetchone()
+        reason = LAYER_OFF if other is not None else None
+        _set_pause(index, reason, model=ps.model)
+        return 0, reason
+    # Checked against base again just before sending: a sign of risk raised since, an item gone
+    # or changed. Such passages are not sent; the next words pass rewrites a changed item.
+    current: dict[str, str | None] = {}
+    risky: list[int] = []
+    batch: list[tuple[sqlite3.Row, str]] = []
+    flagged: set[str] = set()
+    for r in rows:
+        item_id = r["item_id"]
+        if item_id not in current:
+            found = _scan_one(holdings, item_id)
+            current[item_id] = None if found is None else found.version
+            if found is not None and _risky(holdings, item_id):
+                flagged.add(item_id)
+        if item_id in flagged:
+            risky.append(r["id"])
+            continue
+        if current[item_id] != r["base_version"]:
+            continue
+        text = passage_text(holdings, item_id, r["source"], r["reading_id"], r["start"], r["end"])
+        if text is not None:
+            batch.append((r, text))
+    if risky:
+        with write_tx(index):
+            for pid in risky:
+                index.execute("UPDATE passage SET vector = 'skipped' WHERE id = ?", (pid,))
+    if not batch:
+        return 0, None
+    owners = {r["item_id"] for r, _ in batch}
+    try:
+        made = points.embed(
+            or_,
+            texts=[t for _, t in batch],
+            item_id=next(iter(owners)) if len(owners) == 1 else None,
+        )
+    except ModelError as e:
+        wait = _RETRY.get(e.kind, _RETRY_OTHER)
+        if e.retry_after_s is not None and wait is not None:
+            wait = max(wait, timedelta(seconds=e.retry_after_s))
+        reason = str(e)
+        _set_pause(
+            index, reason, model=ps.model, until=None if wait is None else _stamp(now + wait)
+        )
+        return 0, reason
+    done = 0
+    with write_tx(index):
+        for (r, _), vector in zip(batch, made, strict=True):
+            still = index.execute(
+                "SELECT p.vector, p.base_version, ii.live FROM passage p "
+                "LEFT JOIN indexed_item ii ON ii.item_id = p.item_id WHERE p.id = ?",
+                (r["id"],),
+            ).fetchone()
+            if still is None or still[0] != "wanted" or still[1] != r["base_version"]:
+                continue
+            vectors.put(index, r["id"], vector, r["layer"], bool(still[2]))
+            index.execute("UPDATE passage SET vector = 'done' WHERE id = ?", (r["id"],))
+            done += 1
+        _set_mark(index, M_PAUSE, None)
+    return done, None
+
+
+def _scan_one(holdings: sqlite3.Connection, item_id: str) -> _Base | None:
+    row = holdings.execute(
+        "SELECT i.id, i.layer, i.captured_at, i.recorded_at, o.artifact_digest "  # noqa: S608
+        "FROM item i JOIN original o ON o.item_id = i.id "
+        f"WHERE i.id = ? AND i.layer IN ('own', 'external') AND i.layer != 'locked' "
+        f"AND {_VISIBLE}",
+        (item_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    version = version_of(
+        row[1],
+        _original_key(holdings, item_id, row[4]),
+        [x["id"] for x in current_readings(holdings, item_id)],
+        _applied(holdings, item_id),
+    )
+    return _Base(item_id, row[1], row[2], row[3], row[3], version)
+
+
+# --- the cycle ---------------------------------------------------------------------------------
+
+
+def _embed_cost(ops: sqlite3.Connection, after: int) -> float:
+    return float(
+        ops.execute(
+            "SELECT coalesce(sum(cost_usd), 0.0) FROM model_call "
+            "WHERE rowid > ? AND point = 'embed'",
+            (after,),
+        ).fetchone()[0]
+    )
+
+
+def index_cycle(
+    holdings: sqlite3.Connection,
+    index: sqlite3.Connection,
+    ops: sqlite3.Connection,
+    audit: AuditLog,
+    or_: OpenRouter | None,
+    s: InterpretSettings,
+    now: datetime,
+) -> IndexReport:
+    """One batch: forget items gone from base, rewrite up to INDEX_BATCH_ITEMS new or changed
+    items (newest change first), then embed one batch of wanted passages (or_ None: words
+    only). `audit` is the worker's log, which `or_` writes the embed line to."""
+    del audit  # the embed audit line is written by `or_` (OpenRouter's own AuditLog)
+    calls_before = int(ops.execute("SELECT coalesce(max(rowid), 0) FROM model_call").fetchone()[0])
+    if s.embed_from is not None and _mark(index, M_EMBED_FROM) != s.embed_from:
+        with write_tx(index):
+            _set_mark(index, M_EMBED_FROM, s.embed_from)
+    bases = _scan(holdings)
+    indexed = _indexed(index)
+    removed = 0
+    for item_id in sorted(set(indexed) - set(bases)):
+        forget(index, item_id)
+        removed += 1
+    changed = sorted(
+        (b for b in bases.values() if indexed.get(b.item_id) != b.version),
+        key=lambda b: (b.changed_at, b.item_id),
+        reverse=True,
+    )[:INDEX_BATCH_ITEMS]
+    passages = 0
+    for b in changed:
+        passages += _index_item(holdings, index, b, s.embed_from, now)
+    if changed:
+        newest = max(b.changed_at for b in changed)
+        since = _mark(index, M_SINCE)
+        if since is None or newest > since:
+            with write_tx(index):
+                _set_mark(index, M_SINCE, newest)
+    made, paused = 0, None
+    if or_ is not None:
+        made, paused = _embed_batch(holdings, index, or_, s, now)
+    return IndexReport(
+        items=len(changed),
+        passages=passages,
+        vectors=made,
+        removed=removed,
+        cost_usd=round(_embed_cost(ops, calls_before), 6),
+        paused=paused,
+    )
+
+
+# --- the daily check (FR-13.6) and the working set --------------------------------------------
+
+
+def _orphans(index: sqlite3.Connection, known: set[str]) -> int:
+    """Rows of items not in indexed_item (or gone from base), and words rows of no passage."""
+    n = 0
+    with write_tx(index):
+        pids = [
+            r[0]
+            for r in index.execute("SELECT id, item_id FROM passage").fetchall()
+            if r[1] not in known
+        ]
+        _drop_passages(index, pids)
+        n += len(pids)
+        fids = [
+            r[0]
+            for r in index.execute("SELECT id, item_id FROM fact_entry").fetchall()
+            if r[1] not in known
+        ]
+        _drop_facts(index, fids)
+        n += len(fids)
+        passage_ids = {r[0] for r in index.execute("SELECT id FROM passage")}
+        fact_ids = {r[0] for r in index.execute("SELECT id FROM fact_entry")}
+        for table, ids in (
+            ("passage_words", passage_ids),
+            ("passage_grams", passage_ids),
+            ("fact_words", fact_ids),
+        ):
+            stray = [r[0] for r in index.execute(f"SELECT rowid FROM {table}") if r[0] not in ids]  # noqa: S608
+            for rowid in stray:
+                index.execute(f"DELETE FROM {table} WHERE rowid = ?", (rowid,))  # noqa: S608
+            n += len(stray)
+        if vectors.has_table(index):
+            stray = [
+                r[0]
+                for r in index.execute("SELECT passage_id FROM passage_vec")
+                if r[0] not in passage_ids
+            ]
+            n += vectors.drop(index, stray)
+    return n
+
+
+def refresh_working_set(
+    holdings: sqlite3.Connection, index: sqlite3.Connection, now: datetime
+) -> int:
+    """Recompute `live` for every indexed item; returns how many changed."""
+    changed = 0
+    rows = index.execute("SELECT item_id, captured_at, live FROM indexed_item").fetchall()
+    for start in range(0, len(rows), INDEX_TX_PASSAGES):
+        with write_tx(index):
+            for item_id, captured_at, was in rows[start : start + INDEX_TX_PASSAGES]:
+                live = _live(captured_at, current_facts(holdings, item_id), now)
+                if int(live) == was:
+                    continue
+                changed += 1
+                index.execute(
+                    "UPDATE indexed_item SET live = ? WHERE item_id = ?", (int(live), item_id)
+                )
+                if vectors.has_table(index):
+                    ids = [
+                        r[0]
+                        for r in index.execute(
+                            "SELECT id FROM passage WHERE item_id = ? AND vector = 'done'",
+                            (item_id,),
+                        )
+                    ]
+                    vectors.set_live(index, ids, live)
+    with write_tx(index):
+        _set_mark(index, M_WORKING, now.astimezone(UTC).date().isoformat())
+    return changed
+
+
+def daily_due(index: sqlite3.Connection, now: datetime) -> bool:
+    return _mark(index, M_DAILY) != now.astimezone(UTC).date().isoformat()
+
+
+def daily_check(
+    holdings: sqlite3.Connection, index: sqlite3.Connection, now: datetime
+) -> CheckReport:
+    """FR-13.6: compare the index with base and fix every difference: rows of items gone or
+    unknown, words rows of no passage, wrong versions, items missing. Then the working set is
+    recomputed for every item. Meaning entries follow in the next cycles."""
+    bases = _scan(holdings)
+    indexed = _indexed(index)
+    gone = sorted(set(indexed) - set(bases))
+    for item_id in gone:
+        forget(index, item_id)
+    orphans = len(gone) + _orphans(index, set(indexed) - set(gone))
+    fixed = missing = 0
+    embed_from = _mark(index, M_EMBED_FROM)
+    for b in bases.values():
+        have = indexed.get(b.item_id)
+        if have == b.version:
+            continue
+        _index_item(holdings, index, b, embed_from, now)
+        if have is None:
+            missing += 1
+        else:
+            fixed += 1
+    refresh_working_set(holdings, index, now)
+    with write_tx(index):
+        _set_mark(index, M_DAILY, now.astimezone(UTC).date().isoformat())
+    return CheckReport(orphans_removed=orphans, versions_fixed=fixed, missing_added=missing)
+
+
+# --- the owner's commands ----------------------------------------------------------------------
+
+
+def queue_held_vectors(index: sqlite3.Connection) -> int:
+    """D3: every held passage becomes wanted, and later passages of older items are wanted too.
+    Returns how many were queued. Sends nothing: the worker embeds them in its next cycles."""
+    with write_tx(index):
+        n = index.execute("UPDATE passage SET vector = 'wanted' WHERE vector = 'held'").rowcount
+        _set_mark(index, M_RELEASED, _stamp(datetime.now(UTC)))
+    return int(n)
+
+
+def rebuild(index: sqlite3.Connection) -> None:
+    """Drop every row (the owner's D3 answer is kept); the next cycles rebuild from base."""
+    with write_tx(index):
+        for table in ("passage_words", "passage_grams", "fact_words"):
+            index.execute(f"INSERT INTO {table} ({table}) VALUES ('delete-all')")  # noqa: S608
+        index.execute("DELETE FROM passage")
+        index.execute("DELETE FROM fact_entry")
+        index.execute("DELETE FROM indexed_item")
+        index.execute("DELETE FROM index_mark WHERE name != ?", (M_RELEASED,))
+        if vectors.has_table(index):
+            index.execute("DROP TABLE passage_vec")
+            vectors.ensure_table(index)
+
+
+def index_status(index: sqlite3.Connection, holdings: sqlite3.Connection) -> IndexStatus:
+    """catching_up while a visible own or external item is missing from the index or indexed
+    from another version (FR-13.5), or meaning entries are still being made; words_only while
+    they are paused, with the reason; meaning_held while some wait for the owner (D3)."""
+    bases = _scan(holdings)
+    indexed = _indexed(index)
+    if any(indexed.get(b.item_id) != b.version for b in bases.values()):
+        return IndexStatus("catching_up", CATCHING_UP_WORDS)
+    counts = dict(
+        index.execute(
+            "SELECT vector, count(*) FROM passage WHERE vector IN ('wanted', 'held') "
+            "GROUP BY vector"
+        ).fetchall()
+    )
+    pause = _pause(index)
+    if counts.get("wanted"):
+        if pause is not None:
+            return IndexStatus("words_only", pause["reason"])
+        return IndexStatus("catching_up", CATCHING_UP_MEANING)
+    if counts.get("held"):
+        return IndexStatus("meaning_held", None)
+    return IndexStatus("up_to_date", None)
+
+
+# --- the worker's index pass -------------------------------------------------------------------
+
+
+def index_pass(
+    holdings: sqlite3.Connection,
+    index: sqlite3.Connection,
+    ops: sqlite3.Connection,
+    audit: AuditLog,
+    make_client: Callable[[InterpretSettings], OpenRouter],
+    s: InterpretSettings,
+    *,
+    seconds: float,
+    stop: Callable[[], bool],
+    beat: Callable[[], None] | None = None,
+    clock: Callable[[], float],
+) -> tuple[IndexReport, CheckReport | None]:
+    """`index_cycle` until nothing is left, `seconds` have passed or `stop()`; then, once the
+    words have caught up, the daily check when it is due (so it never has a backlog to index).
+    Returns the summed report, and the check's if one ran."""
+    deadline = clock() + seconds
+    total = IndexReport(0, 0, 0, 0, 0.0, None)
+    settled = False
+    or_ = make_client(s)
+    try:
+        while not stop():
+            r = index_cycle(holdings, index, ops, audit, or_, s, datetime.now(UTC))
+            total = IndexReport(
+                items=total.items + r.items,
+                passages=total.passages + r.passages,
+                vectors=total.vectors + r.vectors,
+                removed=total.removed + r.removed,
+                cost_usd=round(total.cost_usd + r.cost_usd, 6),
+                paused=r.paused,
+            )
+            if r.items == 0 and r.vectors == 0 and r.removed == 0:
+                settled = True
+                break
+            if clock() >= deadline:
+                break
+            if beat is not None:
+                beat()
+    finally:
+        or_.close()
+    now = datetime.now(UTC)
+    check = None
+    if settled and not stop() and daily_due(index, now):
+        check = daily_check(holdings, index, now)
+    return total, check

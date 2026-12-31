@@ -57,12 +57,15 @@ services:
   api:
     <<: *engine
     command: ["api"]
+    # The index read-write on purpose: SQLite cannot open a WAL database through a read-only
+    # mount once its writer has closed it (Task 12, tests/stack/test_stack.py). The api still
+    # only reads it: engine test test_api_never_opens_the_index_writable.
     volumes:
       - holdings:/data/holdings
       - locked:/data/locked
       - audit:/data/audit
       - ops:/data/ops
-      - index:/data/index:ro
+      - index:/data/index
       - *config
     networks: [inner]
     healthcheck:

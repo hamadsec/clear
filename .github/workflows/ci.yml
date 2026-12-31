@@ -48,10 +48,11 @@ jobs:
       #   Apache family:    Apache-2.0
       #   PSF family:       PSF-2.0
       #   MPL family:       MPL-2.0, Mozilla Public License 2.0 (MPL 2.0) (certifi, pathspec; dev/transitive)
+      #   Dual MIT/Apache:  MIT License, Apache License, Version 2.0 (sqlite-vec; either is allowed)
       - name: Dependency licences
         run: >
           $RUN_DEV pip-licenses
-          --allow-only="MIT;MIT License;MIT-0;BSD-2-Clause;BSD-3-Clause;Apache-2.0;Apache-2.0 OR BSD-2-Clause;PSF-2.0;MPL-2.0;Mozilla Public License 2.0 (MPL 2.0)"
+          --allow-only="MIT;MIT License;MIT-0;BSD-2-Clause;BSD-3-Clause;Apache-2.0;Apache-2.0 OR BSD-2-Clause;PSF-2.0;MPL-2.0;Mozilla Public License 2.0 (MPL 2.0);MIT License, Apache License, Version 2.0"
 
       - name: gitleaks (full history)
         run: |

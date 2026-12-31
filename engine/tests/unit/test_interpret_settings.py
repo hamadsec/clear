@@ -365,3 +365,23 @@ def test_review_no_stored_value_can_crash_the_worker(
         assert s.cap_usd is None
     else:
         assert s.layers == frozenset()
+
+
+def test_search_embed_from_is_set_once_and_read(ops: sqlite3.Connection) -> None:
+    """Phase 4 Task 2: set at the first api start of a Clear with the search index; a valid
+    value stays; damage is repaired to the time of the start (earlier items then wait)."""
+    from datetime import UTC, datetime
+
+    from clear.interpret.settings import K_EMBED_FROM, ensure_embed_from, save_settings
+
+    assert load_settings(ops).embed_from is None  # not set: every passage waits
+    first = datetime(2027, 1, 2, 3, 4, 5, tzinfo=UTC)
+    assert ensure_embed_from(ops, first)
+    assert load_settings(ops).embed_from == "2027-01-02T03:04:05.000000Z"
+    assert not ensure_embed_from(ops, datetime(2027, 6, 1, tzinfo=UTC))
+    save_settings(ops, replace(load_settings(ops), cap_usd=3.0))
+    assert load_settings(ops).embed_from == "2027-01-02T03:04:05.000000Z"
+    ops.execute("UPDATE setting SET value = '\"yesterday\"' WHERE key = ?", (K_EMBED_FROM,))
+    assert load_settings(ops).embed_from is None
+    assert ensure_embed_from(ops, datetime(2027, 6, 1, tzinfo=UTC))
+    assert load_settings(ops).embed_from == "2027-06-01T00:00:00.000000Z"

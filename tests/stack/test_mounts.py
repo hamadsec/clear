@@ -8,7 +8,9 @@ FIVE = ("web", *ENGINE)
 
 EXPECTED = {  # service -> {volume: "rw" | "ro"}
     "web": {},
-    "api": {"holdings": "rw", "locked": "rw", "audit": "rw", "ops": "rw", "index": "ro"},
+    # The index read-write for the same reason as backup below; the api opens it read-only
+    # (engine test test_api_never_opens_the_index_writable, Phase 4 Task 2).
+    "api": {"holdings": "rw", "locked": "rw", "audit": "rw", "ops": "rw", "index": "rw"},
     "worker": {"holdings": "rw", "index": "rw", "inbox": "rw", "audit": "rw", "ops": "rw"},
     "connector-gmail": {"inbox": "rw", "ops": "rw", "connector-secrets": "rw"},
     # Read-write: SQLite cannot open a WAL database through a read-only mount (Task 12's
@@ -85,6 +87,16 @@ def test_worker_alone_holds_the_keys(cfg: dict) -> None:
     for key in KEYS:
         assert cfg["secrets"][key].get("file"), key  # a file on the host, never an inline value
         assert "environment" not in cfg["secrets"][key], key
+
+
+def test_api_index_mount_is_rw_and_worker_alone_holds_keys(cfg: dict) -> None:
+    """Phase 4: the api's index mount is read-write (SQLite cannot open a cleanly closed WAL
+    database through a read-only mount); read-only is kept by code. Keys stay in the worker."""
+    assert named_volumes(cfg, "api")["index"] == "rw"
+    assert named_volumes(cfg, "worker")["index"] == "rw"
+    assert {s for s in cfg["services"] if "index" in named_volumes(cfg, s)} == {"api", "worker"}
+    assert not secrets(cfg, "api")
+    assert {s for s in cfg["services"] if secrets(cfg, s) & KEYS} == {"worker"}
 
 
 def test_worker_has_no_locked_store_and_no_inner_network(cfg: dict) -> None:

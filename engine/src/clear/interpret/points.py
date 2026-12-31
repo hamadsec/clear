@@ -616,8 +616,9 @@ def choose(or_: OpenRouter, *, question: str, excerpts: list[str]) -> list[int]:
 # --- point 5: embed --------------------------------------------------------------------------
 
 
-def embed(or_: OpenRouter, *, texts: list[str]) -> list[list[float]]:
-    """One unit-length vector per text."""
+def embed(or_: OpenRouter, *, texts: list[str], item_id: str | None = None) -> list[list[float]]:
+    """One unit-length vector per text. `item_id`: the one item all the texts come from (named
+    in the audit line, Phase 3 T3 M7), else None."""
     if not texts or len(texts) > EMBED_MAX_TEXTS:
         raise ValueError(f"embed takes 1 to {EMBED_MAX_TEXTS} texts")
     if any(not t or len(t) > EMBED_TEXT_MAX_CHARS for t in texts):
@@ -626,7 +627,7 @@ def embed(or_: OpenRouter, *, texts: list[str]) -> list[list[float]]:
     estimate = _estimate(
         or_.ops, ps.key_slot, ps.model, input_chars=sum(map(len, texts)), max_tokens=0
     )
-    vectors, _cost = or_.embed(texts=texts, estimate_usd=estimate)
+    vectors, _cost = or_.embed(texts=texts, estimate_usd=estimate, item_id=item_id)
     return vectors
 
 

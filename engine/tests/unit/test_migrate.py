@@ -40,12 +40,28 @@ def test_applied_at_is_utc_z(tmp_path: Path) -> None:
     assert c.execute("select applied_at from schema_migrations").fetchone()[0].endswith("Z")
 
 
-def test_index_store_records_version_one_and_creates_no_tables(tmp_path: Path) -> None:
+def test_index_store_holds_the_search_tables_and_no_text_column(tmp_path: Path) -> None:
+    """Phase 1 recorded version 1 with no table; Phase 4 adds the search index (Task 2)."""
     c = open_db(tmp_path / "index.db")
-    assert migrate(c, Store.INDEX) == ["0001_init"]
+    assert migrate(c, Store.INDEX) == ["0001_init", "0002_search"]
     require_schema(c, Store.INDEX)
-    tables = [r[0] for r in c.execute("select name from sqlite_master where type = 'table'")]
-    assert tables == ["schema_migrations"]
+    tables = {r[0] for r in c.execute("select name from sqlite_master where type = 'table'")}
+    assert {
+        "passage",
+        "passage_words",
+        "passage_grams",
+        "fact_entry",
+        "fact_words",
+        "indexed_item",
+        "index_mark",
+    } <= tables
+    # The plain tables hold offsets and ids only: no column could hold the owner's text.
+    for t in ("passage", "fact_entry", "indexed_item"):
+        cols = {r[1] for r in c.execute(f"pragma table_info({t})")}
+        assert "text" not in cols, t
+    for t in ("passage_words", "passage_grams", "fact_words"):
+        sql = c.execute("select sql from sqlite_master where name = ?", (t,)).fetchone()[0]
+        assert "content=''" in sql and "contentless_delete=1" in sql, t
 
 
 def test_store_without_a_set_folder_has_zero_migrations(root: Path, tmp_path: Path) -> None:
@@ -157,6 +173,7 @@ def test_fr_21_13_rebuild_keeps_every_item_and_original(
         "0003_interpret",
         "0004_supersede",
         "0005_state_version",
+        "0006_locked_words",
     ]
     assert _rows(c, _PHASE_1_ITEMS) == items
     assert _rows(c, "select * from original order by item_id") == originals
@@ -250,7 +267,12 @@ def test_fr_21_13_0003_keeps_every_item(tmp_path: Path, monkeypatch: pytest.Monk
     c = _phase_2_holdings(tmp_path, monkeypatch)
     before = _counts(c)
     items = _rows(c, "select * from item order by id")
-    assert migrate(c, Store.HOLDINGS) == ["0003_interpret", "0004_supersede", "0005_state_version"]
+    assert migrate(c, Store.HOLDINGS) == [
+        "0003_interpret",
+        "0004_supersede",
+        "0005_state_version",
+        "0006_locked_words",
+    ]
     assert _counts(c) == before
     assert _rows(c, "select * from item order by id") == items
     assert c.execute("pragma foreign_key_check").fetchall() == []
@@ -317,7 +339,7 @@ def test_every_key_a_delete_follows_is_indexed(tmp_path: Path, store: Store) -> 
 
 def test_interpretation_tables_exist_in_locked_too(tmp_path: Path) -> None:
     c = open_db(tmp_path / "locked" / "locked.db")
-    assert migrate(c, Store.LOCKED)[-1] == "0005_state_version"
+    assert migrate(c, Store.LOCKED)[-1] == "0006_locked_words"
     tables = {r[0] for r in c.execute("select name from sqlite_master where type = 'table'")}
     assert {"proposal", "reading", "fact", "item_flag", "interpret_state"} <= tables
 

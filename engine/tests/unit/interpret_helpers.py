@@ -249,6 +249,12 @@ class Fake:
                 },
             )
         body = json.loads(request.content)
+        if request.url.path.endswith("/embeddings"):
+            # One made-up unit vector per text (Phase 4): the index tests' own are in
+            # tests/unit/search_helpers.py.
+            vector = [1.0] + [0.0] * 767
+            data = [{"index": i, "embedding": vector} for i in range(len(body["input"]))]
+            return httpx.Response(200, json={"data": data, "usage": {"prompt_tokens": 1}})
         point = body["response_format"]["json_schema"]["name"]
         if point in self.on:
             return self.on[point](body)

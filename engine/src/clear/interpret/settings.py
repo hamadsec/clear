@@ -42,6 +42,9 @@ K_POINTS, K_POLICY, K_CAP, K_LAYERS, K_FROM = (
     "interpret.layers",
     "interpret.from",
 )
+# Phase 4: passages of items recorded before this moment get no meaning entry until the owner
+# queues them (D3). Written once, at the first api start of a Clear that has the search index.
+K_EMBED_FROM = "search.embed_from"
 
 
 @dataclass(frozen=True)
@@ -68,6 +71,9 @@ class InterpretSettings:
     cap_usd: float | None  # None: no cap set -> nothing is sent (NFR-9.1)
     layers: frozenset[Layer]  # FR-11.3, FR-19.4
     interpret_from: str  # items recorded before it are 'held' until queued
+    # Passages of items recorded before it wait for the owner (D3). None: not set or damaged,
+    # and then every passage waits (the safe side: nothing is sent unasked).
+    embed_from: str | None = None
     # Plain sentences, one per stored setting found damaged. Each damaged setting fails closed
     # (nothing sent, nothing read); saving valid settings repairs it. Never written by a save.
     damaged: tuple[str, ...] = ()
@@ -190,7 +196,9 @@ class _Damaged(Exception):
 
 
 def _stored(ops: sqlite3.Connection) -> dict[str, str]:
-    rows = ops.execute("SELECT key, value FROM setting WHERE key LIKE 'interpret.%'").fetchall()
+    rows = ops.execute(
+        "SELECT key, value FROM setting WHERE key LIKE 'interpret.%' OR key = ?", (K_EMBED_FROM,)
+    ).fetchall()
     return {str(r["key"]): str(r["value"]) for r in rows}
 
 
@@ -335,12 +343,17 @@ def load_settings(ops: sqlite3.Connection) -> InterpretSettings:
         layers = frozenset()
     if all_off:
         points = {p: replace(v, enabled=False) for p, v in points.items()}
+    try:
+        embed_from = _parse(_decode, stored.get(K_EMBED_FROM))
+    except _Damaged:
+        embed_from = None
     s = InterpretSettings(
         points=points,
         policy=policy,
         cap_usd=cap,
         layers=layers,
         interpret_from=start,
+        embed_from=embed_from if is_moment(embed_from) else None,
         damaged=tuple(damaged),
     )
     _check(s)
@@ -364,6 +377,26 @@ def repair_interpret_from(ops: sqlite3.Connection, now: datetime) -> bool:
             "INSERT INTO setting (key, value) VALUES (?, ?) "
             "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
             (K_FROM, json.dumps(now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))),
+        )
+    return True
+
+
+def ensure_embed_from(ops: sqlite3.Connection, now: datetime) -> bool:
+    """Set `search.embed_from` to `now` if it is missing or damaged; a valid one stays. The api
+    runs this at each start, so the first start of a Clear with the search index sets it. True
+    if it was set. Damage is repaired to `now`, the safe side: earlier items wait for the owner."""
+    with write_tx(ops):
+        row = ops.execute("SELECT value FROM setting WHERE key = ?", (K_EMBED_FROM,)).fetchone()
+        if row is not None:
+            try:
+                if is_moment(json.loads(row["value"])):
+                    return False
+            except ValueError, RecursionError:
+                pass
+        ops.execute(
+            "INSERT INTO setting (key, value) VALUES (?, ?) "
+            "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            (K_EMBED_FROM, json.dumps(now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))),
         )
     return True
 

@@ -18,6 +18,7 @@ from clear.config import Config
 from clear.help.route import flag_word_list, matches_risk, word_list_flagged
 from clear.items import Item, ItemStore
 from clear.layers import Actor, Form, assign_layer
+from clear.search.words import index_locked_text
 from clear.stores import Store
 
 log = logging.getLogger("clear.capture")
@@ -186,8 +187,16 @@ def record_capture(
     audit.append(
         actor=actor.name, purpose="capture", op="capture.create", item_id=item.id, digest=digest
     )
+
+    def also(conn: sqlite3.Connection) -> None:
+        if risk:
+            flag_word_list(conn, item.id)
+        if layer == "locked" and item.text is not None:
+            # Locked text is found by its words only, by the api (FR-11.4), in locked.db.
+            index_locked_text(conn, item.id, item.text)
+
     try:
-        target.insert(item, also=(lambda conn: flag_word_list(conn, item.id)) if risk else None)
+        target.insert(item, also=also)
     except sqlite3.IntegrityError:
         # The same client_capture_id was stored by a parallel resend in the meantime.
         if client_capture_id is not None:

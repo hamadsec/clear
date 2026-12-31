@@ -344,7 +344,6 @@ def test_embed_vectors_are_unit_length(env: Env) -> None:
 @pytest.mark.parametrize(
     "data",
     [
-        [{"index": 0, "embedding": [1.0] * 1024}],  # dimensions not honoured
         [{"index": 0, "embedding": [0.0] * 768}],  # no direction
         [],  # one vector short
     ],
@@ -356,6 +355,18 @@ def test_embed_reply_of_the_wrong_shape_is_not_json(env: Env, data: list[Any]) -
     assert e.value.kind == "not_json"
     (row,) = env.calls()
     assert row["cost_basis"] == "estimated"
+
+
+def test_embed_vectors_of_the_wrong_size_are_refused_not_truncated(env: Env) -> None:
+    """Phase 4 Task 2: `dimensions` not honoured is a bad request, with Clear's own reason."""
+    data = [{"index": 0, "embedding": [1.0] * 1024}]
+    rec = Recorder(lambda r: httpx.Response(200, json={"data": data}))
+    with pytest.raises(ModelError) as e:
+        env.client(rec).embed(texts=["made-up"], estimate_usd=0.001, item_id="made-up-id")
+    assert e.value.kind == "bad_request"
+    assert str(e.value) == "the embedding model returned vectors of the wrong size"
+    (row,) = env.calls()
+    assert (row["error_class"], row["item_id"]) == ("bad_request", "made-up-id")
 
 
 PLUGINS = [{"id": "file-parser", "pdf": {"engine": "native"}}]

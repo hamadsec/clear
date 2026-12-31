@@ -1,15 +1,18 @@
 """The worker's loop and the Gmail connector's idle loop.
 
 Both prove they are alive with a heartbeat each cycle. The worker then reads and interprets new
-items (Phase 3, `clear.interpret.loop`); the connector does no other work yet. The worker names
-the stores it uses one by one; it never iterates over all stores.
+items (Phase 3, `clear.interpret.loop`) and brings the search index up to date (Phase 4,
+`clear.search.indexer`); the connector does no other work yet. The worker names the stores it
+uses one by one; it never iterates over all stores.
 """
 
 import sqlite3
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 from clear import __version__
@@ -18,9 +21,11 @@ from clear.audit import AuditLog
 from clear.config import Config
 from clear.db import check_filesystem, open_db
 from clear.interpret.loop import Worker
-from clear.interpret.openrouter import Transport
+from clear.interpret.openrouter import OpenRouter, Transport
+from clear.interpret.settings import InterpretSettings, load_settings
 from clear.migrate import SchemaMismatch, migrate, require_schema
 from clear.runs import beat, record_run
+from clear.search import indexer, vectors
 from clear.stores import Store, artifact_root, db_path
 
 
@@ -75,6 +80,75 @@ def _open_writable(cfg: Config, store: Store) -> sqlite3.Connection:
     return open_db(db_path(cfg, store))
 
 
+def _index_safely(
+    cfg: Config,
+    holdings: sqlite3.Connection,
+    index: sqlite3.Connection,
+    ops: sqlite3.Connection,
+    audit: AuditLog,
+    *,
+    stop: threading.Event,
+    transport: Transport | None,
+    secrets: Path,
+) -> None:
+    """One index pass after interpretation (Phase 4 Task 2): the daily check when due, then
+    batches until nothing is left or a cycle's time has passed. One run row when it did
+    anything, counts only. It never ends the loop: a failure is one line, tried next cycle."""
+    started = datetime.now(UTC)
+    try:
+        s = load_settings(ops)
+    except Exception as e:
+        print(
+            f"The index pass could not read the settings ({type(e).__name__}); "
+            "trying again next cycle.",
+            file=sys.stderr,
+        )
+        return
+
+    def client(settings: InterpretSettings) -> OpenRouter:
+        return OpenRouter(cfg, ops, audit, settings, transport=transport, secrets=secrets)
+
+    try:
+        report, check = indexer.index_pass(
+            holdings,
+            index,
+            ops,
+            audit,
+            client,
+            s,
+            seconds=cfg.cycle_seconds,
+            stop=stop.is_set,
+            beat=lambda: _beat_safely(ops, cfg, "worker"),
+            clock=time.monotonic,
+        )
+        if report.items or report.passages or report.vectors or report.removed:
+            with record_run(ops, "worker", "index", started=started) as run:
+                run.result(
+                    "ok",
+                    items=report.items,
+                    passages=report.passages,
+                    vectors=report.vectors,
+                    removed=report.removed,
+                    cost_usd=report.cost_usd,
+                )
+                run.cost_usd = report.cost_usd
+        if check is not None and (
+            check.orphans_removed or check.versions_fixed or check.missing_added
+        ):
+            with record_run(ops, "worker", "index_check", started=started) as run:
+                run.result(
+                    "ok",
+                    orphans_removed=check.orphans_removed,
+                    versions_fixed=check.versions_fixed,
+                    missing_added=check.missing_added,
+                )
+    except Exception as e:
+        print(
+            f"The index pass stopped early ({type(e).__name__}); trying again next cycle.",
+            file=sys.stderr,
+        )
+
+
 def run_worker(
     cfg: Config,
     *,
@@ -82,9 +156,10 @@ def run_worker(
     transport: Transport | None = None,
     secrets: Path = Path("/run/secrets"),
 ) -> None:
-    """Each cycle: a heartbeat, then interpretation (`Worker.cycle`). `transport` and `secrets`
-    are for tests; production passes neither. Holdings is opened read-write (read-only in
-    Phase 1): readings, proposals and facts are written there."""
+    """Each cycle: a heartbeat, then interpretation (`Worker.cycle`), then the index pass.
+    `transport` and `secrets` are for tests; production passes neither. Holdings is opened
+    read-write (read-only in Phase 1): readings, proposals and facts are written there. The
+    index is opened read-write, with sqlite-vec loaded, for the whole loop."""
     for store in (Store.HOLDINGS, Store.INDEX, Store.AUDIT, Store.OPS):
         check_filesystem(db_path(cfg, store).parent)
     holdings = _open_writable(cfg, Store.HOLDINGS)
@@ -96,23 +171,41 @@ def run_worker(
                 index = open_db(db_path(cfg, Store.INDEX))
                 try:
                     migrate(index, Store.INDEX)
+                    vectors.load(index)
+                    vectors.ensure_table(index)
+                    audit = AuditLog(audit_conn, "worker")
+                    worker = Worker(
+                        cfg,
+                        holdings,
+                        ArtifactStore(artifact_root(cfg, Store.HOLDINGS), readonly=True),
+                        ops,
+                        audit,
+                        transport=transport,
+                        secrets=secrets,
+                        between_items=lambda: _beat_safely(ops, cfg, "worker"),
+                    )
+
+                    def one_cycle() -> None:
+                        worker.cycle(stop)
+                        if not stop.is_set():
+                            _index_safely(
+                                cfg,
+                                holdings,
+                                index,
+                                ops,
+                                audit,
+                                stop=stop,
+                                transport=transport,
+                                secrets=secrets,
+                            )
+
+                    _beat_safely(ops, cfg, "worker")
+                    one_cycle()
+                    while not stop.wait(cfg.cycle_seconds):
+                        _beat_safely(ops, cfg, "worker")
+                        one_cycle()
                 finally:
                     index.close()
-                worker = Worker(
-                    cfg,
-                    holdings,
-                    ArtifactStore(artifact_root(cfg, Store.HOLDINGS), readonly=True),
-                    ops,
-                    AuditLog(audit_conn, "worker"),
-                    transport=transport,
-                    secrets=secrets,
-                    between_items=lambda: _beat_safely(ops, cfg, "worker"),
-                )
-                _beat_safely(ops, cfg, "worker")
-                worker.cycle(stop)
-                while not stop.wait(cfg.cycle_seconds):
-                    _beat_safely(ops, cfg, "worker")
-                    worker.cycle(stop)
             finally:
                 ops.close()
         finally:

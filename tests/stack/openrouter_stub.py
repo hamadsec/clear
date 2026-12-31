@@ -13,11 +13,16 @@ $STUB_DIR/requests.jsonl, and replies as $STUB_DIR/scenario.json says, read at e
   {"record_bodies": false} any mode, each request still recorded, its body as "" (Task 11:
                            thousands of photos would otherwise fill the folder with base64)
 
+/embeddings answers deterministic unit vectors of the requested size (768 by default): each word
+hashed into one slot, summed, normalised, so texts that share words are near (Phase 4 Task 2).
+
 GET /health is the healthcheck and is not recorded. No real key, model or provider is involved.
 """
 
 import base64
+import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -102,10 +107,24 @@ def chat(body: dict, sc: dict) -> dict:
     }
 
 
+EMBED_WORD = re.compile(r"\w+")
+
+
+def hashed_vector(text: str, size: int) -> list[float]:
+    v = [0.0] * size
+    for w in EMBED_WORD.findall(text.casefold()):
+        v[int(hashlib.sha256(w.encode()).hexdigest(), 16) % size] += 1.0
+    if not any(v):
+        v[0] = 1.0
+    n = math.sqrt(sum(x * x for x in v))
+    return [x / n for x in v]
+
+
 def embeddings(body: dict) -> dict:
     texts = body.get("input") or []
-    vector = [1.0] + [0.0] * (int(body.get("dimensions", 768)) - 1)
-    data = [{"index": i, "embedding": vector} for i in range(len(texts))]
+    texts = [texts] if isinstance(texts, str) else texts
+    size = int(body.get("dimensions", 768))
+    data = [{"index": i, "embedding": hashed_vector(t, size)} for i, t in enumerate(texts)]
     return {"data": data, "model": body.get("model"), "usage": {"prompt_tokens": 1, "cost": 0.0}}
 
 

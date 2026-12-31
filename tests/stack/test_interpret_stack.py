@@ -68,7 +68,12 @@ STUB_OVERRIDE = HERE / "compose.stub.yaml"
 STUB_KEY = "made-up-stub-key-not-a-real-one-7702"  # noqa: S105 - made up, throwaway stack
 BASE_URL = "http://openrouter-stub:8080/api/v1"
 STUB_HOST = "openrouter-stub:8080"
-ENDPOINTS = {"/api/v1/chat/completions", "/api/v1/models/user", "/api/v1/embeddings/models"}
+ENDPOINTS = {
+    "/api/v1/chat/completions",
+    "/api/v1/models/user",
+    "/api/v1/embeddings/models",
+    "/api/v1/embeddings",  # Phase 4: meaning entries for new items
+}
 UNAVAILABLE = "the provider could not be reached or did not answer"  # SENTENCES["unavailable"]
 CYCLE_SECONDS = 2  # TEST_CONFIG's [worker] cycle_seconds
 
