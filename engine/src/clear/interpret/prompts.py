@@ -71,6 +71,20 @@ CHOOSE_PROMPT = (
     "'chosen'. Return an empty list when none does."
 )
 
+# Point 2's second step, only when the owner taps "Summarise" (Architecture 6.6, FR-6.7). Its
+# reply is checked by code before it is shown (clear.search.check): every number, link and
+# address must be in a quote it cites.
+SUMMARY_VERSION = "summary-2026-12-31"
+SUMMARY_PROMPT = (
+    "Below are a question and numbered excerpts from the owner's notes. "
+    "Answer the question in at most three sentences, using only what the excerpts say. "
+    "Write every number and date in digits, exactly as the excerpts give them. "
+    "Give no opinion of the owner or of their content, and no praise. "
+    "Add no link, address or fact that the excerpts do not hold. "
+    "Answer with JSON only: 'text', the answer, and 'cited', the numbers of the excerpts the "
+    "answer uses."
+)
+
 
 DERIVE_TAG = "content"  # the frame around a derive chunk
 

@@ -39,6 +39,9 @@ class Config:
     import_date_keys: tuple[str, ...] = ("date", "created")  # [import] date_keys
     import_sample_size: int = 100  # [import] sample_size
     interpret_base_url: str = OPENROUTER_BASE_URL  # [interpret] base_url, for tests
+    # The worker's askline server (Phase 4 Task 3). Not a clear.toml setting: the address is
+    # fixed by compose.yaml; tests point it at a server of their own.
+    ask_url: str = "http://worker:8001"
 
 
 # (section, key) -> Config field

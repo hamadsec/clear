@@ -105,6 +105,16 @@ class ChooseOut(BaseModel):  # point 2: indexes of the excerpts given, or []
     chosen: list[StrictInt] = Field(max_length=50)
 
 
+SUMMARY_TEXT_MAX = 1_200
+SUMMARY_CITED_MAX = 20
+
+
+class SummaryOut(BaseModel):  # point 2, its second step (Architecture 6.6): only on request
+    model_config = _CLOSED
+    text: str = Field(max_length=SUMMARY_TEXT_MAX)
+    cited: list[StrictInt] = Field(max_length=SUMMARY_CITED_MAX)
+
+
 # --- the wire schema -------------------------------------------------------------------------
 
 # Keywords some providers refuse in strict mode; code checks every one of them after the reply.

@@ -915,13 +915,13 @@ def test_choose_returns_the_indexes(env: Env) -> None:
 
 
 @pytest.mark.parametrize("chosen", [[0, 7], [-1], [0, 0]])
-def test_choose_drops_indexes_it_was_not_given(env: Env, chosen: list[Any]) -> None:
-    assert (
+def test_choose_refuses_indexes_it_was_not_given(env: Env, chosen: list[Any]) -> None:
+    """Phase 4 Task 3: refused whole, and said so, never taken as "none answers"."""
+    with pytest.raises(ModelError) as e:
         points.choose(
             env.client(answering({"chosen": chosen})), question="q", excerpts=["a", "b", "c"]
         )
-        == []
-    )
+    assert e.value.kind == "not_json" and str(e.value) == points.UNCHECKED
 
 
 def test_choose_reply_outside_its_schema_is_not_json(env: Env) -> None:

@@ -4,6 +4,49 @@
  */
 
 export interface paths {
+    "/v1/ask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Ask
+         * @description Quotes from the owner's own items that answer the question (FR-6.1, FR-6.2), or a plain
+         *     sentence why there are none. The worker picks passages; the api cuts them from base. No
+         *     connection is held while the worker works (Review Focus 3).
+         */
+        post: operations["post_ask_v1_ask_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ask/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Ask Summary
+         * @description A short answer written by AI from the quotes, only on request (FR-6.7). Shown only if
+         *     every number, link and quoted phrase in it is in a quote it cites; never stored.
+         */
+        post: operations["post_ask_summary_v1_ask_summary_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/captures": {
         parameters: {
             query?: never;
@@ -315,6 +358,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Search
+         * @description Word search (NFR-1.3): needs no worker and no key. Locked items come in their own group,
+         *     found by their words only (FR-11.4). Nothing shown comes from the index: every hit is
+         *     re-checked against base and its excerpt cut from base (FR-13.3).
+         */
+        get: operations["get_search_v1_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/session": {
         parameters: {
             query?: never;
@@ -378,6 +443,36 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AskIn */
+        AskIn: {
+            /**
+             * From
+             * @description first day, inclusive
+             */
+            from?: string | null;
+            /** Question */
+            question: string;
+            /**
+             * To
+             * @description last day, inclusive
+             */
+            to?: string | null;
+        };
+        /** AskOut */
+        AskOut: {
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "answered" | "nothing" | "unavailable" | "catching_up";
+            /** Quotes */
+            quotes: components["schemas"]["Quote"][];
+            /**
+             * Reason
+             * @description a plain sentence, e.g. "Clear holds nothing that answers this."; null for a plain answer
+             */
+            reason: string | null;
+        };
         /** CaptureOut */
         CaptureOut: {
             /** Actor */
@@ -948,6 +1043,33 @@ export interface components {
             /** Queued */
             queued: number;
         };
+        /** Quote */
+        Quote: {
+            /**
+             * Derived
+             * @description true for a reading: Clear's, never the owner's words
+             */
+            derived: boolean;
+            /** End */
+            end: number;
+            item: components["schemas"]["ItemOut"];
+            /** Passage Id */
+            passage_id: number;
+            /** Reading Kind */
+            reading_kind: string | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "original" | "reading";
+            /** Start */
+            start: number;
+            /**
+             * Text
+             * @description cut from the item as it is now: verbatim
+             */
+            text: string;
+        };
         /**
          * ReadingView
          * @description Text read out of a photo, a scan, a recording or a document. Derived, never the owner's
@@ -1032,6 +1154,56 @@ export interface components {
             /** Runs */
             runs: components["schemas"]["RunOut"][];
         };
+        /** SearchMatch */
+        SearchMatch: {
+            /**
+             * Derived
+             * @description true for a reading or a fact: Clear's, never the owner's words (FR-3.4)
+             */
+            derived: boolean;
+            /**
+             * Excerpt
+             * @description cut from the item as it is now, never from the index
+             */
+            excerpt: string;
+            /**
+             * Highlights
+             * @description [start, end) of each word found, in the excerpt
+             */
+            highlights: [
+                number,
+                number
+            ][];
+            item: components["schemas"]["ItemOut"];
+            /** Reading Kind */
+            reading_kind: string | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "original" | "reading" | "fact";
+        };
+        /** SearchResults */
+        SearchResults: {
+            /**
+             * Hidden
+             * @description matches the kind or period filter hides (FR-20.13)
+             */
+            hidden: number;
+            /**
+             * Locked Matches
+             * @description locked items, found by their words only, shown in their own group
+             */
+            locked_matches: components["schemas"]["SearchMatch"][];
+            /** Matches */
+            matches: components["schemas"]["SearchMatch"][];
+            /**
+             * State
+             * @description catching_up: recent changes are not all searchable yet
+             * @enum {string}
+             */
+            state: "ok" | "catching_up";
+        };
         /** ServiceOut */
         ServiceOut: {
             /** Last Beat */
@@ -1090,8 +1262,36 @@ export interface components {
             interrupted_import: string | null;
             last_backup: components["schemas"]["LastRun"] | null;
             last_restore_drill: components["schemas"]["LastRun"] | null;
+            /**
+             * Search
+             * @description A plain sentence: "words and meaning", "words only: …" (why meaning search is paused), "catching up" (recent changes are not all searchable yet) or "meaning entries waiting for your yes"
+             */
+            search: string;
             /** Services */
             services: components["schemas"]["ServiceOut"][];
+        };
+        /** SummaryIn */
+        SummaryIn: {
+            /** Passage Ids */
+            passage_ids: number[];
+            /** Question */
+            question: string;
+        };
+        /**
+         * SummaryOut
+         * @description Never stored. Shown as plain text, labelled "Written by AI from the quotes below. Check
+         *     them.", above the quotes.
+         */
+        SummaryOut: {
+            /** Text */
+            text: string | null;
+            /** Withheld Reason */
+            withheld_reason: string | null;
+            /**
+             * Written By
+             * @constant
+             */
+            written_by: "AI";
         };
         /** ValidationError */
         ValidationError: {
@@ -1115,6 +1315,90 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    post_ask_v1_ask_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AskIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AskOut"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    post_ask_summary_v1_ask_summary_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SummaryIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SummaryOut"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     create_capture_v1_captures_post: {
         parameters: {
             query?: never;
@@ -2004,6 +2288,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Runs"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_search_v1_search_get: {
+        parameters: {
+            query: {
+                q: string;
+                kind?: ("note" | "photo" | "voice" | "document" | "imported") | null;
+                from?: string | null;
+                to?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchResults"];
                 };
             };
             /** @description Unauthorized */

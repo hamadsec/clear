@@ -2,7 +2,8 @@
 
 Both prove they are alive with a heartbeat each cycle. The worker then reads and interprets new
 items (Phase 3, `clear.interpret.loop`) and brings the search index up to date (Phase 4,
-`clear.search.indexer`); the connector does no other work yet. The worker names the stores it
+`clear.search.indexer`), and answers the api's questions on askline (`clear.search.server`);
+the connector does no other work yet. The worker names the stores it
 uses one by one; it never iterates over all stores.
 """
 
@@ -25,7 +26,7 @@ from clear.interpret.openrouter import OpenRouter, Transport
 from clear.interpret.settings import InterpretSettings, load_settings
 from clear.migrate import SchemaMismatch, migrate, require_schema
 from clear.runs import beat, record_run
-from clear.search import indexer, vectors
+from clear.search import indexer, server, vectors
 from clear.stores import Store, artifact_root, db_path
 
 
@@ -199,6 +200,19 @@ def run_worker(
                                 secrets=secrets,
                             )
 
+                    # The askline server (Phase 4 Task 3): its own thread and connections,
+                    # stopped with the loop.
+                    threading.Thread(
+                        target=server.serve,
+                        args=(cfg, stop),
+                        kwargs={
+                            "token_reader": lambda: server.read_token(cfg),
+                            "transport": transport,
+                            "secrets": secrets,
+                        },
+                        name="clear-askline",
+                        daemon=True,
+                    ).start()
                     _beat_safely(ops, cfg, "worker")
                     one_cycle()
                     while not stop.wait(cfg.cycle_seconds):

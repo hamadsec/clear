@@ -59,7 +59,8 @@ services:
     command: ["api"]
     # The index read-write on purpose: SQLite cannot open a WAL database through a read-only
     # mount once its writer has closed it (Task 12, tests/stack/test_stack.py). The api still
-    # only reads it: engine test test_api_never_opens_the_index_writable.
+    # only reads it, through a read-only, query-only connection: engine tests
+    # test_api_never_opens_the_index_writable and test_the_api_index_connection_refuses_writes.
     volumes:
       - holdings:/data/holdings
       - locked:/data/locked
@@ -67,7 +68,8 @@ services:
       - ops:/data/ops
       - index:/data/index
       - *config
-    networks: [inner]
+    # askline: the one channel to the worker, for Ask (Architecture 6.2, Phase 4 Task 3).
+    networks: [inner, askline]
     healthcheck:
       test:
         - CMD
@@ -90,8 +92,10 @@ services:
       - audit:/data/audit
       - ops:/data/ops
       - *config
-    # Outbound only, to OpenRouter (Architecture 6.2). It joins no network the api is on.
-    networks: [egress]
+    # Outbound to OpenRouter (Architecture 6.2), and askline, where it answers the api's
+    # questions on port 8001 with a token the api writes at each start. It joins neither the
+    # api's inner network nor the edge.
+    networks: [egress, askline]
     # The OpenRouter keys: the worker alone holds them. An empty file means "no key".
     secrets: [openrouter_key, openrouter_key_2]
     # Twice its own peak (a voice note at the 20 MiB send cap, 94 MB, once a sent file is
@@ -192,6 +196,9 @@ networks:
   inner:
     internal: true
   egress: {}
+  # The api and the worker only; internal, so nothing on it reaches out (Phase 4 Task 3).
+  askline:
+    internal: true
 
 volumes:
   holdings: {}

@@ -90,7 +90,11 @@ def chat(body: dict, sc: dict) -> dict:
     if point == "derive":
         data = derive(body, sc)
     elif point == "choose":
-        data = {"chosen": []}
+        schema = body["response_format"]["json_schema"].get("schema", {})
+        if "cited" in schema.get("properties", {}):  # the summary, point 2's second step
+            data = {"text": sc.get("summary", "Made-up stub summary."), "cited": [0]}
+        else:
+            data = {"chosen": sc.get("choose", [])}
     else:
         text = sc.get("reading", "made-up stub reading")
         data = {"text": text, "language": "en", "confidence": 0.9}

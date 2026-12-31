@@ -1,6 +1,88 @@
 {
   "components": {
     "schemas": {
+      "AskIn": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "first day, inclusive",
+            "title": "From"
+          },
+          "question": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "last day, inclusive",
+            "title": "To"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "title": "AskIn",
+        "type": "object"
+      },
+      "AskOut": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "answered",
+              "nothing",
+              "unavailable",
+              "catching_up"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "quotes": {
+            "items": {
+              "$ref": "#/components/schemas/Quote"
+            },
+            "title": "Quotes",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "a plain sentence, e.g. \"Clear holds nothing that answers this.\"; null for a plain answer",
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "outcome",
+          "reason",
+          "quotes"
+        ],
+        "title": "AskOut",
+        "type": "object"
+      },
       "CaptureOut": {
         "properties": {
           "actor": {
@@ -1597,6 +1679,66 @@
         "title": "Queued",
         "type": "object"
       },
+      "Quote": {
+        "properties": {
+          "derived": {
+            "description": "true for a reading: Clear's, never the owner's words",
+            "title": "Derived",
+            "type": "boolean"
+          },
+          "end": {
+            "title": "End",
+            "type": "integer"
+          },
+          "item": {
+            "$ref": "#/components/schemas/ItemOut"
+          },
+          "passage_id": {
+            "title": "Passage Id",
+            "type": "integer"
+          },
+          "reading_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reading Kind"
+          },
+          "source": {
+            "enum": [
+              "original",
+              "reading"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "integer"
+          },
+          "text": {
+            "description": "cut from the item as it is now: verbatim",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item",
+          "passage_id",
+          "text",
+          "source",
+          "reading_kind",
+          "derived",
+          "start",
+          "end"
+        ],
+        "title": "Quote",
+        "type": "object"
+      },
       "ReadingView": {
         "description": "Text read out of a photo, a scan, a recording or a document. Derived, never the owner's\nown words (FR-3.4).",
         "properties": {
@@ -1838,6 +1980,112 @@
         "title": "Runs",
         "type": "object"
       },
+      "SearchMatch": {
+        "properties": {
+          "derived": {
+            "description": "true for a reading or a fact: Clear's, never the owner's words (FR-3.4)",
+            "title": "Derived",
+            "type": "boolean"
+          },
+          "excerpt": {
+            "description": "cut from the item as it is now, never from the index",
+            "title": "Excerpt",
+            "type": "string"
+          },
+          "highlights": {
+            "description": "[start, end) of each word found, in the excerpt",
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            "title": "Highlights",
+            "type": "array"
+          },
+          "item": {
+            "$ref": "#/components/schemas/ItemOut"
+          },
+          "reading_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reading Kind"
+          },
+          "source": {
+            "enum": [
+              "original",
+              "reading",
+              "fact"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item",
+          "source",
+          "reading_kind",
+          "derived",
+          "excerpt",
+          "highlights"
+        ],
+        "title": "SearchMatch",
+        "type": "object"
+      },
+      "SearchResults": {
+        "properties": {
+          "hidden": {
+            "description": "matches the kind or period filter hides (FR-20.13)",
+            "title": "Hidden",
+            "type": "integer"
+          },
+          "locked_matches": {
+            "description": "locked items, found by their words only, shown in their own group",
+            "items": {
+              "$ref": "#/components/schemas/SearchMatch"
+            },
+            "title": "Locked Matches",
+            "type": "array"
+          },
+          "matches": {
+            "items": {
+              "$ref": "#/components/schemas/SearchMatch"
+            },
+            "title": "Matches",
+            "type": "array"
+          },
+          "state": {
+            "description": "catching_up: recent changes are not all searchable yet",
+            "enum": [
+              "ok",
+              "catching_up"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "matches",
+          "locked_matches",
+          "state",
+          "hidden"
+        ],
+        "title": "SearchResults",
+        "type": "object"
+      },
       "ServiceOut": {
         "properties": {
           "last_beat": {
@@ -1998,6 +2246,11 @@
               }
             ]
           },
+          "search": {
+            "description": "A plain sentence: \"words and meaning\", \"words only: \u2026\" (why meaning search is paused), \"catching up\" (recent changes are not all searchable yet) or \"meaning entries waiting for your yes\"",
+            "title": "Search",
+            "type": "string"
+          },
           "services": {
             "items": {
               "$ref": "#/components/schemas/ServiceOut"
@@ -2012,9 +2265,75 @@
           "last_restore_drill",
           "interrupted_import",
           "help_contacts",
-          "interpretation"
+          "interpretation",
+          "search"
         ],
         "title": "Status",
+        "type": "object"
+      },
+      "SummaryIn": {
+        "additionalProperties": false,
+        "properties": {
+          "passage_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Passage Ids",
+            "type": "array"
+          },
+          "question": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question",
+          "passage_ids"
+        ],
+        "title": "SummaryIn",
+        "type": "object"
+      },
+      "SummaryOut": {
+        "description": "Never stored. Shown as plain text, labelled \"Written by AI from the quotes below. Check\nthem.\", above the quotes.",
+        "properties": {
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "withheld_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Withheld Reason"
+          },
+          "written_by": {
+            "const": "AI",
+            "title": "Written By",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "withheld_reason",
+          "written_by"
+        ],
+        "title": "SummaryOut",
         "type": "object"
       },
       "ValidationError": {
@@ -2066,6 +2385,104 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/v1/ask": {
+      "post": {
+        "description": "Quotes from the owner's own items that answer the question (FR-6.1, FR-6.2), or a plain\nsentence why there are none. The worker picks passages; the api cuts them from base. No\nconnection is held while the worker works (Review Focus 3).",
+        "operationId": "post_ask_v1_ask_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Post Ask"
+      }
+    },
+    "/v1/ask/summary": {
+      "post": {
+        "description": "A short answer written by AI from the quotes, only on request (FR-6.7). Shown only if\nevery number, link and quoted phrase in it is in a quote it cites; never stored.",
+        "operationId": "post_ask_summary_v1_ask_summary_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SummaryIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SummaryOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Post Ask Summary"
+      }
+    },
     "/v1/captures": {
       "post": {
         "operationId": "create_capture_v1_captures_post",
@@ -3167,6 +3584,127 @@
           }
         },
         "summary": "Get Runs"
+      }
+    },
+    "/v1/search": {
+      "get": {
+        "description": "Word search (NFR-1.3): needs no worker and no key. Locked items come in their own group,\nfound by their words only (FR-11.4). Nothing shown comes from the index: every hit is\nre-checked against base and its excerpt cut from base (FR-13.3).",
+        "operationId": "get_search_v1_search_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "maxLength": 10000,
+              "minLength": 1,
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "note",
+                    "photo",
+                    "voice",
+                    "document",
+                    "imported"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResults"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Get Search"
       }
     },
     "/v1/session": {

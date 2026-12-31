@@ -49,12 +49,20 @@ M_SINCE, M_DAILY, M_WORKING, M_RELEASED, M_PAUSE, M_EMBED_FROM = (
     "vector_pause",  # why meaning entries are paused, for the model, until when (JSON)
     "embed_from",  # search.embed_from as the cycle last read it, for the daily check
 )
+# The embed model every meaning entry in the table was made with (Phase 4 Task 3, controller
+# ruling 2). Vectors of two models are never mixed: while it differs from the model now set,
+# no new entry is made, Ask searches by words only, and the status asks for `index rebuild`.
+M_EMBED_MODEL = "embed_model"
 
 CATCHING_UP_WORDS = "Search is still catching up with recent changes"
 CATCHING_UP_MEANING = "meaning entries are still being made"
 EMBED_OFF = "the embed point is switched off"
 NO_LAYER = "no layer may be sent to a model"
 LAYER_OFF = "the rest are of a layer that may not be sent to a model"
+MODEL_CHANGED = (
+    "the meaning entries were made by another embedding model; run index rebuild to make "
+    "them again with the one now set"
+)
 
 # How long a failed embedding waits before it is tried again. Pauses that send nothing and
 # write no row (no key, cap, key refused) are checked again every cycle.
@@ -143,6 +151,24 @@ def _set_pause(
     if value != _mark(index, M_PAUSE):
         with write_tx(index):
             _set_mark(index, M_PAUSE, value)
+
+
+def stored_embed_model(index: sqlite3.Connection) -> str | None:
+    """The model the meaning entries were made with; None before the first one."""
+    return _mark(index, M_EMBED_MODEL)
+
+
+def _has_entries(index: sqlite3.Connection) -> bool:
+    row = index.execute("SELECT 1 FROM passage WHERE vector = 'done' LIMIT 1").fetchone()
+    return row is not None
+
+
+def model_mismatch(index: sqlite3.Connection, model: str) -> bool:
+    """True while meaning entries made with another model are in the index: they must not be
+    compared with vectors of `model`, nor joined by new ones (controller ruling 2). An index
+    with no entry left takes the new model at its next entry."""
+    stored = stored_embed_model(index)
+    return stored is not None and stored != model and _has_entries(index)
 
 
 # --- what base holds ---------------------------------------------------------------------------
@@ -415,6 +441,9 @@ def _embed_batch(
     if not layers:
         _set_pause(index, NO_LAYER, model=ps.model)
         return 0, NO_LAYER
+    if model_mismatch(index, ps.model):
+        _set_pause(index, MODEL_CHANGED, model=ps.model)
+        return 0, MODEL_CHANGED
     marks = ",".join("?" for _ in layers)
     rows = index.execute(
         "SELECT id, item_id, layer, source, reading_id, start, end, base_version "  # noqa: S608
@@ -471,6 +500,10 @@ def _embed_batch(
         return 0, reason
     done = 0
     with write_tx(index):
+        if model_mismatch(index, ps.model):  # changed while the call ran: keep nothing
+            return 0, MODEL_CHANGED
+        if stored_embed_model(index) != ps.model:
+            _set_mark(index, M_EMBED_MODEL, ps.model)
         for (r, _), vector in zip(batch, made, strict=True):
             still = index.execute(
                 "SELECT p.vector, p.base_version, ii.live FROM passage p "
@@ -699,14 +732,19 @@ def rebuild(index: sqlite3.Connection) -> None:
             vectors.ensure_table(index)
 
 
-def index_status(index: sqlite3.Connection, holdings: sqlite3.Connection) -> IndexStatus:
+def index_status(
+    index: sqlite3.Connection, holdings: sqlite3.Connection, *, embed_model: str | None = None
+) -> IndexStatus:
     """catching_up while a visible own or external item is missing from the index or indexed
     from another version (FR-13.5), or meaning entries are still being made; words_only while
-    they are paused, with the reason; meaning_held while some wait for the owner (D3)."""
+    they are paused, with the reason, or were made by another model than `embed_model` (the
+    one now set, when the caller knows it); meaning_held while some wait for the owner (D3)."""
     bases = _scan(holdings)
     indexed = _indexed(index)
     if any(indexed.get(b.item_id) != b.version for b in bases.values()):
         return IndexStatus("catching_up", CATCHING_UP_WORDS)
+    if embed_model is not None and model_mismatch(index, embed_model):
+        return IndexStatus("words_only", MODEL_CHANGED)
     counts = dict(
         index.execute(
             "SELECT vector, count(*) FROM passage WHERE vector IN ('wanted', 'held') "

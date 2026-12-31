@@ -23,6 +23,7 @@ from clear.interpret.settings import ensure_embed_from, repair_interpret_from
 from clear.items import SWEEP_AGE, ItemStore
 from clear.migrate import migrate
 from clear.runs import beat
+from clear.search.client import new_token
 from clear.search.words import locked_text_items, locked_words_rows, rebuild_locked_words
 from clear.stores import Store, artifact_root, db_path
 
@@ -36,8 +37,9 @@ SIGN_IN_BODY_CAP = 4 * 1024
 def start_stores(cfg: Config) -> None:
     """Refuse unsafe folders, migrate every store, settle any interrupted retract, sweep stray
     files (pre-flight F7), repair a missing or damaged `interpret.from` (final review I2), set
-    `search.embed_from` at the first start of a Clear with the search index, and rebuild the
-    locked words when they do not match the locked text items (Phase 4).
+    `search.embed_from` at the first start of a Clear with the search index, rebuild the
+    locked words when they do not match the locked text items, and write a fresh askline token
+    (Phase 4).
 
     The api never writes index.db: the worker creates and migrates it, and the api opens it
     read-only (its mount is read-write only because SQLite needs that to read a WAL database)."""
@@ -60,6 +62,7 @@ def start_stores(cfg: Config) -> None:
                 )
             if store is Store.OPS:
                 ensure_embed_from(conn, datetime.now(UTC))
+                new_token(conn)  # askline: a fresh token at each start (Phase 4 Task 3)
         finally:
             conn.close()
 

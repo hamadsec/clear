@@ -1133,6 +1133,7 @@ def _print_vector_estimate(label: str, e: Any) -> None:
 
 
 def _index_status() -> int:
+    from clear.interpret.settings import load_settings
     from clear.search.estimate import estimate_question
     from clear.search.indexer import index_status
 
@@ -1141,7 +1142,15 @@ def _index_status() -> int:
     try:
         holdings = _store(cfg, Store.HOLDINGS, readonly=True)
         try:
-            st = index_status(index, holdings)
+            try:
+                ops_ro = _store(cfg, Store.OPS, readonly=True)
+                try:
+                    model: str | None = load_settings(ops_ro).points["embed"].model
+                finally:
+                    ops_ro.close()
+            except RuntimeError:
+                model = None
+            st = index_status(index, holdings, embed_model=model)
             counts = dict(
                 index.execute("SELECT vector, count(*) FROM passage GROUP BY vector").fetchall()
             )

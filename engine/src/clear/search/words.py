@@ -49,14 +49,17 @@ def _literal(token: str) -> str:
     return '"' + token.replace('"', '""') + '"'
 
 
-def match_words(toks: list[str]) -> str | None:
-    """'"tok1" "tok2"': each token a quoted literal, so FTS5 reads no operator in it."""
-    return " ".join(_literal(t) for t in toks) if toks else None
+def match_words(toks: list[str], *, any_word: bool = False) -> str | None:
+    """'"tok1" "tok2"': each token a quoted literal, so FTS5 reads no operator in it. With
+    `any_word`, '"tok1" OR "tok2"': the OR is written by code, between literals, never typed."""
+    if not toks:
+        return None
+    return (" OR " if any_word else " ").join(_literal(t) for t in toks)
 
 
-def match_grams(toks: list[str]) -> str | None:
+def match_grams(toks: list[str], *, any_word: bool = False) -> str | None:
     """As match_words, over tokens of 3 or more characters only; None if there are none."""
-    return match_words([t for t in toks if len(t) >= GRAM_MIN_CHARS])
+    return match_words([t for t in toks if len(t) >= GRAM_MIN_CHARS], any_word=any_word)
 
 
 def query_tokens(query: str) -> list[str]:
@@ -102,16 +105,18 @@ def search_index(
     layers: Collection[str],
     live_only: bool,
     limit: int,
+    any_word: bool = False,
 ) -> list[WordHit]:
     """Passages and facts matching every word, by whole words and by three-letter fragments
     (partial Finnish words), fused by rank. Hits are index rows: the caller re-checks each
-    against base before showing anything."""
+    against base before showing anything. `any_word`: passages matching any of the words,
+    best first (a question's words, for Ask, Phase 4 Task 3)."""
     toks = query_tokens(query)
     allowed = _layers(layers)
-    words = match_words(toks)
+    words = match_words(toks, any_word=any_word)
     if words is None or not allowed or limit <= 0:
         return []
-    grams = match_grams(toks)
+    grams = match_grams(toks, any_word=any_word)
     lists: list[list[tuple[str, int, str]]] = [
         [
             ("p", i, item)

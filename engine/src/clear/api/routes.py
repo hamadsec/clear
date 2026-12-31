@@ -8,12 +8,14 @@ the event loop is never blocked by disk or by a waiting write lock.
 import asyncio
 import json
 import sqlite3
+import unicodedata
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, date, datetime
-from typing import Annotated, Any, cast
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Annotated, Any, Literal, cast
+from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response
 from fastapi.responses import FileResponse
 from starlette.requests import ClientDisconnect
 
@@ -31,6 +33,8 @@ from clear.api.errors import (
 )
 from clear.api.form import read_capture_form
 from clear.api.schemas import (
+    AskIn,
+    AskOut,
     CaptureOut,
     ChangeSummary,
     ErrorBody,
@@ -52,15 +56,21 @@ from clear.api.schemas import (
     ProposalReverted,
     Queued,
     QueueIn,
+    Quote,
     Reinterpreting,
     Reverted,
     RunOut,
     RunResult,
     Runs,
+    SearchKind,
+    SearchMatch,
+    SearchResults,
     ServiceOut,
     SessionInfo,
     SignIn,
     Status,
+    SummaryIn,
+    SummaryOut,
 )
 from clear.artifacts import ArtifactDamaged, ArtifactMissing, ArtifactStore, TooLarge
 from clear.audit import AuditLog
@@ -96,13 +106,18 @@ from clear.imports.revert import (
     revert_batch,
 )
 from clear.interpret import overview
-from clear.interpret.apply import revert_proposal
+from clear.interpret.apply import current_facts, revert_proposal
 from clear.interpret.queue import queue_failed, queue_held, reinterpret, try_waiting_now
 from clear.interpret.settings import InterpretSettings, load_settings, save_settings
 from clear.interpret.spend import month_spent
 from clear.items import Item, ItemStore
 from clear.layers import Actor
 from clear.runs import last_run, runs_on_day, status
+from clear.search.ask import CHANGED, NO_LAYER, Scope, Unavailable
+from clear.search.client import NO_TOKEN, ask_worker, forget_worker, stored_token, summarise_worker
+from clear.search.indexer import CATCHING_UP_WORDS, index_status
+from clear.search.passages import base_version, checked, passage_refs
+from clear.search.words import INDEXED_LAYERS, fold, query_tokens, search_index, search_locked
 from clear.stores import Store, artifact_root, db_path
 
 CONTRACT = "1.0"
@@ -124,9 +139,24 @@ class RequestDb:
 
     # The methods below are called only inside `run`.
     def conn(self, store: Store) -> sqlite3.Connection:
+        if store is Store.INDEX:
+            raise ValueError("the api opens the index read-only only: use index()")
         if store not in self._conns:
             self._conns[store] = open_db(db_path(self.cfg, store))
         return self._conns[store]
+
+    def index(self) -> sqlite3.Connection | None:
+        """index.db, read-only and query-only: the api never writes it (Phase 4); its mount is
+        read-write only because SQLite needs that to read a WAL database. None until the worker
+        has made it."""
+        if Store.INDEX not in self._conns:
+            path = db_path(self.cfg, Store.INDEX)
+            if not path.exists():
+                return None
+            conn = open_db(path, readonly=True)
+            conn.execute("PRAGMA query_only = ON")
+            self._conns[Store.INDEX] = conn
+        return self._conns[Store.INDEX]
 
     def item_stores(self) -> dict[Store, ItemStore]:
         # Recovery ran once at start; a per-request store must not run it (see ItemStore).
@@ -142,6 +172,11 @@ class RequestDb:
         for c in self._conns.values():
             c.close()
         self._conns.clear()
+
+    async def release(self) -> None:
+        """Close every connection now; a later call opens them again. Ask calls this before
+        it waits for the worker, so no connection is held meanwhile (Review Focus 3)."""
+        await self.run(self._close)
 
     async def aclose(self) -> None:
         try:
@@ -481,10 +516,24 @@ async def get_original(item_id: str, db: Db, actor: Owner) -> Response:
 @router.delete(
     "/items/{item_id}", status_code=204, response_class=Response, responses=_errors(403, 404)
 )
-async def delete_item(item_id: str, db: Db, actor: Owner) -> Response:
-    done = await db.run(lambda: retract(db.item_stores(), db.audit(), actor=actor, item_id=item_id))
+async def delete_item(
+    item_id: str, request: Request, db: Db, actor: Owner, background: BackgroundTasks
+) -> Response:
+    def work() -> tuple[bool, str | None]:
+        stores = db.item_stores()
+        # Only an item of holdings is named to the worker; a locked id never leaves the api.
+        in_holdings = stores[Store.HOLDINGS].get(item_id) is not None
+        done = retract(stores, db.audit(), actor=actor, item_id=item_id)
+        token = stored_token(db.conn(Store.OPS)) if done and in_holdings else None
+        return done, token
+
+    done, token = await db.run(work)
     if not done:
         raise not_found()
+    if token is not None:
+        # After the answer, best effort: every read path re-checks base meanwhile, and the
+        # worker's daily check removes it anyway (Phase 4 Task 3).
+        background.add_task(forget_worker, _cfg(request), token, item_id)
     return Response(status_code=204)
 
 
@@ -519,6 +568,7 @@ async def get_status(db: Db, actor: Owner) -> Status:
             interrupted_import=_interrupted_import(db.conn(Store.HOLDINGS)),
             help_contacts=contacts_state(ops),
             interpretation=overview.status_line(db.conn(Store.HOLDINGS), ops),
+            search=_search_line(db),
         )
 
     return await db.run(work)
@@ -841,3 +891,295 @@ async def get_changes_summary(
         )
 
     return await db.run(work)
+
+
+# --- search and Ask (Phase 4) --------------------------------------------------------------------
+# Word search is the api's own: index.db read-only, the locked words in locked.db, every hit
+# re-checked against base and its excerpt cut from base (FR-13.3). Ask goes to the worker over
+# askline with the question, the permitted layers and the period only; the api cuts the quotes
+# from base itself. Neither a question nor a search's words are stored or logged.
+
+NO_WORDS = "Type at least one word to search for."
+EXCERPT_CHARS = 240
+_LEAD = 60  # characters shown before the first word found
+_SEARCH_LINES = {
+    "up_to_date": "words and meaning",
+    "catching_up": "catching up",
+    "meaning_held": "meaning entries waiting for your yes",
+}
+
+
+def _search_line(db: RequestDb) -> str:
+    """The state of search for GET /v1/status, in plain words."""
+    index = db.index()
+    if index is None:
+        return "catching up"
+    try:
+        model: str | None = load_settings(db.conn(Store.OPS)).points["embed"].model
+    except RuntimeError:
+        model = None
+    st = index_status(index, db.conn(Store.HOLDINGS), embed_model=model)
+    return _SEARCH_LINES.get(st.state) or f"words only: {st.reason}"
+
+
+def _period(start: date | None, end: date | None, tz: str) -> tuple[str | None, str | None]:
+    """[first day 00:00, the day after the last 00:00) in the owner's time zone, as UTC stamps."""
+    if start is not None and end is not None and end < start:
+        raise ApiError(422, "invalid_request", "The period ends before it starts.")
+    zone = ZoneInfo(tz)
+
+    def at(day: date) -> str:
+        moment = datetime.combine(day, time(0), tzinfo=zone).astimezone(UTC)
+        return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    return (
+        None if start is None else at(start),
+        None if end is None else at(end + timedelta(days=1)),
+    )
+
+
+def _kinds(item: Item) -> set[str]:
+    kinds = {"text": "note", "image": "photo", "audio": "voice", "document": "document"}
+    out = {kinds.get(item.form, "document")}
+    if item.import_batch_id is not None:
+        out = {"imported"} | (out - {"note"})
+    return out
+
+
+def _shown(item: Item, kind: str | None, since: str | None, until: str | None) -> bool:
+    if kind is not None and kind not in _kinds(item):
+        return False
+    if since is not None and item.captured_at < since:
+        return False
+    return until is None or item.captured_at < until
+
+
+def _found(word: str, toks: list[str]) -> bool:
+    w = fold(word)
+    return any(w == t or (len(t) >= 3 and t in w) for t in toks)
+
+
+def _excerpt(text: str, toks: list[str]) -> tuple[str, list[tuple[int, int]]]:
+    """At most EXCERPT_CHARS of `text` around the first word found, and where the words are."""
+    words: list[tuple[int, int]] = []
+    begin: int | None = None
+    for i, ch in enumerate(text):
+        inside = unicodedata.category(ch)[0] in "LNM"
+        if inside and begin is None:
+            begin = i
+        elif not inside and begin is not None:
+            words.append((begin, i))
+            begin = None
+    if begin is not None:
+        words.append((begin, len(text)))
+    hits = [(a, b) for a, b in words if _found(text[a:b], toks)]
+    first = hits[0][0] if hits else 0
+    lo = max(0, first - _LEAD)
+    hi = min(len(text), lo + EXCERPT_CHARS)
+    spans = [(a - lo, b - lo) for a, b in hits if a >= lo and b <= hi]
+    return text[lo:hi], spans
+
+
+def _match(
+    item: Item, source: str, reading_kind: str | None, text: str, toks: list[str]
+) -> SearchMatch:
+    excerpt, spans = _excerpt(text, toks)
+    return SearchMatch(
+        item=ItemOut.of(item),
+        source=cast(Any, source),
+        reading_kind=reading_kind,
+        derived=source != "original",
+        excerpt=excerpt,
+        highlights=spans,
+    )
+
+
+def _fact_hit(
+    holdings: sqlite3.Connection, index: sqlite3.Connection, entry_id: int
+) -> tuple[Item, str] | None:
+    """A fact hit as base holds it now: its item, current and unchanged, and the fact's words."""
+    row = index.execute(
+        "SELECT item_id, fact_id, layer, base_version FROM fact_entry WHERE id = ?", (entry_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    item = ItemStore(holdings, cast(ArtifactStore, None)).get(row[0])
+    if item is None or item.layer != row[2] or item.layer not in INDEXED_LAYERS:
+        return None
+    if base_version(holdings, item) != row[3]:
+        return None
+    for f in current_facts(holdings, item.id):
+        if f["id"] == row[1]:
+            return item, str(f["value"])
+    return None
+
+
+@router.get("/search", response_model=SearchResults, responses=_errors(422))
+async def get_search(
+    request: Request,
+    db: Db,
+    actor: Owner,
+    q: Annotated[str, Query(min_length=1, max_length=10_000)],
+    kind: SearchKind | None = None,
+    start: Annotated[date | None, Query(alias="from")] = None,
+    end: Annotated[date | None, Query(alias="to")] = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+) -> SearchResults:
+    """Word search (NFR-1.3): needs no worker and no key. Locked items come in their own group,
+    found by their words only (FR-11.4). Nothing shown comes from the index: every hit is
+    re-checked against base and its excerpt cut from base (FR-13.3)."""
+    since, until = _period(start, end, _cfg(request).timezone)
+    toks = query_tokens(q)
+    if not toks:
+        raise ApiError(422, "no_words", NO_WORDS)
+
+    def work() -> SearchResults:
+        db.audit().append(actor=actor.name, purpose="view", op="search")
+        holdings = db.conn(Store.HOLDINGS)
+        matches: list[SearchMatch] = []
+        hidden = 0
+        state: Literal["ok", "catching_up"] = "catching_up"
+        index = db.index()
+        if index is not None:
+            st = index_status(index, holdings)
+            if not (st.state == "catching_up" and st.reason == CATCHING_UP_WORDS):
+                state = "ok"
+            hits = search_index(index, q, layers=INDEXED_LAYERS, live_only=False, limit=200)
+            refs = passage_refs(index, [h.passage_id for h in hits if h.passage_id is not None])
+            seen: set[tuple[str, int]] = set()
+            for h in hits:
+                found: tuple[Item, str, str | None, str] | None = None
+                if h.passage_id is not None and h.passage_id in refs:
+                    ref = refs[h.passage_id]
+                    got = checked(holdings, ref, layers=INDEXED_LAYERS, risk_ok=True)
+                    if got is not None:
+                        found = (got.item, ref.source, got.reading_kind, got.text)
+                elif h.fact_entry_id is not None:
+                    fact = _fact_hit(holdings, index, h.fact_entry_id)
+                    if fact is not None:
+                        found = (fact[0], "fact", None, fact[1])
+                if found is None:
+                    continue
+                key = ("f", h.fact_entry_id or 0) if h.passage_id is None else ("p", h.passage_id)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if not _shown(found[0], kind, since, until):
+                    hidden += 1
+                elif len(matches) < limit:
+                    matches.append(_match(*found, toks))
+        locked_store = db.item_stores()[Store.LOCKED]
+        locked: list[SearchMatch] = []
+        for item_id in search_locked(db.conn(Store.LOCKED), q, limit=200):
+            item = locked_store.get(item_id)
+            if item is None or item.text is None:
+                continue
+            if not _shown(item, kind, since, until):
+                hidden += 1
+            elif len(locked) < limit:
+                locked.append(_match(item, "original", None, item.text, toks))
+        return SearchResults(matches=matches, locked_matches=locked, state=state, hidden=hidden)
+
+    return await db.run(work)
+
+
+def _scope_for(db: RequestDb, request: Request, start: date | None, end: date | None) -> Scope:
+    since, until = _period(start, end, _cfg(request).timezone)
+    try:
+        layers = frozenset(load_settings(db.conn(Store.OPS)).layers) & frozenset(INDEXED_LAYERS)
+    except RuntimeError:
+        layers = frozenset()
+    return Scope(layers, since, until)
+
+
+def _quotes(db: RequestDb, ids: tuple[int, ...], scope: Scope) -> list[Quote] | None:
+    """The quotes, each cut from base now; None if any passage changed since the answer."""
+    index = db.index()
+    if index is None:
+        return None
+    holdings = db.conn(Store.HOLDINGS)
+    refs = passage_refs(index, ids)
+    out: list[Quote] = []
+    for pid in ids:
+        ref = refs.get(pid)
+        got = (
+            None
+            if ref is None or ref.source not in ("original", "reading")
+            else checked(
+                holdings,
+                ref,
+                layers=scope.layers,
+                date_from=scope.date_from,
+                date_to=scope.date_to,
+            )
+        )
+        if ref is None or got is None:
+            return None
+        out.append(
+            Quote(
+                item=ItemOut.of(got.item),
+                passage_id=pid,
+                text=got.text,
+                source=cast(Any, ref.source),
+                reading_kind=got.reading_kind,
+                derived=ref.source == "reading",
+                start=ref.start,
+                end=ref.end,
+            )
+        )
+    return out
+
+
+@router.post("/ask", response_model=AskOut, responses=_errors(422))
+async def post_ask(request: Request, body: AskIn, db: Db, actor: Owner) -> AskOut:
+    """Quotes from the owner's own items that answer the question (FR-6.1, FR-6.2), or a plain
+    sentence why there are none. The worker picks passages; the api cuts them from base. No
+    connection is held while the worker works (Review Focus 3)."""
+
+    def before() -> tuple[Scope, str | None]:
+        db.audit().append(actor=actor.name, purpose="view", op="ask")
+        return _scope_for(db, request, body.from_, body.to), stored_token(db.conn(Store.OPS))
+
+    scope, token = await db.run(before)
+    if not scope.layers:
+        return AskOut(outcome="unavailable", reason=NO_LAYER, quotes=[])
+    if token is None:
+        return AskOut(outcome="unavailable", reason=NO_TOKEN, quotes=[])
+    await db.release()
+    got = await asyncio.to_thread(ask_worker, _cfg(request), token, body.question, scope)
+    if isinstance(got, Unavailable):
+        return AskOut(outcome="unavailable", reason=got.reason, quotes=[])
+    if got.outcome != "answered":
+        return AskOut(outcome=cast(Any, got.outcome), reason=got.reason, quotes=[])
+    quotes = await db.run(lambda: _quotes(db, got.passage_ids, scope))
+    if quotes is None:
+        return AskOut(outcome="unavailable", reason=CHANGED, quotes=[])
+    return AskOut(outcome="answered", reason=got.reason, quotes=quotes)
+
+
+@router.post("/ask/summary", response_model=SummaryOut, responses=_errors(422))
+async def post_ask_summary(request: Request, body: SummaryIn, db: Db, actor: Owner) -> SummaryOut:
+    """A short answer written by AI from the quotes, only on request (FR-6.7). Shown only if
+    every number, link and quoted phrase in it is in a quote it cites; never stored."""
+
+    def before() -> tuple[Scope, str | None]:
+        db.audit().append(actor=actor.name, purpose="view", op="ask.summary")
+        return _scope_for(db, request, None, None), stored_token(db.conn(Store.OPS))
+
+    scope, token = await db.run(before)
+    reason: str | None = None
+    text: str | None = None
+    if not scope.layers:
+        reason = NO_LAYER
+    elif token is None:
+        reason = NO_TOKEN
+    else:
+        await db.release()
+        got = await asyncio.to_thread(
+            summarise_worker, _cfg(request), token, body.question, body.passage_ids, scope
+        )
+        if isinstance(got, Unavailable):
+            reason = got.reason
+        else:
+            text, reason = got.text, got.withheld_reason
+    return SummaryOut(text=text, withheld_reason=reason, written_by="AI")

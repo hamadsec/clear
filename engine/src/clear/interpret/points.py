@@ -24,6 +24,7 @@ from clear.interpret.schemas import (
     ChooseOut,
     DeriveProposal,
     ReadingOut,
+    SummaryOut,
     Unfit,
     derive_wire_schema,
     from_wire,
@@ -45,6 +46,7 @@ SCAN_TOKENS_PER_PAGE = 1_500
 SCAN_MAX_PAGES = 42
 SCAN_MAX_TOKENS = SCAN_MAX_PAGES * SCAN_TOKENS_PER_PAGE  # 63,000
 CHOOSE_MAX_TOKENS = 1_000
+SUMMARY_MAX_TOKENS = 600  # three sentences, and the cited numbers
 SEND_MAX_BYTES = 20 * 1024 * 1024  # images, audio and scanned PDFs (pre-flight F31)
 CAPTURED_AT_MAX = 40
 CHOOSE_MAX_EXCERPTS = 50
@@ -64,6 +66,9 @@ TOO_LONG = "too long to read in one call"
 PHOTO_TYPE = "a photo type the reading model cannot take"
 NO_PDF = "the reading model cannot take PDF files"
 AUDIO_UNREADABLE = "this recording's format can't be read yet"
+# A choose reply naming an excerpt it was not given, or one twice (Phase 4 Task 3): refused
+# whole, and said so, never taken as "none answers".
+UNCHECKED = "the answer could not be checked"
 
 # The photo types the reading point is sent (pre-flight F5).
 IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp", "image/gif"})
@@ -572,34 +577,54 @@ def transcribe(
 # --- point 2: choose -------------------------------------------------------------------------
 
 
-def choose(or_: OpenRouter, *, question: str, excerpts: list[str]) -> list[int]:
-    """Which of the excerpts answer the question. A reply naming an excerpt it was not given,
-    or one twice, is refused whole: []."""
+def _check_excerpts(question: str, excerpts: list[str]) -> None:
     if not question or len(question) > CHOOSE_QUESTION_MAX_CHARS:
         raise ValueError(f"a question holds 1 to {CHOOSE_QUESTION_MAX_CHARS} characters")
     if not excerpts or len(excerpts) > CHOOSE_MAX_EXCERPTS:
         raise ValueError(f"choose takes 1 to {CHOOSE_MAX_EXCERPTS} excerpts")
     if any(len(e) > CHOOSE_EXCERPT_MAX_CHARS for e in excerpts):
         raise ValueError(f"an excerpt holds at most {CHOOSE_EXCERPT_MAX_CHARS} characters")
+
+
+def _choose_call(
+    or_: OpenRouter,
+    system: str,
+    question: str,
+    excerpts: list[str],
+    schema: dict[str, Any],
+    max_tokens: int,
+) -> Reply:
+    """One call of point `choose`: the excerpts framed as data, each in its own frame."""
     messages = [
-        {"role": "system", "content": prompts.CHOOSE_PROMPT},
+        {"role": "system", "content": system},
         {"role": "user", "content": prompts.choose_user(question, excerpts)},
     ]
     ps = or_.settings.points["choose"]
-    reply = or_.call(
+    return or_.call(
         "choose",
         item_id=None,
         digest=None,
         messages=messages,
-        schema=strict_json_schema(ChooseOut),
+        schema=schema,
         estimate_usd=_estimate(
-            or_.ops,
-            ps.key_slot,
-            ps.model,
-            input_chars=_chars(messages),
-            max_tokens=CHOOSE_MAX_TOKENS,
+            or_.ops, ps.key_slot, ps.model, input_chars=_chars(messages), max_tokens=max_tokens
         ),
-        max_tokens=CHOOSE_MAX_TOKENS,
+        max_tokens=max_tokens,
+    )
+
+
+def choose(or_: OpenRouter, *, question: str, excerpts: list[str]) -> list[int]:
+    """Which of the excerpts answer the question, best first; [] when none does. A reply
+    naming an excerpt it was not given, or one twice, is refused whole: ModelError("not_json")
+    with the reason UNCHECKED (Phase 4 Task 3)."""
+    _check_excerpts(question, excerpts)
+    reply = _choose_call(
+        or_,
+        prompts.CHOOSE_PROMPT,
+        question,
+        excerpts,
+        strict_json_schema(ChooseOut),
+        CHOOSE_MAX_TOKENS,
     )
     chosen: list[int] | None = None
     try:
@@ -609,8 +634,32 @@ def choose(or_: OpenRouter, *, question: str, excerpts: list[str]) -> list[int]:
     if chosen is None:
         raise ModelError("not_json")
     if len(set(chosen)) != len(chosen) or any(not 0 <= i < len(excerpts) for i in chosen):
-        return []
+        raise ModelError("not_json", reason=UNCHECKED)
     return chosen
+
+
+def summarise(or_: OpenRouter, *, question: str, excerpts: list[str]) -> SummaryOut:
+    """A short answer written from the excerpts, metered as point `choose` (Architecture 6.6:
+    the second step of point 2; no sixth point). Only on the owner's request. The reply is
+    checked against its schema here, and against the quotes by `clear.search.check` before
+    anything shows it; it is never stored."""
+    _check_excerpts(question, excerpts)
+    reply = _choose_call(
+        or_,
+        prompts.SUMMARY_PROMPT,
+        question,
+        excerpts,
+        strict_json_schema(SummaryOut),
+        SUMMARY_MAX_TOKENS,
+    )
+    out: SummaryOut | None = None
+    try:
+        out = SummaryOut.model_validate(reply.data)
+    except ValidationError:
+        out = None
+    if out is None:
+        raise ModelError("not_json")
+    return out
 
 
 # --- point 5: embed --------------------------------------------------------------------------

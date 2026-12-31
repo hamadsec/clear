@@ -104,7 +104,8 @@ def test_worker_has_no_locked_store_and_no_inner_network(cfg: dict) -> None:
     assert "locked" not in named_volumes(cfg, "worker")
     assert not any("/data/locked" in str(v.get("target")) for v in worker.get("volumes", []))
     assert worker.get("network_mode") is None
-    assert set(worker["networks"]) == {"egress"}
+    # egress to OpenRouter, and askline to the api alone (Phase 4 Task 3).
+    assert set(worker["networks"]) == {"egress", "askline"}
     assert "inner" not in worker["networks"]
     # Not internal: the worker reaches OpenRouter. No port, and nothing else joins it.
     assert not cfg["networks"]["egress"].get("internal")
@@ -123,8 +124,9 @@ def test_only_web_publishes_a_port_and_only_on_loopback(cfg: dict) -> None:
 
 def test_api_has_no_route_to_the_internet(cfg: dict) -> None:
     api = cfg["services"]["api"]
-    assert set(api["networks"]) == {"inner"}
+    assert set(api["networks"]) == {"inner", "askline"}
     assert cfg["networks"]["inner"].get("internal") is True
+    assert cfg["networks"]["askline"].get("internal") is True
     assert set(cfg["services"]["web"]["networks"]) == {"edge", "inner"}
 
 
@@ -197,3 +199,14 @@ def test_import_runs_only_by_hand_and_sees_no_source_of_its_own(cfg: dict) -> No
     # A fresh install has no import-reports folder yet (pre-flight F26). Compose 5 leaves the
     # key out of `config` when it is true, its default; it prints it only when false.
     assert reports.get("bind", {}).get("create_host_path", True) is True
+
+
+def test_only_api_and_worker_join_askline(cfg: dict) -> None:
+    """The one channel between api and worker (Architecture 6.2, Phase 4 Task 3): an internal
+    network of its own, joined by those two alone; the worker publishes no port on it."""
+    assert cfg["networks"]["askline"].get("internal") is True
+    members = {s for s, svc in cfg["services"].items() if "askline" in svc.get("networks", {})}
+    assert members == {"api", "worker"}
+    assert not cfg["services"]["worker"].get("ports")
+    assert "inner" not in cfg["services"]["worker"]["networks"]
+    assert "egress" not in cfg["services"]["api"]["networks"]

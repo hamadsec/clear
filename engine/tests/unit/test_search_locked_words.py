@@ -122,13 +122,21 @@ def test_api_never_opens_the_index_writable(
         return conn
 
     monkeypatch.setattr(sqlite3, "connect", connect)
-    with TestClient(create_app(cfg), base_url="https://testserver") as c:
+    app_cfg = replace(cfg, ask_url="http://127.0.0.1:9")  # no worker: it is not needed here
+    with TestClient(create_app(app_cfg), base_url="https://testserver") as c:
         assert c.post("/v1/session", json={"passphrase": PASSPHRASE}).status_code == 204
         made = c.post("/v1/captures", data={"text": "Made-up note: koivu."}).json()
         c.post("/v1/captures", data={"text": "Made-up locked: kuusi.", "locked": "true"})
         for path in ("/v1/items", f"/v1/items/{made['id']}", "/v1/status", "/v1/interpretation"):
             assert c.get(path).status_code == 200, path
+        assert c.get("/v1/search", params={"q": "koivu"}).status_code == 200
+        assert c.post("/v1/ask", json={"question": "koivu"}).status_code == 200
+        r = c.post("/v1/ask/summary", json={"question": "koivu", "passage_ids": [1]})
+        assert r.status_code == 200
         assert c.delete(f"/v1/items/{made['id']}").status_code == 204
+    # Phase 4 Task 3 (controller ruling 1): the api does open the index now, so this watch has
+    # something to catch. Every open of it was read-only.
+    assert [p for p, ro in opened if p.name == "index.db"], "the api never opened the index"
     assert [p for p, ro in opened if not ro] == []
     # Statically too: no api module opens the index but read-only, or loads sqlite-vec.
     for src in Path(clear.api.__file__).parent.glob("*.py"):
@@ -153,3 +161,23 @@ def test_api_start_sets_search_embed_from_once(inst: Installation) -> None:
         assert load_settings(ops).embed_from == first
     finally:
         ops.close()
+
+
+def test_the_api_index_connection_refuses_writes(inst: Installation) -> None:
+    """A second fence behind mode=ro: the api's index connection is query-only too."""
+    from clear.api.routes import RequestDb
+
+    index = open_db(db_path(inst.cfg, Store.INDEX))
+    migrate(index, Store.INDEX)
+    index.close()
+    db = RequestDb(inst.cfg)
+    try:
+        conn = db.index()
+        assert conn is not None
+        with pytest.raises(sqlite3.OperationalError):
+            conn.execute("INSERT INTO index_mark (name, value) VALUES ('x', 'y')")
+        with pytest.raises(ValueError):
+            db.conn(Store.INDEX)  # never writable: the only way in is index()
+    finally:
+        db._close()
+        db._executor.shutdown(wait=False)

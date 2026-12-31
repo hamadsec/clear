@@ -1,10 +1,10 @@
 """The shapes contract v1 sends and receives."""
 
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from clear.help.route import HelpRoute
 from clear.imports.revert import batch_state
@@ -152,6 +152,13 @@ _INTERPRETATION_STATUS = (
 )
 
 
+_SEARCH_STATUS = (
+    'A plain sentence: "words and meaning", "words only: …" (why meaning search is paused), '
+    '"catching up" (recent changes are not all searchable yet) or "meaning entries waiting for '
+    'your yes"'
+)
+
+
 class Status(BaseModel):
     services: list[ServiceOut]
     last_backup: LastRun | None
@@ -159,6 +166,87 @@ class Status(BaseModel):
     interrupted_import: str | None
     help_contacts: Literal["ok", "not set", "due for review"]
     interpretation: str = Field(description=_INTERPRETATION_STATUS)
+    search: str = Field(description=_SEARCH_STATUS)
+
+
+# --- search and Ask (Phase 4) ------------------------------------------------------------------
+
+SearchKind = Literal["note", "photo", "voice", "document", "imported"]
+QUESTION_MAX = 2_000
+
+
+class SearchMatch(BaseModel):
+    item: ItemOut
+    source: Literal["original", "reading", "fact"]
+    reading_kind: str | None
+    derived: bool = Field(
+        description="true for a reading or a fact: Clear's, never the owner's words (FR-3.4)"
+    )
+    excerpt: str = Field(description="cut from the item as it is now, never from the index")
+    highlights: list[tuple[int, int]] = Field(
+        description="[start, end) of each word found, in the excerpt"
+    )
+
+
+class SearchResults(BaseModel):
+    matches: list[SearchMatch]
+    locked_matches: list[SearchMatch] = Field(
+        description="locked items, found by their words only, shown in their own group"
+    )
+    state: Literal["ok", "catching_up"] = Field(
+        description="catching_up: recent changes are not all searchable yet"
+    )
+    hidden: int = Field(description="matches the kind or period filter hides (FR-20.13)")
+
+
+def _has_words(value: str) -> str:
+    if not value.strip():
+        raise ValueError("the question is empty")
+    return value
+
+
+class AskIn(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    question: str = Field(min_length=1, max_length=QUESTION_MAX)
+    _question = field_validator("question")(_has_words)
+    from_: date | None = Field(default=None, alias="from", description="first day, inclusive")
+    to: date | None = Field(default=None, description="last day, inclusive")
+
+
+class Quote(BaseModel):
+    item: ItemOut
+    passage_id: int
+    text: str = Field(description="cut from the item as it is now: verbatim")
+    source: Literal["original", "reading"]
+    reading_kind: str | None
+    derived: bool = Field(description="true for a reading: Clear's, never the owner's words")
+    start: int
+    end: int
+
+
+class AskOut(BaseModel):
+    outcome: Literal["answered", "nothing", "unavailable", "catching_up"]
+    reason: str | None = Field(
+        description='a plain sentence, e.g. "Clear holds nothing that '
+        'answers this."; null for a plain answer'
+    )
+    quotes: list[Quote]
+
+
+class SummaryIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str = Field(min_length=1, max_length=QUESTION_MAX)
+    _question = field_validator("question")(_has_words)
+    passage_ids: list[int] = Field(min_length=1, max_length=50)
+
+
+class SummaryOut(BaseModel):
+    """Never stored. Shown as plain text, labelled "Written by AI from the quotes below. Check
+    them.", above the quotes."""
+
+    text: str | None
+    withheld_reason: str | None
+    written_by: Literal["AI"]
 
 
 class ImportOut(BaseModel):

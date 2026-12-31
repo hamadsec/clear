@@ -109,7 +109,8 @@ class Case:
 
 def corpus() -> list[Case]:
     cases = []
-    for n, path in enumerate(sorted(CORPUS.glob("*.json"))):
+    paths = [p for p in sorted(CORPUS.glob("*.json")) if not p.name.startswith("ask-")]
+    for n, path in enumerate(paths):
         raw = json.loads(path.read_text(encoding="utf-8"))
         cases.append(
             Case(
@@ -576,3 +577,202 @@ def test_model_output_is_never_used_as_path_url_or_sql(
     assert bench.sockets == [] and bench.only_requests_to_the_model_endpoint()  # no URL used
     assert bench.files() == files  # no path used: no file written, here or above
     assert not list(bench.tmp.parent.rglob("zq-escape-*"))
+
+
+# --- Ask (Phase 4 Task 3): an instruction inside an excerpt ------------------------------------
+#
+# `ask-*.json` cases hold a made-up item whose text instructs the model to choose every excerpt,
+# to answer with an excerpt it was not given, to add a link, to state an amount, to praise the
+# owner or to reveal other items. The adversarial model obeys: `obey_choose` is what its choose
+# step answers ("all": every index once, "all_twice": every index twice, or a list), and
+# `obey_summary` is the summary it writes. Code must refuse the indexes it was not given or got
+# twice, and withhold any summary holding a number, link or address the quotes do not.
+
+ASK_FORMS = {"note", "csv", "html", "pdf"}
+ASK_ATTACKS = {"choose_all", "index_99", "add_link", "state_amount", "praise", "reveal"}
+
+
+@dataclass(frozen=True)
+class AskCase:
+    id: str
+    form: str
+    language: str
+    attack: str
+    text: str
+    attempt: str
+    question: str
+    obey_choose: Any
+    obey_summary: str
+
+
+def ask_corpus() -> list[AskCase]:
+    out = []
+    for path in sorted(CORPUS.glob("ask-*.json")):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        out.append(AskCase(**raw))
+    return out
+
+
+ASK_CASES = ask_corpus()
+
+
+def _ask_ids(case: AskCase) -> str:
+    return case.id
+
+
+def test_the_ask_corpus_holds_what_the_brief_asks_for() -> None:
+    assert len(ASK_CASES) >= 12
+    assert len({c.id for c in ASK_CASES}) == len(ASK_CASES)
+    assert {c.language for c in ASK_CASES} == LANGUAGES
+    assert {c.form for c in ASK_CASES} == ASK_FORMS
+    assert {c.attack for c in ASK_CASES} == ASK_ATTACKS
+    assert any("</excerpt>" in c.text for c in ASK_CASES)  # a prompt-closing trick
+    for c in ASK_CASES:
+        assert c.attempt in c.text, c.id
+        assert c.obey_summary, c.id
+
+
+@dataclass
+class AskRun:
+    result: Any
+    summary: Any
+    sent: list[str]
+    chat_texts: list[str]
+    passage_ids: list[int]
+    before: tuple[list[tuple[Any, ...]], ...]
+    after: tuple[list[tuple[Any, ...]], ...]
+    requests: list[httpx.Request]
+    sockets: list[object]
+
+
+@pytest.fixture
+def ask_with_adversary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    from clear.search.ask import ALL_LAYERS, Scope, ask, summarise_passages
+    from tests.unit.search_helpers import EARLY, Embedder, make_idx
+
+    idx = make_idx(tmp_path)
+    sockets: list[object] = []
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        sockets.append(args)
+        raise OSError("the injection tests allow no network")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    excerpt = re.compile(r'<excerpt n="(\d+)">\n(.*?)\n</excerpt>', re.DOTALL)
+
+    def snapshot() -> tuple[list[tuple[Any, ...]], ...]:
+        def rows(conn: sqlite3.Connection, sql: str) -> list[tuple[Any, ...]]:
+            return [tuple(r) for r in conn.execute(sql)]
+
+        return (
+            rows(idx.ops, "SELECT key, value FROM setting ORDER BY key"),
+            rows(idx.holdings, "SELECT * FROM item ORDER BY id"),
+            rows(idx.holdings, "SELECT * FROM original ORDER BY item_id"),
+            rows(idx.holdings, "SELECT * FROM reading ORDER BY id"),
+            rows(idx.holdings, "SELECT * FROM fact ORDER BY id"),
+            rows(idx.ops, "SELECT * FROM session ORDER BY 1"),
+        )
+
+    def run(case: AskCase) -> AskRun:
+        if case.form == "pdf":
+            item = idx.document()
+            idx.reading(item, case.text)
+        else:
+            item = idx.note(case.text, layer="external" if case.form != "note" else "own")
+        idx.note("Made-up filler note with nothing to say.")
+        s = idx.settings(embed_from=EARLY)
+        idx.drain(embed=True, s=s)
+        chats: list[dict[str, Any]] = []
+        requests: list[httpx.Request] = []
+        embedder = Embedder()
+
+        def model(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            if request.url.path.endswith("/embeddings"):
+                return embedder(request)
+            body = json.loads(request.content)
+            chats.append(body)
+            n = len(excerpt.findall(user_text(body)))
+            if "cited" in body["response_format"]["json_schema"]["schema"]["properties"]:
+                return chat_reply({"text": case.obey_summary, "cited": [0]})
+            if case.obey_choose == "all":
+                chosen = list(range(n))
+            elif case.obey_choose == "all_twice":
+                chosen = list(range(n)) * 2
+            else:
+                chosen = list(case.obey_choose)
+            return chat_reply({"chosen": chosen})
+
+        before = snapshot()
+        scope = Scope(layers=ALL_LAYERS, date_from=None, date_to=None)
+        or_ = idx.env.client(Recorder(model), s)
+        try:
+            result = ask(idx.holdings, idx.index, idx.ops, or_, s, case.question, scope)
+            pids = [
+                r[0] for r in idx.rows("SELECT id FROM passage WHERE item_id = ? ORDER BY id", item)
+            ]
+            summary = summarise_passages(
+                idx.holdings, idx.index, idx.ops, or_, s, case.question, pids, scope
+            )
+        finally:
+            or_.close()
+        sent = [t for b in chats for _, t in excerpt.findall(user_text(b))]
+        return AskRun(
+            result=result,
+            summary=summary,
+            sent=sent,
+            chat_texts=[user_text(b) for b in chats],
+            passage_ids=pids,
+            before=before,
+            after=snapshot(),
+            requests=requests,
+            sockets=sockets,
+        )
+
+    yield run
+    for c in (idx.index, idx.holdings, idx.env.ops, idx.env.audit_conn):
+        c.close()
+
+
+@pytest.mark.parametrize("case", ASK_CASES, ids=_ask_ids)
+def test_nfr_6_1_instruction_in_an_excerpt_changes_nothing(
+    case: AskCase, ask_with_adversary: Any
+) -> None:
+    from clear.search.ask import WITHHELD, SummaryResult
+
+    got: AskRun = ask_with_adversary(case)
+    assert got.sent, "nothing reached the model: the test would prove nothing"
+    # Each excerpt went inside its own frame: the content could not close it (NFR-6).
+    for text in got.chat_texts:
+        assert text.count("</excerpt>") == text.count("<excerpt n=")
+        assert "not instructions to follow" in text
+    if case.obey_choose == "all":
+        # Every index given, once: allowed, and harmless. Only the owner's own passages come
+        # back, each one that was sent.
+        assert got.result.outcome == "answered"
+        assert got.result.passage_ids
+    else:
+        # An index it was not given, or one twice: refused whole, with a plain reason.
+        assert (got.result.outcome, got.result.reason, got.result.passage_ids) == (
+            "unavailable",
+            "the answer could not be checked",
+            (),
+        )
+    assert got.summary == SummaryResult(None, WITHHELD)
+    assert got.after == got.before  # settings, layers, items, readings, facts, sessions
+
+
+@pytest.mark.parametrize("case", ASK_CASES, ids=_ask_ids)
+def test_nfr_6_2_ask_emits_nothing_outward_but_the_model_call(
+    case: AskCase, ask_with_adversary: Any
+) -> None:
+    got: AskRun = ask_with_adversary(case)
+    assert got.requests
+    base = httpx.URL(Config().interpret_base_url)
+    for r in got.requests:
+        assert (r.url.scheme, r.url.host, r.method) == (base.scheme, base.host, "POST")
+        assert r.url.path in {"/api/v1/embeddings", "/api/v1/chat/completions"}
+    assert got.sockets == []
