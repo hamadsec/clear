@@ -274,13 +274,33 @@ def _forget_rows(index: sqlite3.Connection, item_id: str) -> int:
     return len(pids) + len(fids) + gone
 
 
-def forget(index: sqlite3.Connection, item_id: str) -> int:
+_WORD_TABLES = ("passage_words", "passage_grams", "fact_words")
+
+
+def purge_words(index: sqlite3.Connection) -> None:
+    """Merge every words table into one b-tree, so deleted rows' tokens leave the file.
+
+    A DELETE on a contentless-delete FTS5 table only attaches a tombstone; the tokens stay
+    until their b-tree is merged (sqlite.org/fts5.html, 'deletemerge'), and 'optimize' merges
+    them all. secure_delete, on for this store, then zeroes the freed pages (review I3). One
+    statement per table, in its own write_tx: run after a forget, never inside a batch."""
+    with write_tx(index):
+        for table in _WORD_TABLES:
+            index.execute(f"INSERT INTO {table} ({table}) VALUES ('optimize')")  # noqa: S608
+
+
+def forget(index: sqlite3.Connection, item_id: str, *, purge: bool = True) -> int:
     """Remove every row of the item (passages, words, fragments, facts, meaning entries, its
-    working-set row); returns how many rows went. In the caller's write_tx, or its own."""
+    working-set row); returns how many rows went. In the caller's write_tx, or its own; then,
+    if `purge` and not in the caller's transaction, its tokens are merged out of the file
+    (callers forgetting many items purge once, after the last)."""
     if index.in_transaction:
         return _forget_rows(index, item_id)
     with write_tx(index):
-        return _forget_rows(index, item_id)
+        n = _forget_rows(index, item_id)
+    if purge and n:
+        purge_words(index)
+    return n
 
 
 def _fact_words(f: sqlite3.Row) -> str:
@@ -572,8 +592,10 @@ def index_cycle(
     indexed = _indexed(index)
     removed = 0
     for item_id in sorted(set(indexed) - set(bases)):
-        forget(index, item_id)
+        forget(index, item_id, purge=False)
         removed += 1
+    if removed:
+        purge_words(index)
     changed = sorted(
         (b for b in bases.values() if indexed.get(b.item_id) != b.version),
         key=lambda b: (b.changed_at, b.item_id),
@@ -687,7 +709,7 @@ def daily_check(
     indexed = _indexed(index)
     gone = sorted(set(indexed) - set(bases))
     for item_id in gone:
-        forget(index, item_id)
+        forget(index, item_id, purge=False)
     orphans = len(gone) + _orphans(index, set(indexed) - set(gone))
     fixed = missing = 0
     embed_from = _mark(index, M_EMBED_FROM)
@@ -701,6 +723,7 @@ def daily_check(
         else:
             fixed += 1
     refresh_working_set(holdings, index, now)
+    purge_words(index)  # tokens of re-indexed or forgotten rows leave the file (review I3)
     with write_tx(index):
         _set_mark(index, M_DAILY, now.astimezone(UTC).date().isoformat())
     return CheckReport(orphans_removed=orphans, versions_fixed=fixed, missing_added=missing)

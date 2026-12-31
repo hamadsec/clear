@@ -181,3 +181,29 @@ def test_the_api_index_connection_refuses_writes(inst: Installation) -> None:
     finally:
         db._close()
         db._executor.shutdown(wait=False)
+
+
+def _store_bytes(folder: Path) -> bytes:
+    return b"".join(f.read_bytes() for f in sorted(folder.iterdir()) if f.is_file())
+
+
+def test_retracted_locked_words_leave_the_file(inst: Installation) -> None:
+    """Phase 4 review I3. A DELETE on a contentless-delete FTS5 table only adds a tombstone;
+    the postings stay until a merge (sqlite.org/fts5.html, 'deletemerge'). The retract
+    merges the table ('optimize') and secure_delete zeroes the freed pages."""
+    word = b"qqvorpalkaktus"
+    item = inst.capture(text="Made-up locked note: qqvorpalkaktus ja ruusu.", locked=True)
+    inst.capture(text="Made-up locked note: tulppaani.", locked=True)
+    path = db_path(inst.cfg, Store.LOCKED)
+
+    def on_disk() -> bytes:
+        conn = open_db(path)
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            conn.close()
+        return _store_bytes(path.parent)
+
+    assert word in on_disk(), "not vacuous: the token is stored before the retract"
+    inst.retract(item.id)
+    assert word not in on_disk()

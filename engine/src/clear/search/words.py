@@ -185,7 +185,11 @@ def index_locked_text(locked: sqlite3.Connection, item_id: str, text: str) -> No
 
 
 def forget_locked_text(locked: sqlite3.Connection, item_id: str) -> None:
-    """Remove an item's words, if it has any. The caller holds write_tx (the retract's)."""
+    """Remove an item's words, if it has any. The caller holds write_tx (the retract's).
+
+    The DELETE alone leaves the tokens in the file under a tombstone until a merge
+    (sqlite.org/fts5.html, 'deletemerge'); 'optimize' merges the small table at once and
+    secure_delete, on for locked.db, zeroes the freed pages (Phase 4 review I3)."""
     row = locked.execute(
         "SELECT rowid FROM locked_words_item WHERE item_id = ?", (item_id,)
     ).fetchone()
@@ -193,6 +197,7 @@ def forget_locked_text(locked: sqlite3.Connection, item_id: str) -> None:
         return
     locked.execute("DELETE FROM locked_words WHERE rowid = ?", (row[0],))
     locked.execute("DELETE FROM locked_words_item WHERE rowid = ?", (row[0],))
+    locked.execute("INSERT INTO locked_words (locked_words) VALUES ('optimize')")
 
 
 def locked_text_items(locked: sqlite3.Connection) -> int:

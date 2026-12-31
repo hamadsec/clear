@@ -41,7 +41,7 @@ def test_readonly_does_not_create(tmp_path: Path) -> None:
 
 
 def test_secure_delete_on_for_base_stores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Retracted content must not linger in free pages of holdings or locked (Phase 1 carry).
+    # Retracted content must not linger in free pages of holdings, locked or index (review I3).
     # Some SQLite builds already default to on; start from off so the test sees open_db act.
     real = sqlite3.connect
 
@@ -51,7 +51,7 @@ def test_secure_delete_on_for_base_stores(tmp_path: Path, monkeypatch: pytest.Mo
         return c
 
     monkeypatch.setattr(sqlite3, "connect", connect_off)
-    for name in ("holdings", "locked"):
+    for name in ("holdings", "locked", "index"):
         c = open_db(tmp_path / name / f"{name}.db")
         assert c.execute("pragma secure_delete").fetchone()[0] == 1, name
         c.close()

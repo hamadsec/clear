@@ -13,7 +13,8 @@ _SQLITE_BUSY = 5
 _SQLITE_LOCKED = 6
 
 # Stores whose freed pages are overwritten with zeros, so retracted content does not linger.
-_SECURE_DELETE_DIRS = {"holdings", "locked"}
+# The index holds tokens of retracted items until a merge frees their pages (review I3).
+_SECURE_DELETE_DIRS = {"holdings", "locked", "index"}
 
 _REFUSED_TYPES = {"9p", "drvfs", "virtiofs", "cifs", "smb3", "nfs", "nfs4", "vboxsf"}
 

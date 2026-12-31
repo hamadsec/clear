@@ -202,6 +202,52 @@ def test_review_focus_1_retracted_item_forgotten(idx: Idx) -> None:
     assert indexer.forget(idx.index, gone) == 0
 
 
+def _index_bytes(idx: Idx) -> bytes:
+    idx.index.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    folder = idx.index_path.parent
+    return b"".join(f.read_bytes() for f in sorted(folder.iterdir()) if f.is_file())
+
+
+def test_retracted_words_leave_the_index_file(idx: Idx) -> None:
+    """Phase 4 review I3: a forgotten item's tokens (words, fragments, facts) are merged out
+    of the contentless-delete tables, and secure_delete zeroes the freed pages."""
+    gone = idx.note("Made-up note: qqzorblat loistaa.")
+    idx.fact(gone, "person", "Qqxenia Virtanen")
+    idx.note("Made-up note about a green kite.")
+    idx.drain()
+    before = _index_bytes(idx)
+    assert b"qqzorblat" in before and b"qqxenia" in before, "not vacuous"
+    assert b"zor" in before  # a trigram of the word, in passage_grams
+    assert idx.store.retract(gone, Actor("owner", "owner"))
+    idx.cycle()
+    after = _index_bytes(idx)
+    assert b"qqzorblat" not in after and b"qqxenia" not in after
+    assert b"zor" not in after
+
+
+def test_forget_on_its_own_purges_and_the_daily_check_merges(idx: Idx) -> None:
+    gone = idx.note("Made-up note: qqmurkel lentää.")
+    idx.note("Made-up note about a green kite.")
+    idx.drain()
+    assert b"qqmurkel" in _index_bytes(idx)
+    assert idx.store.retract(gone, Actor("owner", "owner"))
+    assert indexer.forget(idx.index, gone) > 0  # as the askline's /forget runs it
+    assert b"qqmurkel" not in _index_bytes(idx)
+    stale = idx.note("Made-up note: qqplinth.")
+    idx.drain()
+    idx.index.execute(
+        "DELETE FROM passage_words WHERE rowid IN (SELECT id FROM passage WHERE item_id = ?)",
+        (stale,),
+    )
+    assert b"qqplinth" in _index_bytes(idx)  # a tombstone only
+    indexer.daily_check(idx.holdings, idx.index, NOW + timedelta(days=1))
+    assert b"qqplinth" not in _index_bytes(idx)
+
+
+def test_index_store_has_secure_delete(idx: Idx) -> None:
+    assert idx.index.execute("PRAGMA secure_delete").fetchone()[0] == 1
+
+
 def test_locked_never_indexed_by_the_worker(idx: Idx) -> None:
     planted = idx.note("Made-up locked words: salasana kaktus.", layer="locked")
     idx.note("Made-up ordinary note: kaktus.")
