@@ -234,6 +234,34 @@ def test_estimate_held_prints_counts_and_a_cost_range(
     assert cli.main(["interpret", "estimate", "--batch", "x"]) == 2
 
 
+def test_estimate_and_queue_failed_say_what_they_left_out(
+    cfg: Config, transport: Recorder, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Phase 4 review I2: both commands name how many long scans were left out, and why."""
+    from clear.interpret.points import TOO_LONG
+
+    long_scan, plain = _capture(cfg), _capture(cfg, "Another made-up note about a red bicycle.")
+    holdings = _open(cfg, Store.HOLDINGS)
+    try:
+        for item, reason in ((long_scan, TOO_LONG), (plain, "tried and could not be read")):
+            holdings.execute(
+                "INSERT OR REPLACE INTO interpret_state (item_id, status, reason, updated_at) "
+                "VALUES (?, 'failed', ?, '2026-03-01T00:00:00.000000Z')",
+                (item, reason),
+            )
+    finally:
+        holdings.close()
+    assert cli.main(["interpret", "estimate", "--failed"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("1 item failed or rejected")
+    assert "Left out: 1 long scan, too long to read in one call" in out
+    assert cli.main(["interpret", "queue", "--failed"]) == 0
+    out = capsys.readouterr().out
+    assert "Queued 1 failed or rejected item" in out
+    assert "1 long scan left out: too long to read in one call" in out and long_scan in out
+    assert transport.requests == []
+
+
 def test_queue_and_show(
     cfg: Config, transport: Recorder, capsys: pytest.CaptureFixture[str]
 ) -> None:

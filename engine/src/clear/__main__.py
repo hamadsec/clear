@@ -709,6 +709,11 @@ def _interpret_estimate(held: bool, batch: str | None, failed: bool = False) -> 
     print(f"  Photos: {e.images:,}. Audio: {_mb(e.audio_bytes)}")
     if e.not_readable:
         print(f"  Not readable or too large to send: {_count(e.not_readable, 'item')}")
+    if failed:
+        print(
+            f"Left out: {_count(e.left_out_too_long, 'long scan')}, too long to read in one call "
+            "(ids with interpret queue --failed)."
+        )
     print(f"Model calls: about {e.calls:,}")
     print(f"Cost: between {_usd(e.usd_low)} and {_usd(e.usd_high)} (deliberately high)")
     for note in e.unpriced:
@@ -880,13 +885,13 @@ def _interpret_queue(all_held: bool, batch: str | None, failed: bool = False) ->
             c.close()
     if failed:
         print(f"Queued {_count(n, 'failed or rejected item')} to be read again, newest first.")
-        if left_out:
-            print(
-                f"{_count(len(left_out), 'long scan')} left out: too long to read in one call, "
-                "so sending again cannot help. Reinterpret one by hand if you want to; ids:"
-            )
-            for item_id in left_out:
-                print(f"  {item_id}")
+        print(
+            f"{_count(len(left_out), 'long scan')} left out: too long to read in one call, "
+            "so sending again cannot help."
+            + (" Reinterpret one by hand if you want to; ids:" if left_out else "")
+        )
+        for item_id in left_out:
+            print(f"  {item_id}")
         return 0
     print(f"Queued {_count(n, 'held item')} to be read, newest first.")
     return 0

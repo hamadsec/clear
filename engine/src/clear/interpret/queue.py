@@ -148,27 +148,64 @@ class Retryable:
     skipped_at_largest_budget: tuple[str, ...]
 
 
-# Failed, or done with a rejected proposal and no applied one created after the latest rejected.
+# Failed, or done with a rejected proposal; `_latest_pass_applied` then judges the done ones.
 _FAILED_WHERE = (
     "(st.status = 'failed' OR (st.status = 'done' "
-    "AND EXISTS (SELECT 1 FROM proposal r WHERE r.item_id = i.id AND r.status = 'rejected') "
-    "AND NOT EXISTS (SELECT 1 FROM proposal a WHERE a.item_id = i.id AND a.status = 'applied' "
-    "AND a.created_at > (SELECT max(r2.created_at) FROM proposal r2 "
-    "WHERE r2.item_id = i.id AND r2.status = 'rejected'))))"
+    "AND EXISTS (SELECT 1 FROM proposal r WHERE r.item_id = i.id AND r.status = 'rejected')))"
 )
+
+
+def _latest_pass_applied(holdings: sqlite3.Connection, item_id: str) -> bool:
+    """Whether the item's latest pass applied any of its proposals (Phase 4 review I1).
+
+    A pass proposes once per chunk of each source, so it is judged as a whole, whatever the
+    order of its chunks. A pass over readings records all of them before its first proposal:
+    its readings are those recorded after the last proposal older than its newest reading. A
+    pass over the original text derives from chunk 0: it is the run of original-text
+    proposals back to the latest chunk 0. Read only."""
+    props = holdings.execute(
+        "SELECT p.status, p.chunk, p.reading_id, p.created_at FROM proposal p "
+        "WHERE p.item_id = ? ORDER BY p.created_at, p.id",
+        (item_id,),
+    ).fetchall()
+    if not props:
+        return False
+    if props[-1]["reading_id"] is None:
+        for p in reversed(props):
+            if p["reading_id"] is not None:
+                break
+            if p["status"] == "applied":
+                return True
+            if p["chunk"] == 0:
+                break
+        return False
+    readings = holdings.execute(
+        "SELECT id, created_at FROM reading WHERE item_id = ? ORDER BY created_at, id",
+        (item_id,),
+    ).fetchall()
+    newest = max(
+        (str(r["created_at"]) for r in readings if str(r["created_at"]) <= props[-1]["created_at"]),
+        default="",
+    )
+    before = max(
+        (str(p["created_at"]) for p in props if str(p["created_at"]) < newest), default=""
+    )
+    batch = {str(r["id"]) for r in readings if before < str(r["created_at"]) <= newest}
+    return any(p["status"] == "applied" and p["reading_id"] in batch for p in props)
 
 
 def select_failed(holdings: sqlite3.Connection, s: InterpretSettings) -> Retryable:
     """Items whose latest pass left them with no interpretation: failed, or rejected only.
 
     Visible, of a permitted layer, never 'locked'. A scan cut short at its largest budget
-    (state reason holds TOO_LONG, 0.3.4) is listed, not queued: sending it again cannot help.
+    (failed with exactly the TOO_LONG reason, 0.3.4) is listed, not queued: sending it again
+    cannot help. A done item whose notes merely mention it (SCAN_SKIPPED) is not (review I2).
     Read only."""
     layers = _layers(s)
     if not layers:
         return Retryable((), ())
     rows = holdings.execute(
-        "SELECT i.id, st.reason FROM item i "  # noqa: S608
+        "SELECT i.id, st.status, st.reason FROM item i "  # noqa: S608
         "JOIN interpret_state st ON st.item_id = i.id "
         f"WHERE {_VISIBLE} AND i.layer IN ({_marks(layers)}) AND i.layer != 'locked' "
         f"AND {_FAILED_WHERE} ORDER BY i.recorded_at DESC, i.id DESC",
@@ -177,7 +214,11 @@ def select_failed(holdings: sqlite3.Connection, s: InterpretSettings) -> Retryab
     retry: list[str] = []
     skipped: list[str] = []
     for r in rows:
-        (skipped if r["reason"] and TOO_LONG in r["reason"] else retry).append(str(r["id"]))
+        item_id = str(r["id"])
+        if r["status"] == "failed":
+            (skipped if r["reason"] == TOO_LONG else retry).append(item_id)
+        elif not _latest_pass_applied(holdings, item_id):
+            retry.append(item_id)
     return Retryable(tuple(retry), tuple(skipped))
 
 

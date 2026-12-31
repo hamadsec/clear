@@ -31,12 +31,30 @@ def _state(run: Run, item: str, status: str, reason: str | None = None) -> None:
     )
 
 
-def _proposal(run: Run, item: str, status: str, created_at: str) -> None:
+def _proposal(
+    run: Run,
+    item: str,
+    status: str,
+    created_at: str,
+    *,
+    chunk: int = 0,
+    reading: str | None = None,
+) -> None:
     run.holdings.execute(
-        "INSERT INTO proposal (id, item_id, vocabulary, model, created_at, status, body) "
-        "VALUES (?, ?, 'derive/1', 'made-up', ?, ?, '{}')",
-        (str(uuid.uuid7()), item, created_at, status),
+        "INSERT INTO proposal (id, item_id, vocabulary, model, created_at, status, body, chunk, "
+        "reading_id) VALUES (?, ?, 'derive/1', 'made-up', ?, ?, '{}', ?, ?)",
+        (str(uuid.uuid7()), item, created_at, status, chunk, reading),
     )
+
+
+def _reading(run: Run, item: str, created_at: str, kind: str = "scan-text") -> str:
+    rid = str(uuid.uuid7())
+    run.holdings.execute(
+        "INSERT INTO reading (id, item_id, kind, mechanism, text, created_at) "
+        "VALUES (?, ?, ?, 'code', 'made-up words', ?)",
+        (rid, item, kind, created_at),
+    )
+    return rid
 
 
 def _layers(run: Run, *layers: str) -> InterpretSettings:
@@ -67,6 +85,73 @@ def test_rejected_then_applied_later_is_not_selected(run: Run) -> None:
     _proposal(run, other, "applied", "2026-03-01T00:00:00.000000Z")
     _proposal(run, other, "rejected", "2026-03-02T00:00:00.000000Z")
     assert select_failed(run.holdings, run.settings()).item_ids == (other,)
+
+
+def _at(day: int, second: int = 0) -> str:
+    return f"2026-03-{day:02d}T00:00:{second:02d}.000000Z"
+
+
+def test_latest_pass_judged_as_a_whole_over_original_text(run: Run) -> None:
+    """Phase 4 review I1: one pass over a long note proposes per chunk. Any applied chunk of
+    the latest pass is an interpretation, whatever the chunk order."""
+    all_rejected, first_applied, last_applied, older_applied = (run.add() for _ in range(4))
+    for item in (all_rejected, first_applied, last_applied, older_applied):
+        _state(run, item, "done", "one interpretation was rejected")
+    _proposal(run, all_rejected, "rejected", _at(1, 0), chunk=0)
+    _proposal(run, all_rejected, "rejected", _at(1, 1), chunk=1)
+    _proposal(run, first_applied, "applied", _at(1, 0), chunk=0)
+    _proposal(run, first_applied, "rejected", _at(1, 1), chunk=1)
+    _proposal(run, last_applied, "rejected", _at(1, 0), chunk=0)
+    _proposal(run, last_applied, "applied", _at(1, 1), chunk=1)
+    # An older pass applied; the newer pass rejected every chunk: selected, as before.
+    _proposal(run, older_applied, "applied", _at(1, 0), chunk=0)
+    _proposal(run, older_applied, "applied", _at(1, 1), chunk=1)
+    _proposal(run, older_applied, "rejected", _at(2, 0), chunk=0)
+    _proposal(run, older_applied, "rejected", _at(2, 1), chunk=1)
+    got = select_failed(run.holdings, run.settings()).item_ids
+    assert sorted(got) == sorted([all_rejected, older_applied])
+
+
+def test_latest_pass_judged_as_a_whole_over_readings(run: Run) -> None:
+    """A mixed PDF: one pass records the scan and the text, then proposes per chunk of each."""
+    mixed, rejected, reread = run.add(), run.add(), run.add()
+    for item in (mixed, rejected, reread):
+        _state(run, item, "done", "one interpretation was rejected")
+    scan, text = _reading(run, mixed, _at(1, 0)), _reading(run, mixed, _at(1, 1), "pdf-text")
+    _proposal(run, mixed, "applied", _at(1, 2), reading=scan)
+    _proposal(run, mixed, "rejected", _at(1, 3), reading=text)
+    scan, text = _reading(run, rejected, _at(1, 0)), _reading(run, rejected, _at(1, 1), "pdf-text")
+    _proposal(run, rejected, "rejected", _at(1, 2), reading=scan)
+    _proposal(run, rejected, "rejected", _at(1, 3), reading=text, chunk=1)
+    # Read again later: the new readings' proposals are all rejected, the old pass applied.
+    old = _reading(run, reread, _at(1, 0))
+    _proposal(run, reread, "applied", _at(1, 1), reading=old)
+    new_scan, new_text = _reading(run, reread, _at(2, 0)), _reading(run, reread, _at(2, 1))
+    _proposal(run, reread, "rejected", _at(2, 2), reading=new_scan)
+    _proposal(run, reread, "rejected", _at(2, 3), reading=new_text)
+    got = select_failed(run.holdings, run.settings()).item_ids
+    assert sorted(got) == sorted([rejected, reread])
+
+
+def test_only_the_exact_too_long_failure_is_left_out(run: Run) -> None:
+    """Phase 4 review I2: a done mixed PDF carries the SCAN_SKIPPED note, which holds the
+    TOO_LONG words; its text part was rejected, so it is read again, not left out."""
+    from clear.interpret.loop import SCAN_SKIPPED
+
+    mixed, long_scan = run.add(), run.add()
+    _state(run, mixed, "done", f"{SCAN_SKIPPED}; one interpretation was rejected: made up")
+    _proposal(run, mixed, "rejected", _at(1))
+    _state(run, long_scan, "failed", TOO_LONG)
+    got = select_failed(run.holdings, run.settings())
+    assert got.item_ids == (mixed,) and got.skipped_at_largest_budget == (long_scan,)
+
+
+def test_estimate_failed_counts_the_items_left_out(run: Run) -> None:
+    long_scan, plain = run.add(), run.add()
+    _state(run, long_scan, "failed", TOO_LONG)
+    _state(run, plain, "failed", "tried and could not be read")
+    e = est.estimate(run.holdings, run.artifacts, run.ops, failed=True)
+    assert (e.items, e.left_out_too_long) == (1, 1)
 
 
 def test_locked_and_unpermitted_layers_never_selected(run: Run) -> None:

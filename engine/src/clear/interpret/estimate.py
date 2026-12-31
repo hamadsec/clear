@@ -49,6 +49,7 @@ class Estimate:
     images: int = 0
     audio_bytes: int = 0
     not_readable: int = 0  # code could not read it, or it is too large to send
+    left_out_too_long: int = 0  # --failed: scans too long to read in one call, not counted
     calls: int = 0
     usd_high: float = 0.0
     usd_low: float = 0.0
@@ -146,9 +147,14 @@ def _selected(
     return [_item(r) for r in rows]
 
 
-def _failed_items(holdings: sqlite3.Connection, s: InterpretSettings) -> list[Item]:
-    """The items `queue_failed` would queue, newest first. Read only."""
-    ids = select_failed(holdings, s).item_ids
+def _failed_items(
+    holdings: sqlite3.Connection, s: InterpretSettings, e: Estimate
+) -> list[Item]:
+    """The items `queue_failed` would queue, newest first; the ones it leaves out are counted
+    in `e`. Read only."""
+    chosen = select_failed(holdings, s)
+    e.left_out_too_long = len(chosen.skipped_at_largest_budget)
+    ids = chosen.item_ids
     items: list[Item] = []
     for start in range(0, len(ids), 500):
         part = ids[start : start + 500]
@@ -178,7 +184,7 @@ def estimate(
     e = Estimate()
     price = _Pricer(ops, s, e)
     chosen = (
-        _failed_items(holdings, s)
+        _failed_items(holdings, s, e)
         if failed
         else _selected(holdings, s, held=held, batch_id=batch_id)
     )
