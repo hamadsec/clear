@@ -21,10 +21,12 @@ def _artifact(data_root: Path, body: bytes) -> Path:
 def test_con_6_3_damaged_artifact_is_reported_not_served(
     client: TestClient, data_root: Path
 ) -> None:
-    body = os.urandom(20_000)
+    # It ends in "!" on purpose: the damage once wrote "!" over the last byte, which left such a
+    # file unchanged (about 1 run in 256). Flipping every bit of that byte always changes it.
+    body = os.urandom(19_999) + b"!"
     i = client.post("/v1/captures", files={"file": ("p.jpg", body, "image/jpeg")}).json()["id"]
     path = _artifact(data_root, body)
-    path.write_bytes(body[:-1] + b"!")
+    path.write_bytes(body[:-1] + bytes([body[-1] ^ 0xFF]))
     r = client.get(f"/v1/items/{i}/original")
     assert (r.status_code, r.json()["error"]["code"]) == (500, "artifact_damaged")
     path.unlink()
