@@ -56,7 +56,7 @@ M_SINCE, M_DAILY, M_WORKING, M_RELEASED, M_PAUSE, M_EMBED_FROM = (
 M_EMBED_MODEL = "embed_model"
 # Set once every indexed item's people and places were grouped (Phase 4 Task 5). An index made
 # before the entity tables has none: the next cycle groups them all, without re-indexing words.
-M_ENTITIES = "entities"
+M_ENTITIES = entities.GROUPED_MARK
 
 CATCHING_UP_WORDS = "Search is still catching up with recent changes"
 CATCHING_UP_MEANING = "meaning entries are still being made"

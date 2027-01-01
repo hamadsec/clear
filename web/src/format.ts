@@ -398,7 +398,7 @@ function blocks(lines: Line[]): Block[] {
         raw.push(cells(lines[i]));
         i += 1;
       }
-      const width = Math.max(head.length, ...raw.map((r) => r.length));
+      const width = raw.reduce((w, r) => Math.max(w, r.length), head.length);
       head = pad(head, width, () => []);
       const align = head.map((_, n) => sep[n] ?? null);
       const rows = raw.map((r) => pad(r, width, () => []));

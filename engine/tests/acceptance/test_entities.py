@@ -159,3 +159,31 @@ def test_entities_are_read_by_the_owner_only_and_the_words_never_recorded(
     client.cookies.clear()
     assert client.get("/v1/entities").status_code == 401
     assert client.get("/v1/entities/1").status_code == 401
+
+
+def test_fr_6_3_before_the_first_grouping_after_the_upgrade_the_list_is_catching_up(
+    client: TestClient, worker_stub: WorkerStub
+) -> None:
+    """Review M1: every item is indexed (words are up to date) but the worker has not yet
+    grouped people and places: the entity tables are missing, or the grouping mark is. The
+    list says it is catching up, never an empty "nobody"."""
+    item = worker_stub.note("Made-up: Aarne Vuori.")
+    add_fact(worker_stub, item, "person", "Aarne Vuori")
+    worker_stub.index()
+    index = open_db(db_path(worker_stub.cfg, Store.INDEX))
+    try:
+        index.execute("DELETE FROM entity_item")
+        index.execute("DELETE FROM entity")
+        index.execute("DELETE FROM index_mark WHERE name = 'entities'")
+    finally:
+        index.close()
+    assert client.get("/v1/entities").json() == {"entities": [], "state": "catching_up"}
+    worker_stub.index()  # the next cycle groups every item from base
+    body = client.get("/v1/entities").json()
+    assert body["state"] == "ok" and [e["name"] for e in body["entities"]] == ["Aarne Vuori"]
+    index = open_db(db_path(worker_stub.cfg, Store.INDEX))
+    try:
+        index.execute("DROP TABLE entity_item")  # an index not yet migrated to the tables
+    finally:
+        index.close()
+    assert client.get("/v1/entities").json() == {"entities": [], "state": "catching_up"}

@@ -259,7 +259,7 @@ function External({ text, csv, mark }: { text: string; csv: boolean; mark: Mark 
     const [first, ...body] = rows;
     const shownRaw = body.slice(0, CSV_ROWS);
     // As wide as the widest row shown: a cell past the header's width is never cut (FR-20.3).
-    const width = Math.max(first.length, ...shownRaw.map((r) => r.length));
+    const width = shownRaw.reduce((w, r) => Math.max(w, r.length), first.length);
     const head = pad(first, width, () => "");
     const shown = shownRaw.map((r) => pad(r, width, () => ""));
     return (

@@ -30,6 +30,9 @@ from clear.items import _VISIBLE, Item, ItemStore
 EntityKind = Literal["person", "place"]
 KINDS: tuple[EntityKind, ...] = ("person", "place")
 ENTITIES_LIMIT = 500  # the most names one list gives
+# The index_mark set once every indexed item's people and places were grouped (indexer
+# regroup_all). Until then an empty list is not "nobody": the api says it is catching up.
+GROUPED_MARK = "entities"
 _IN_CHUNK = 500  # ids per IN (...) list, well under SQLite's variable limit
 
 
@@ -61,6 +64,15 @@ def has_tables(index: sqlite3.Connection) -> bool:
     row = index.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entity_item'"
     ).fetchone()
+    return row is not None
+
+
+def grouped(index: sqlite3.Connection) -> bool:
+    """True once the worker has made the entity tables and grouped every indexed item (after
+    an upgrade, the api may answer before either: Review M1)."""
+    if not has_tables(index):
+        return False
+    row = index.execute("SELECT 1 FROM index_mark WHERE name = ?", (GROUPED_MARK,)).fetchone()
     return row is not None
 
 

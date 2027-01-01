@@ -1156,7 +1156,9 @@ async def get_entities(
             return EntityList(entities=[], state="catching_up")
         holdings = db.conn(Store.HOLDINGS)
         st = index_status(index, holdings)
-        behind = st.state == "catching_up" and st.reason == CATCHING_UP_WORDS
+        behind = (st.state == "catching_up" and st.reason == CATCHING_UP_WORDS) or not (
+            entities.grouped(index)
+        )
         found = entities.list_entities(index, holdings, kind=kind, q=q or None, limit=limit)
         return EntityList(
             entities=[_entity(e) for e in found], state="catching_up" if behind else "ok"
