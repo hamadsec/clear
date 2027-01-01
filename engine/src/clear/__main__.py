@@ -1405,6 +1405,33 @@ def _actions_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     actions.add_parser("recheck", help="check every action again now (the worker does it daily)")
 
 
+def _push_new_key() -> int:
+    """A new push key in PEM on standard output, for redirecting into the secret file:
+    docker compose run --rm --no-deps -T worker python -m clear push new-key > secrets/push_key.pem
+    Refused when standard output is a terminal, so the key is never shown."""
+    from clear.remind import vapid
+
+    if sys.stdout.isatty():
+        print(
+            "This prints a new push key, which must never be shown. Send it into the key file "
+            "with a redirect: docker compose run --rm --no-deps -T worker python -m clear push "
+            "new-key > secrets/push_key.pem",
+            file=sys.stderr,
+        )
+        return 2
+    sys.stdout.write(vapid.new_key_pem().decode("ascii"))
+    sys.stdout.flush()
+    return 0
+
+
+def _push_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    pu = sub.add_parser("push", help="the daily phone reminder's push key (Phase 5)")
+    actions = pu.add_subparsers(dest="action", required=True)
+    actions.add_parser(
+        "new-key", help="print a new push key, for redirecting into secrets/push_key.pem"
+    )
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="clear")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1423,6 +1450,7 @@ def main(argv: list[str]) -> int:
     _interpret_parser(sub)
     _index_parser(sub)
     _actions_parser(sub)
+    _push_parser(sub)
     args = parser.parse_args(argv)
     if args.command == "version":
         print(__version__)
@@ -1452,6 +1480,8 @@ def main(argv: list[str]) -> int:
         return _index(args)
     elif args.command == "actions":
         return _actions(args)
+    elif args.command == "push":
+        return _push_new_key()
     return 0
 
 

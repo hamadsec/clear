@@ -57,11 +57,23 @@ def save(ops: sqlite3.Connection, r: Reminder) -> None:
             )
 
 
-def _has_table(ops: sqlite3.Connection, name: str) -> bool:
-    row = ops.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
-    ).fetchone()
-    return row is not None
+def public_key(ops: sqlite3.Connection) -> str | None:
+    """The push key's public half, as the worker wrote it at its start; None without a key."""
+    value = _value(ops, K_PUBLIC_KEY)
+    return value if isinstance(value, str) and value else None
+
+
+def set_public_key(ops: sqlite3.Connection, public: str | None) -> None:
+    """The worker, at its start: the public key of its push key, or none when it has none."""
+    with write_tx(ops):
+        if public is None:
+            ops.execute("DELETE FROM setting WHERE key = ?", (K_PUBLIC_KEY,))
+        else:
+            ops.execute(
+                "INSERT INTO setting (key, value) VALUES (?, ?) "
+                "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                (K_PUBLIC_KEY, json.dumps(public)),
+            )
 
 
 def status_line(ops: sqlite3.Connection) -> str:
@@ -69,11 +81,13 @@ def status_line(ops: sqlite3.Connection) -> str:
     r = load(ops)
     if not r.on:
         return "off"
-    if not _value(ops, K_PUBLIC_KEY):
+    if public_key(ops) is None:
         return "no push key"
-    # push_subscription comes with Task 5's half of ops/0005_remind.sql.
-    if not _has_table(ops, "push_subscription") or (
-        ops.execute("SELECT 1 FROM push_subscription LIMIT 1").fetchone() is None
-    ):
+    statuses = [row[0] for row in ops.execute("SELECT last_status FROM push_subscription")]
+    if not statuses:
         return "no phone has turned them on"
+    # Every phone's last answer a refusal (a 4xx other than "too many"; 404 and 410 drop the
+    # phone instead): the owner should know the reminder is not arriving.
+    if all(s is not None and 400 <= s < 500 and s != 429 for s in statuses):
+        return "the phone refused the last reminder"
     return f"on at {r.time}"

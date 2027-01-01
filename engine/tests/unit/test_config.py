@@ -163,3 +163,31 @@ def test_interpret_base_url_takes_https_or_a_compose_service(
 def test_pre_flight_f28_base_url_cannot_send_the_key_anywhere(tmp_path: Path, value: str) -> None:
     with pytest.raises(ConfigError, match=r"\[interpret\] base_url"):
         load_config(write(tmp_path, f'[interpret]\nbase_url = "{value}"\n'))
+
+
+def test_push_contact_and_the_test_host(tmp_path: Path) -> None:
+    """Phase 5 Task 5: the VAPID contact, and the stub host allowed only when asked for."""
+    assert Config().push_contact == "https://github.com/hamadsec/clear"
+    assert Config().push_plain_http_hosts == frozenset()
+    cfg = load_config(
+        write(
+            tmp_path, '[push]\ncontact = "mailto:owner@example.invalid"\nallow_test_host = true\n'
+        )
+    )
+    assert cfg.push_contact == "mailto:owner@example.invalid"
+    assert cfg.push_plain_http_hosts == frozenset({"push-stub"})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[push]\ncontact = "owner@example.invalid"\n',
+        '[push]\ncontact = "http://example.invalid"\n',
+        '[push]\ncontact = "mailto:"\n',
+        '[push]\ncontact = "https://example.invalid/a b"\n',
+        '[push]\nallow_test_host = "yes"\n',
+    ],
+)
+def test_bad_push_settings_are_refused(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ConfigError):
+        load_config(write(tmp_path, text))

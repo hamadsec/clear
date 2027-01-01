@@ -2323,6 +2323,80 @@
         "title": "ProposalView",
         "type": "object"
       },
+      "PushEndpoint": {
+        "additionalProperties": false,
+        "properties": {
+          "endpoint": {
+            "maxLength": 2048,
+            "title": "Endpoint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "endpoint"
+        ],
+        "title": "PushEndpoint",
+        "type": "object"
+      },
+      "PushKey": {
+        "properties": {
+          "public_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Public Key"
+          }
+        },
+        "required": [
+          "public_key"
+        ],
+        "title": "PushKey",
+        "type": "object"
+      },
+      "PushKeys": {
+        "properties": {
+          "auth": {
+            "maxLength": 100,
+            "title": "Auth",
+            "type": "string"
+          },
+          "p256dh": {
+            "maxLength": 200,
+            "title": "P256Dh",
+            "type": "string"
+          }
+        },
+        "required": [
+          "p256dh",
+          "auth"
+        ],
+        "title": "PushKeys",
+        "type": "object"
+      },
+      "PushSubscriptionIn": {
+        "description": "A phone's push subscription, as PushSubscription.toJSON() gives it.",
+        "properties": {
+          "endpoint": {
+            "maxLength": 2048,
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "keys": {
+            "$ref": "#/components/schemas/PushKeys"
+          }
+        },
+        "required": [
+          "endpoint",
+          "keys"
+        ],
+        "title": "PushSubscriptionIn",
+        "type": "object"
+      },
       "QueueIn": {
         "additionalProperties": false,
         "description": "Exactly one of: every held item (all), the held items of one import batch, the items\nthat failed or were rejected (failed), or the items with a promise or a date whose next\nactions are not proposed yet (actions, Phase 5).",
@@ -2969,7 +3043,7 @@
             ]
           },
           "reminders": {
-            "description": "\"on at HH:MM\", \"off\", \"no push key\" or \"no phone has turned them on\"",
+            "description": "\"on at HH:MM\", \"off\", \"no push key\", \"no phone has turned them on\" or \"the phone refused the last reminder\"",
             "title": "Reminders",
             "type": "string"
           },
@@ -4842,6 +4916,169 @@
           }
         },
         "summary": "Delete Proposal"
+      }
+    },
+    "/v1/push/key": {
+      "get": {
+        "description": "The public key the worker wrote at its start, for the page's PushManager.subscribe.",
+        "operationId": "get_push_key_v1_push_key_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushKey"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          }
+        },
+        "summary": "Get Push Key"
+      }
+    },
+    "/v1/push/subscriptions": {
+      "delete": {
+        "description": "This phone stops receiving reminders.",
+        "operationId": "delete_push_subscription_v1_push_subscriptions_delete",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushEndpoint"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Delete Push Subscription"
+      },
+      "post": {
+        "description": "A phone turns reminders on: its subscription, kept by endpoint (the same endpoint again\nreplaces its keys). Only the big push services' own https hosts (Review Focus 5).",
+        "operationId": "post_push_subscription_v1_push_subscriptions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushSubscriptionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Post Push Subscription"
+      }
+    },
+    "/v1/push/test": {
+      "post": {
+        "description": "A test message, on the owner's request: the worker sends it within one cycle. It is not\nthe daily message and does not count against it (FR-7.3).",
+        "operationId": "post_push_test_v1_push_test_post",
+        "responses": {
+          "202": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "summary": "Post Push Test"
       }
     },
     "/v1/runs": {

@@ -287,6 +287,17 @@ def for_item(
     return [views.view(a) for a in _rows(conn, "a.item_id = ?", (item_id,))]
 
 
+def open_actions(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Open actions that are shown: not withheld, no risk flag, no pending import (the daily
+    reminder's candidates, Phase 5 Task 5)."""
+    return _rows(conn, "a.state = 'open'")
+
+
+def deferred_past(a: sqlite3.Row, today: date) -> bool:
+    """Deferred to a day after `today`."""
+    return _deferred_past(a, today)
+
+
 # --- Today and work-through ------------------------------------------------------------------
 
 

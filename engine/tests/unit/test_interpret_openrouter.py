@@ -312,7 +312,9 @@ def test_only_openrouter_module_imports_httpx() -> None:
                 names = [node.module or ""]
             if any(n == "httpx" or n.startswith("httpx.") for n in names):
                 importers.append(path.relative_to(SRC).as_posix())
-    assert importers == ["interpret/openrouter.py"]
+    # The AI provider's client, and the push sender (Phase 5 Task 5), which only ever sends to
+    # the push services' own hosts (remind/push.py endpoint_allowed).
+    assert sorted(importers) == ["interpret/openrouter.py", "remind/push.py"]
 
 
 def test_embed_vectors_are_unit_length(env: Env) -> None:

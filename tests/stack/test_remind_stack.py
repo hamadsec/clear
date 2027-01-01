@@ -227,3 +227,21 @@ def test_capture_unaffected_while_the_reminder_runs(stack_with_stubs: PushStack)
     assert statuses and set(statuses) == {201}
     assert ps.pushes()[-1]["token_ok"]
     assert "topic" not in {k.lower() for k in ps.pushes()[-1]["headers"]}
+
+
+def test_service_worker_and_manifest_are_served_fresh(stack_with_stubs: PushStack) -> None:
+    """Caddy sends the service worker and the manifest with `Cache-Control: no-cache`, under
+    the same `default-src 'self'` policy as the page; the icons are there."""
+    with httpx.Client(base_url=stack_with_stubs.stack.base, timeout=30) as c:
+        for path in ("/sw.js", "/manifest.webmanifest"):
+            r = c.get(path)
+            assert r.status_code == 200, path
+            assert r.headers["cache-control"] == "no-cache", path
+            assert r.headers["content-security-policy"] == "default-src 'self'", path
+        assert "showNotification" in c.get("/sw.js").text
+        assert c.get("/manifest.webmanifest").json()["display"] == "standalone"
+        for icon in ("/icon-192.png", "/icon-512.png", "/apple-touch-icon.png"):
+            r = c.get(icon)
+            assert r.status_code == 200 and r.content.startswith(b"\x89PNG"), icon
+        page = c.get("/").text
+        assert 'rel="manifest"' in page and 'rel="apple-touch-icon"' in page

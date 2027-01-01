@@ -1,1 +1,1 @@
-"""The daily reminder (Phase 5): its two settings now; the push itself comes with Task 5."""
+"""The daily reminder (Phase 5): its settings, the VAPID key, one push, and the daily run."""

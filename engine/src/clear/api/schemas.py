@@ -211,7 +211,8 @@ class Status(BaseModel):
         description="whether every changed item has been through the action gate"
     )
     reminders: str = Field(
-        description='"on at HH:MM", "off", "no push key" or "no phone has turned them on"'
+        description='"on at HH:MM", "off", "no push key", "no phone has turned them on" or '
+        '"the phone refused the last reminder"'
     )
 
 
@@ -763,3 +764,28 @@ class ReminderSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     on: bool
     time: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$", description="HH:MM, local")
+
+
+class PushKey(BaseModel):
+    # The public half of the worker's push key, for PushManager.subscribe's
+    # applicationServerKey (base64url, the uncompressed P-256 point); null when there is none.
+    public_key: str | None
+
+
+class PushKeys(BaseModel):
+    model_config = ConfigDict(extra="ignore")  # a browser's subscription JSON, as it gives it
+    p256dh: str = Field(max_length=200)
+    auth: str = Field(max_length=100)
+
+
+class PushSubscriptionIn(BaseModel):
+    """A phone's push subscription, as PushSubscription.toJSON() gives it."""
+
+    model_config = ConfigDict(extra="ignore")  # expirationTime and the like are not kept
+    endpoint: str = Field(max_length=2048)
+    keys: PushKeys
+
+
+class PushEndpoint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    endpoint: str = Field(max_length=2048)

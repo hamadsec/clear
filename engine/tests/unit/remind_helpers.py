@@ -84,7 +84,7 @@ def verify_jwt(header: str, now: datetime, endpoint: str) -> dict[str, Any]:
     claims: dict[str, Any] = json.loads(b64d(body))
     url = httpx.URL(endpoint)
     assert claims["aud"] == f"{url.scheme}://{url.host}"
-    assert claims["exp"] <= (now + timedelta(hours=24)).timestamp()
+    assert now.timestamp() < claims["exp"] <= (now + timedelta(hours=24)).timestamp()
     assert claims["sub"].startswith(("mailto:", "https://"))
     return claims
 
@@ -103,6 +103,7 @@ class PushStub:
     devices: dict[str, Device] = field(default_factory=dict)
     answers: list[tuple[int, dict[str, str]]] = field(default_factory=list)
     default: int = 201
+    now: datetime | None = None  # the moment the test sends at; the real clock if None
     received: list[Received] = field(default_factory=list)
     calls: int = 0
 
@@ -114,7 +115,7 @@ class PushStub:
         self.calls += 1
         endpoint = str(request.url)
         device = self.devices[endpoint]
-        verify_jwt(request.headers["authorization"], datetime.now(UTC), endpoint)
+        verify_jwt(request.headers["authorization"], self.now or datetime.now(UTC), endpoint)
         assert request.headers["content-encoding"] == "aes128gcm"
         payload = json.loads(device.decrypt(request.content))
         self.received.append(Received(endpoint, dict(request.headers), payload))

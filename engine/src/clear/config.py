@@ -18,6 +18,13 @@ OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 # DNS search domain, so it is refused (Task 2 review M1).
 PLAIN_HTTP_HOSTS = frozenset({"openrouter-stub"})
 
+# The VAPID `sub` (RFC 8292): a contact for the push service, mailto: or https:. A self-hoster may
+# put their own mailto: here.
+PUSH_CONTACT = "https://github.com/hamadsec/clear"
+# The one push host reached over plain http, and only with `[push] allow_test_host = true`: the
+# stack tests' push stub, a Compose service on an internal network (tests/stack/push_stub.py).
+PUSH_TEST_HOSTS = frozenset({"push-stub"})
+
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
@@ -39,9 +46,16 @@ class Config:
     import_date_keys: tuple[str, ...] = ("date", "created")  # [import] date_keys
     import_sample_size: int = 100  # [import] sample_size
     interpret_base_url: str = OPENROUTER_BASE_URL  # [interpret] base_url, for tests
+    push_contact: str = PUSH_CONTACT  # [push] contact
+    push_allow_test_host: bool = False  # [push] allow_test_host, for the stack tests only
     # The worker's askline server (Phase 4 Task 3). Not a clear.toml setting: the address is
     # fixed by compose.yaml; tests point it at a server of their own.
     ask_url: str = "http://worker:8001"
+
+    @property
+    def push_plain_http_hosts(self) -> frozenset[str]:
+        """Push hosts reached over plain http: the test stub, only when the config allows it."""
+        return PUSH_TEST_HOSTS if self.push_allow_test_host else frozenset()
 
 
 # (section, key) -> Config field
@@ -57,6 +71,8 @@ _FIELDS: dict[tuple[str, str], str] = {
     ("import", "date_keys"): "import_date_keys",
     ("import", "sample_size"): "import_sample_size",
     ("interpret", "base_url"): "interpret_base_url",
+    ("push", "contact"): "push_contact",
+    ("push", "allow_test_host"): "push_allow_test_host",
 }
 _INT_FIELDS = {
     "max_upload_mb",
@@ -92,6 +108,10 @@ def _check_base_url(where: str, value: str) -> None:
 
 def _check(section: str, key: str, field: str, value: object) -> None:
     where = f"[{section}] {key}"
+    if field == "push_allow_test_host":
+        if not isinstance(value, bool):
+            raise ConfigError(f"{where} must be true or false")
+        return
     if field == "import_date_keys":
         ok = (
             isinstance(value, list)
@@ -131,6 +151,14 @@ def _check(section: str, key: str, field: str, value: object) -> None:
             raise ConfigError(f"{where} must be a 24-hour time written HH:MM, got {value!r}")
     elif field == "interpret_base_url":
         _check_base_url(where, value)
+    elif field == "push_contact":
+        ok = (value.startswith("mailto:") and len(value) > 8 and "@" in value) or (
+            value.startswith("https://") and len(value) > 8
+        )
+        if not ok or any(c.isspace() for c in value) or len(value) > 200:
+            raise ConfigError(
+                f"{where} must be a mailto: address or an https:// address, got {value!r}"
+            )
     elif field == "drill_weekday" and value not in WEEKDAYS:
         raise ConfigError(f"{where} must be a lower-case weekday name, got {value!r}")
 

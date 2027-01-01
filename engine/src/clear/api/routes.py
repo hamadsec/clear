@@ -66,6 +66,9 @@ from clear.api.schemas import (
     LastRun,
     Meta,
     ProposalReverted,
+    PushEndpoint,
+    PushKey,
+    PushSubscriptionIn,
     Queued,
     QueueIn,
     Quote,
@@ -134,6 +137,7 @@ from clear.interpret.settings import InterpretSettings, load_settings, save_sett
 from clear.interpret.spend import month_spent
 from clear.items import Item, ItemStore, Kind, kinds_of
 from clear.layers import Actor
+from clear.remind import daily, push
 from clear.remind import settings as reminder
 from clear.runs import last_run, runs_on_day, status
 from clear.search import entities
@@ -1544,3 +1548,70 @@ async def put_reminder_settings(body: ReminderSettings, db: Db, actor: Owner) ->
         return ReminderSettings(on=r.on, time=r.time)
 
     return await db.run(work)
+
+
+# --- the phone reminder (Phase 5 Task 5) -------------------------------------------------------
+# The api never sends and holds no push key: it keeps the phones' subscriptions and the owner's
+# request for a test message in ops; the worker sends. No endpoint is ever logged or audited.
+
+NOT_A_PUSH_SERVICE = "This push service is not one Clear sends to."
+
+
+@router.get("/push/key", response_model=PushKey, responses=_errors())
+async def get_push_key(db: Db, actor: Owner) -> PushKey:
+    """The public key the worker wrote at its start, for the page's PushManager.subscribe."""
+    return PushKey(public_key=await db.run(lambda: reminder.public_key(db.conn(Store.OPS))))
+
+
+@router.post(
+    "/push/subscriptions",
+    status_code=201,
+    response_class=Response,
+    responses=_errors(403, 422),
+)
+async def post_push_subscription(
+    request: Request, body: PushSubscriptionIn, db: Db, actor: Owner
+) -> Response:
+    """A phone turns reminders on: its subscription, kept by endpoint (the same endpoint again
+    replaces its keys). Only the big push services' own https hosts (Review Focus 5)."""
+    cfg = _cfg(request)
+    if not push.endpoint_allowed(body.endpoint, plain_http_hosts=cfg.push_plain_http_hosts):
+        raise ApiError(422, "invalid_request", NOT_A_PUSH_SERVICE)
+    if not push.keys_valid(body.keys.p256dh, body.keys.auth):
+        raise ApiError(422, "invalid_request", "This phone's push keys are not readable.")
+
+    def work() -> None:
+        db.audit().append(actor=actor.name, purpose="owner", op="push.subscribe")
+        ops = db.conn(Store.OPS)
+        push.subscribe(ops, body.endpoint, body.keys.p256dh, body.keys.auth, datetime.now(UTC))
+
+    await db.run(work)
+    return Response(status_code=201)
+
+
+@router.delete(
+    "/push/subscriptions", status_code=204, response_class=Response, responses=_errors(403, 422)
+)
+async def delete_push_subscription(body: PushEndpoint, db: Db, actor: Owner) -> Response:
+    """This phone stops receiving reminders."""
+
+    def work() -> None:
+        db.audit().append(actor=actor.name, purpose="owner", op="push.unsubscribe")
+        push.unsubscribe(db.conn(Store.OPS), body.endpoint)
+
+    await db.run(work)
+    return Response(status_code=204)
+
+
+@router.post("/push/test", status_code=202, response_class=Response, responses=_errors(403))
+async def post_push_test(request: Request, db: Db, actor: Owner) -> Response:
+    """A test message, on the owner's request: the worker sends it within one cycle. It is not
+    the daily message and does not count against it (FR-7.3)."""
+    tz = _cfg(request).timezone
+
+    def work() -> None:
+        db.audit().append(actor=actor.name, purpose="owner", op="push.test")
+        daily.want_test(db.conn(Store.OPS), _now(), tz)
+
+    await db.run(work)
+    return Response(status_code=202)

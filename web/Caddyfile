@@ -23,6 +23,11 @@
 		reverse_proxy api:8000
 	}
 
+	# The service worker and the manifest are checked again on each visit, so a new release
+	# reaches the phone at once.
+	@fresh path /sw.js /manifest.webmanifest
+	header @fresh Cache-Control no-cache
+
 	handle {
 		root * /srv
 		try_files {path} /index.html

@@ -85,7 +85,7 @@ def test_the_test_host_is_allowed_only_when_named() -> None:
 
 
 def test_send_carries_the_headers_a_push_service_needs(ops: sqlite3.Connection) -> None:
-    stub = PushStub()
+    stub = PushStub(now=NOW)
     device = stub.add(Device())
     key = ec.generate_private_key(ec.SECP256R1())
     with stub.client() as client:
@@ -104,7 +104,7 @@ def test_send_carries_the_headers_a_push_service_needs(ops: sqlite3.Connection) 
 
 
 def test_send_without_a_topic_has_no_topic_header(ops: sqlite3.Connection) -> None:
-    stub = PushStub()
+    stub = PushStub(now=NOW)
     device = stub.add(Device())
     key = ec.generate_private_key(ec.SECP256R1())
     with stub.client() as client:
@@ -134,7 +134,7 @@ def test_send_reads_the_answer(
     retry: bool,
     after: float | None,
 ) -> None:
-    stub = PushStub(answers=[(status, headers)])
+    stub = PushStub(now=NOW, answers=[(status, headers)])
     device = stub.add(Device())
     key = ec.generate_private_key(ec.SECP256R1())
     with stub.client() as client:
@@ -155,7 +155,7 @@ def test_a_network_failure_is_retryable_and_names_no_endpoint(ops: sqlite3.Conne
 def test_send_refuses_an_endpoint_off_the_list_and_a_large_payload(
     ops: sqlite3.Connection,
 ) -> None:
-    stub = PushStub()
+    stub = PushStub(now=NOW)
     key = ec.generate_private_key(ec.SECP256R1())
     inside = stub.add(Device(endpoint="https://10.0.0.1/made-up"))
     with stub.client() as client:

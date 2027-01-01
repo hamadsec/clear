@@ -44,7 +44,8 @@ jobs:
       # Exact licence strings, as pip-licenses prints them for the current dependency set.
       # No partial matching: a new or different string fails here and is added by hand.
       #   MIT family:       MIT, MIT License, MIT-0
-      #   BSD family:       BSD-2-Clause, BSD-3-Clause, Apache-2.0 OR BSD-2-Clause (dual, either is allowed)
+      #   BSD family:       BSD-2-Clause, BSD-3-Clause, Apache-2.0 OR BSD-2-Clause (dual, either is allowed),
+      #                     Apache-2.0 OR BSD-3-Clause (cryptography; dual, either is allowed)
       #   Apache family:    Apache-2.0
       #   PSF family:       PSF-2.0
       #   MPL family:       MPL-2.0, Mozilla Public License 2.0 (MPL 2.0) (certifi, pathspec; dev/transitive)
@@ -52,7 +53,7 @@ jobs:
       - name: Dependency licences
         run: >
           $RUN_DEV pip-licenses
-          --allow-only="MIT;MIT License;MIT-0;BSD-2-Clause;BSD-3-Clause;Apache-2.0;Apache-2.0 OR BSD-2-Clause;PSF-2.0;MPL-2.0;Mozilla Public License 2.0 (MPL 2.0);MIT License, Apache License, Version 2.0"
+          --allow-only="MIT;MIT License;MIT-0;BSD-2-Clause;BSD-3-Clause;Apache-2.0;Apache-2.0 OR BSD-2-Clause;Apache-2.0 OR BSD-3-Clause;PSF-2.0;MPL-2.0;Mozilla Public License 2.0 (MPL 2.0);MIT License, Apache License, Version 2.0"
 
       - name: gitleaks (full history)
         run: |

@@ -76,6 +76,7 @@ def run(
         (waits if waits is not None else []).append(seconds)
         return False
 
+    stub.now = now
     with stub.client() as client:
         return daily.run_daily(g.conn, ops or g.ops, g.db.audit, key, client, cfg, now, wait=wait)
 
@@ -246,7 +247,8 @@ def test_nfr_8_3_no_message_names_more_than_four(
     assert sorted(g.one(i)["id"] for i in marked) == sorted(named)
     (payload,) = stub.payloads()
     assert payload["body"] == (
-        "Some things in Clear are dated between Tuesday 5 January 2027 and Thursday 7 January 2027."
+        "Some things in Clear are dated between Tuesday 5 January 2027 and "
+        "Wednesday 6 January 2027."
     )
 
 
@@ -293,7 +295,21 @@ def test_reminders_off_or_no_key_send_nothing(
     tomorrow = AT_EIGHT + timedelta(days=1)
     assert run(g, None, stub, now=tomorrow) == "off"  # no push key
     assert stub.calls == 0
-    assert [n["outcome"] for n in notices(g.ops)] == ["off", "off"]
+    assert notices(g.ops) == []  # nothing recorded: turning it on later today still works
+    later_today = tomorrow + timedelta(hours=1)
+    assert run(g, key, stub, now=later_today) == "sent"
+
+
+def test_turned_on_after_its_time_passed_off_is_sent_within_the_window(
+    g: G, key: ec.EllipticCurvePrivateKey, stub: PushStub
+) -> None:
+    """Off at 08:00; at 09:00 the owner turns it on for 10:00: that day's message comes."""
+    dated(g, TODAY + timedelta(days=1))
+    g.cycle()
+    assert run(g, key, stub) == "off"
+    on(g.ops, "10:00")
+    assert run(g, key, stub, now=AT_EIGHT + timedelta(hours=1)) is None  # before its time
+    assert run(g, key, stub, now=AT_EIGHT + timedelta(hours=2)) == "sent"
 
 
 # --- what it says ------------------------------------------------------------------------------
@@ -459,6 +475,7 @@ def test_a_run_row_holds_counts_only(g: G, key: ec.EllipticCurvePrivateKey, stub
 def test_test_message_is_sent_on_request_only(
     g: G, key: ec.EllipticCurvePrivateKey, stub: PushStub
 ) -> None:
+    stub.now = AT_EIGHT
     with stub.client() as client:
         assert daily.run_tests(g.ops, key, client, CFG, AT_EIGHT) == 0
         assert stub.calls == 0

@@ -54,5 +54,10 @@ mypy_path = "src"
 module = ["sqlite_vec"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+# http-ece ships no type information; remind/push.py and the reminder tests are its only users.
+module = ["http_ece"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

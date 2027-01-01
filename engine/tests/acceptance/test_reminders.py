@@ -101,7 +101,7 @@ def test_the_test_host_is_allowed_only_when_the_config_says(client: TestClient, 
     assert client.post("/v1/push/subscriptions", json=stub).status_code == 201
 
 
-def test_push_routes_need_a_session_and_the_same_site(anon: TestClient, client: TestClient) -> None:
+def test_push_routes_need_a_session(anon: TestClient) -> None:
     for method, path in (
         ("GET", "/v1/push/key"),
         ("POST", "/v1/push/subscriptions"),
@@ -110,16 +110,22 @@ def test_push_routes_need_a_session_and_the_same_site(anon: TestClient, client: 
     ):
         r = anon.request(method, path)
         assert (r.status_code, r.json()["error"]["code"]) == (401, "not_signed_in"), path
-    r = client.post(
-        "/v1/push/subscriptions",
-        json=APPLE.subscription(),
-        headers={"Origin": "https://evil.example"},
-    )
-    assert (r.status_code, r.json()["error"]["code"]) == (403, "cross_site_request")
+
+
+def test_push_writes_are_refused_across_sites(client: TestClient, seed: Seed) -> None:
+    for method, path, body in (
+        ("POST", "/v1/push/subscriptions", APPLE.subscription()),
+        ("DELETE", "/v1/push/subscriptions", {"endpoint": APPLE.endpoint}),
+        ("POST", "/v1/push/test", None),
+    ):
+        r = client.request(method, path, json=body, headers={"Origin": "https://evil.example"})
+        assert (r.status_code, r.json()["error"]["code"]) == (403, "cross_site_request"), path
+    assert _subs(seed) == []
+    assert seed.g.ops.execute("SELECT count(*) FROM notice").fetchone()[0] == 0
 
 
 def test_test_message_is_sent_on_request_only(client: TestClient, seed: Seed) -> None:
-    stub = PushStub()
+    stub = PushStub(now=AT_EIGHT)
     stub.add(APPLE)
     assert client.post("/v1/push/subscriptions", json=APPLE.subscription()).status_code == 201
     key = ec.generate_private_key(ec.SECP256R1())
@@ -137,7 +143,7 @@ def test_test_message_is_sent_on_request_only(client: TestClient, seed: Seed) ->
 def test_nfr_8_6_off_means_nothing_sent_and_everything_else_works(
     client: TestClient, seed: Seed
 ) -> None:
-    stub = PushStub()
+    stub = PushStub(now=AT_EIGHT)
     stub.add(APPLE)
     _public_key(seed)
     assert client.post("/v1/push/subscriptions", json=APPLE.subscription()).status_code == 201
@@ -170,7 +176,7 @@ def test_no_key_means_reminders_off_and_status_says_so(client: TestClient, seed:
     assert client.post("/v1/push/subscriptions", json=APPLE.subscription()).status_code == 201
     assert client.get("/v1/push/key").json() == {"public_key": None}
     assert client.get("/v1/status").json()["reminders"] == "no push key"
-    stub = PushStub()
+    stub = PushStub(now=AT_EIGHT)
     stub.add(APPLE)
     bill(seed, 1, NOTICE)
     seed.cycle()

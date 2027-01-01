@@ -94,12 +94,13 @@ services:
       - audit:/data/audit
       - ops:/data/ops
       - *config
-    # Outbound to OpenRouter (Architecture 6.2), and askline, where it answers the api's
+    # Outbound to OpenRouter and the phones' push services (Architecture 6.2), and askline, where it answers the api's
     # questions on port 8001 with a token the api writes at each start. It joins neither the
     # api's inner network nor the edge.
     networks: [egress, askline]
-    # The OpenRouter keys: the worker alone holds them. An empty file means "no key".
-    secrets: [openrouter_key, openrouter_key_2]
+    # The OpenRouter keys and the push key that signs the daily reminder (Phase 5): the worker
+    # alone holds them. An empty file means "no key" (for the push key: reminders off).
+    secrets: [openrouter_key, openrouter_key_2, push_key]
     # Twice its own peak (a voice note at the 20 MiB send cap, 94 MB, once a sent file is
     # streamed) would be 192 MB; raised to 256 MB so the PDF reading child's 192 MiB cap fits
     # beside the about 60 MB the worker keeps, for heavier real PDFs (docs/measurements.md).
@@ -219,3 +220,6 @@ secrets:
     file: ${CLEAR_OPENROUTER_KEY_FILE:-./secrets/openrouter_key.txt}
   openrouter_key_2:
     file: ${CLEAR_OPENROUTER_KEY_2_FILE:-./secrets/openrouter_key_2.txt}
+  # Make it with: docker compose run --rm --no-deps -T worker python -m clear push new-key > secrets/push_key.pem
+  push_key:
+    file: ${CLEAR_PUSH_KEY_FILE:-./secrets/push_key.pem}

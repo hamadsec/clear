@@ -3,7 +3,8 @@
 Both prove they are alive with a heartbeat each cycle. The worker then reads and interprets new
 items (Phase 3, `clear.interpret.loop`) and brings the search index up to date (Phase 4,
 `clear.search.indexer`), gates proposed actions into the action space (Phase 5,
-`clear.actions.gate`), and answers the api's questions on askline (`clear.search.server`);
+`clear.actions.gate`), sends the owner's test message and the daily reminder (`clear.remind`),
+and answers the api's questions on askline (`clear.search.server`);
 the connector does no other work yet. The worker names the stores it
 uses one by one; it never iterates over all stores.
 """
@@ -18,6 +19,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from cryptography.hazmat.primitives.asymmetric import ec
+
 from clear import __version__
 from clear.actions import gate
 from clear.artifacts import ArtifactStore
@@ -28,6 +31,8 @@ from clear.interpret.loop import Worker
 from clear.interpret.openrouter import OpenRouter, Transport
 from clear.interpret.settings import InterpretSettings, load_settings
 from clear.migrate import SchemaMismatch, migrate, require_schema
+from clear.remind import daily, push, vapid
+from clear.remind import settings as reminder
 from clear.runs import beat, record_run
 from clear.search import indexer, server, vectors
 from clear.stores import Store, artifact_root, db_path
@@ -200,18 +205,63 @@ def _gate_safely(
         )
 
 
+def _push_key(ops: sqlite3.Connection, secrets: Path) -> ec.EllipticCurvePrivateKey | None:
+    """The push key, read once at the worker's start, and its public half written to ops for
+    the api (or removed when there is no key). A bad key file means reminders off, in one line
+    that never repeats the file."""
+    try:
+        key = vapid.load_key(secrets)
+    except vapid.BadKey as e:
+        print(f"Reminders are off: {e}.", file=sys.stderr)
+        key = None
+    try:
+        reminder.set_public_key(ops, None if key is None else vapid.public_key_b64(key))
+    except Exception as e:
+        print(
+            f"The push key's public half could not be recorded ({type(e).__name__}).",
+            file=sys.stderr,
+        )
+    return key
+
+
+def _remind_safely(
+    cfg: Config,
+    holdings: sqlite3.Connection,
+    ops: sqlite3.Connection,
+    audit: AuditLog,
+    key: ec.EllipticCurvePrivateKey | None,
+    client: push.Client,
+    *,
+    stop: threading.Event,
+) -> None:
+    """The owner's test message, then the daily reminder once its time has come (Phase 5 Task
+    5). It never ends the loop: a failure is one line, with no endpoint, tried next cycle."""
+    try:
+        now = datetime.now(UTC)
+        daily.run_tests(ops, key, client, cfg, now, wait=stop.wait)
+        if not stop.is_set():
+            daily.run_daily(holdings, ops, audit, key, client, cfg, now, wait=stop.wait)
+    except Exception as e:
+        print(
+            f"The reminder step stopped early ({type(e).__name__}); trying again next cycle.",
+            file=sys.stderr,
+        )
+
+
 def run_worker(
     cfg: Config,
     *,
     stop: threading.Event,
     transport: Transport | None = None,
     secrets: Path = Path("/run/secrets"),
+    push_transport: push.Transport | None = None,
 ) -> None:
-    """Each cycle: a heartbeat, then interpretation (`Worker.cycle`), the index pass and the
-    action gate.
-    `transport` and `secrets` are for tests; production passes neither. Holdings is opened
-    read-write (read-only in Phase 1): readings, proposals and facts are written there. The
-    index is opened read-write, with sqlite-vec loaded, for the whole loop."""
+    """Each cycle: a heartbeat, then interpretation (`Worker.cycle`), the index pass, the
+    action gate and the reminder step.
+    `transport`, `secrets` and `push_transport` are for tests; production passes none.
+    Holdings is opened read-write (read-only in Phase 1): readings, proposals and facts are
+    written there. The index is opened read-write, with sqlite-vec loaded, for the whole loop.
+    The push key is read once, at the start."""
     for store in (Store.HOLDINGS, Store.INDEX, Store.AUDIT, Store.OPS):
         check_filesystem(db_path(cfg, store).parent)
     holdings = _open_writable(cfg, Store.HOLDINGS)
@@ -226,6 +276,8 @@ def run_worker(
                     vectors.load(index)
                     vectors.ensure_table(index)
                     audit = AuditLog(audit_conn, "worker")
+                    push_key = _push_key(ops, secrets)
+                    push_client = push.new_client(push_transport)
                     worker = Worker(
                         cfg,
                         holdings,
@@ -252,6 +304,10 @@ def run_worker(
                             )
                         if not stop.is_set():
                             _gate_safely(cfg, holdings, ops, audit, stop=stop)
+                        if not stop.is_set():
+                            _remind_safely(
+                                cfg, holdings, ops, audit, push_key, push_client, stop=stop
+                            )
 
                     # The askline server (Phase 4 Task 3): its own thread and connections,
                     # stopped with the loop.
@@ -266,11 +322,14 @@ def run_worker(
                         name="clear-askline",
                         daemon=True,
                     ).start()
-                    _beat_safely(ops, cfg, "worker")
-                    one_cycle()
-                    while not stop.wait(cfg.cycle_seconds):
+                    try:
                         _beat_safely(ops, cfg, "worker")
                         one_cycle()
+                        while not stop.wait(cfg.cycle_seconds):
+                            _beat_safely(ops, cfg, "worker")
+                            one_cycle()
+                    finally:
+                        push_client.close()
                 finally:
                     index.close()
             finally:

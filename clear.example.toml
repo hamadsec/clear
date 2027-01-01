@@ -38,3 +38,8 @@
 # Where model calls are sent. For tests only: leave it as it is. Clear accepts only an
 # https:// address; plain http:// only to the test stub, openrouter-stub.
 # base_url = "https://openrouter.ai/api/v1"
+
+[push]
+# Who the phone push services may contact about Clear's daily reminder (the VAPID "sub"):
+# an https:// address or your own mailto: address. Sent with each reminder.
+# contact = "https://github.com/hamadsec/clear"
