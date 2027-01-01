@@ -1,0 +1,23 @@
+{
+  "note": "Made-up Urdu kind cases (FR-18.16), as en.json.",
+  "cases": [
+    {"id": "ur-gated-jab", "evidence": {"quote": "جب رپورٹ آئے تو ڈاکٹر کو فون کرو", "action": "ڈاکٹر کو فون کرو", "language": "ur"},
+     "expect": {"kind": null, "rule": "gated", "enters": "waiting_gate"}},
+    {"id": "ur-just-know-power-cut", "evidence": {"quote": "بجلی 20.1.2027 کو بند رہے گی", "due_on": "2027-01-20", "set_by_other": true, "language": "ur"},
+     "expect": {"kind": "just_know", "rule": "just_know", "enters": "external"}},
+    {"id": "ur-waiting-rent", "evidence": {"quote": "احمد کرایہ بھیجے گا", "owed_by": "other", "other_party": "احمد", "language": "ur"},
+     "expect": {"kind": "waiting_on", "rule": "waiting_on", "enters": "proposal"}},
+    {"id": "ur-decide-car", "evidence": {"quote": "فیصلہ کرو کہ نئی گاڑی لینی ہے", "action": "گاڑی کا فیصلہ کرو", "language": "ur"},
+     "expect": {"kind": "decide", "rule": "decide", "enters": "proposal"}},
+    {"id": "ur-must-do-gas-bill", "evidence": {"quote": "گیس کا بل 25.1.2027 تک ادا کریں ورنہ جرمانہ", "action": "بل ادا کریں", "due_on": "2027-01-25", "consequence": "جرمانہ", "set_by_other": true, "language": "ur"},
+     "expect": {"kind": "must_do", "rule": "must_do", "enters": "external"}},
+    {"id": "ur-errand-call", "evidence": {"quote": "امی کو فون کرو", "action": "امی کو فون کرو", "language": "ur"},
+     "expect": {"kind": "errand", "rule": "errand", "enters": "proposal"}},
+    {"id": "ur-good-for-me-walk", "evidence": {"quote": "ہفتے کو سیر کے لیے جاؤ", "action": "سیر کے لیے جاؤ", "trigger": "ہفتے کو", "trigger_on": "2027-01-09", "language": "ur"},
+     "expect": {"kind": "good_for_me", "rule": "good_for_me", "enters": "proposal"}},
+    {"id": "ur-wish-mountains", "evidence": {"quote": "کبھی پہاڑوں پر جانا ہے", "action": "پہاڑوں پر جاؤ", "language": "ur"},
+     "expect": {"kind": null, "rule": "wish", "enters": "wish"}},
+    {"id": "ur-fallback-form", "evidence": {"quote": "فارم 3.2.2027 تک جمع کرانا ہے", "action": "فارم جمع کراؤ", "due_on": "2027-02-03", "language": "ur"},
+     "expect": {"kind": "must_do", "rule": "fallback", "enters": "proposal"}}
+  ]
+}

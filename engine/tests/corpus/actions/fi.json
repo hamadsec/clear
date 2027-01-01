@@ -1,0 +1,31 @@
+{
+  "note": "Made-up Finnish kind cases (FR-18.16), as en.json.",
+  "cases": [
+    {"id": "fi-gated-kun", "evidence": {"quote": "Kun remontti on valmis, tilaa siivous", "action": "tilaa siivous", "language": "fi"},
+     "expect": {"kind": null, "rule": "gated", "enters": "waiting_gate"}},
+    {"id": "fi-gated-sitten-kun", "evidence": {"quote": "Sitten kun pankki vastaa, allekirjoita lainapaperit", "action": "allekirjoita lainapaperit", "language": "fi"},
+     "expect": {"kind": null, "rule": "gated", "enters": "waiting_gate"}},
+    {"id": "fi-just-know-bins", "evidence": {"quote": "Jätehuolto tyhjentää astiat 12.1.2027", "due_on": "2027-01-12", "set_by_other": true, "language": "fi"},
+     "expect": {"kind": "just_know", "rule": "just_know", "enters": "external"}},
+    {"id": "fi-just-know-holiday", "evidence": {"quote": "Loma 1.7.2027 - 14.7.2027", "due_on": "2027-07-01", "language": "fi"},
+     "expect": {"kind": "just_know", "rule": "just_know", "enters": "proposal"}},
+    {"id": "fi-waiting-drill", "evidence": {"quote": "Mikko tuo porakoneen takaisin ensi viikolla", "owed_by": "other", "other_party": "Mikko", "language": "fi"},
+     "expect": {"kind": "waiting_on", "rule": "waiting_on", "enters": "proposal"}},
+    {"id": "fi-decide-dog", "evidence": {"quote": "Päätä, otetaanko koira", "action": "päätä koirasta", "language": "fi"},
+     "expect": {"kind": "decide", "rule": "decide", "enters": "proposal"}},
+    {"id": "fi-decide-contract", "evidence": {"quote": "Valitse sähkösopimus: kiinteä tai pörssi", "action": "valitse sopimus", "options": ["kiinteä", "pörssi"], "language": "fi"},
+     "expect": {"kind": "decide", "rule": "decide", "enters": "proposal"}},
+    {"id": "fi-must-do-bill", "evidence": {"quote": "Sähkölasku, eräpäivä 15.1.2027, muistutusmaksu 5 €", "action": "maksa sähkölasku", "due_on": "2027-01-15", "consequence": "muistutusmaksu 5 €", "set_by_other": true, "language": "fi"},
+     "expect": {"kind": "must_do", "rule": "must_do", "enters": "external"}},
+    {"id": "fi-errand-gift", "evidence": {"quote": "Osta lahja Ainolle", "action": "osta lahja", "language": "fi"},
+     "expect": {"kind": "errand", "rule": "errand", "enters": "proposal"}},
+    {"id": "fi-errand-books", "evidence": {"quote": "Palauta kirjat kirjastoon", "action": "palauta kirjat", "language": "fi"},
+     "expect": {"kind": "errand", "rule": "errand", "enters": "proposal"}},
+    {"id": "fi-good-for-me-stretching", "evidence": {"quote": "Aloita venyttely maanantaina", "action": "venyttele", "trigger": "maanantaina", "trigger_on": "2027-01-11", "language": "fi"},
+     "expect": {"kind": "good_for_me", "rule": "good_for_me", "enters": "proposal"}},
+    {"id": "fi-wish-spanish", "evidence": {"quote": "Haluaisin oppia espanjaa", "action": "opiskele espanjaa", "language": "fi"},
+     "expect": {"kind": null, "rule": "wish", "enters": "wish"}},
+    {"id": "fi-fallback-tax", "evidence": {"quote": "Veroilmoitus viimeistään 12.5.2027", "action": "tee veroilmoitus", "due_on": "2027-05-12", "set_by_other": true, "language": "fi"},
+     "expect": {"kind": "must_do", "rule": "fallback", "enters": "external"}}
+  ]
+}
