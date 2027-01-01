@@ -11,10 +11,9 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from clear.actions.gate import GateReport
-
 from clear.actions import gate, store
-from clear.db import open_db
+from clear.actions.gate import GateReport
+from clear.db import open_db, write_tx
 from clear.interpret.apply import revert_proposal
 from clear.interpret.points import parse_proposal
 from clear.interpret.schemas import DeriveProposal
@@ -104,6 +103,14 @@ class G:
         """Apply a derive/2 proposal; `again` supersedes the item's earlier one (a reinterpret)."""
         got, pid = self.db.apply(item_id, p2(*ops), source=text, supersede_before=again)
         assert got == "applied", got
+        # As the worker's loop leaves it: the item's interpretation is done.
+        with write_tx(self.conn):
+            self.conn.execute(
+                "INSERT INTO interpret_state (item_id, status, updated_at) VALUES (?, 'done', ?) "
+                "ON CONFLICT (item_id) DO UPDATE SET status = 'done', version = version + 1, "
+                "updated_at = excluded.updated_at",
+                (item_id, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")),
+            )
         return pid
 
     def revert(self, proposal_id: str) -> None:

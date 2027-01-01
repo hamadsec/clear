@@ -1324,6 +1324,87 @@ def _index_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> N
     rb.add_argument("--yes", action="store_true", help="go ahead when it costs over $0.05")
 
 
+def _actions_status() -> int:
+    from clear.actions.gate import gate_status
+    from clear.runs import last_run
+
+    cfg = load_config()
+    holdings = _store(cfg, Store.HOLDINGS, readonly=True)
+    try:
+        ops = _store(cfg, Store.OPS, readonly=True)
+        try:
+            state = gate_status(holdings, ops)
+            run = last_run(ops, "worker", "actions")
+        finally:
+            ops.close()
+    finally:
+        holdings.close()
+    # Words only: no count of actions or items anywhere (FR-20.34).
+    print("Actions: " + ("up to date" if state == "up_to_date" else "catching up"))
+    if run is not None:
+        print(f"  Last gate run: {run['started_at']}")
+    return 0
+
+
+def _actions_recheck() -> int:
+    from datetime import UTC, datetime
+
+    from clear.actions.gate import recheck_all
+    from clear.audit import AuditLog
+
+    cfg = load_config()
+    holdings = _store(cfg, Store.HOLDINGS)
+    try:
+        ops = _store(cfg, Store.OPS)
+        try:
+            audit_conn = _store(cfg, Store.AUDIT)
+            try:
+                recheck_all(
+                    holdings,
+                    ops,
+                    AuditLog(audit_conn, "worker"),
+                    datetime.now(UTC),
+                    cfg.timezone,
+                )
+            finally:
+                audit_conn.close()
+        finally:
+            ops.close()
+    finally:
+        holdings.close()
+    print("Every action was checked again against what its items now say.")
+    return 0
+
+
+def _actions(args: argparse.Namespace) -> int:
+    import sqlite3
+
+    from clear.db import StoreBusy, is_busy
+
+    try:
+        if args.action == "status":
+            return _actions_status()
+        return _actions_recheck()
+    except (_Refused, SchemaMismatch, UnsafeFilesystem) as err:
+        print(" ".join(str(err).split()), file=sys.stderr)
+        return 2
+    except sqlite3.OperationalError as err:
+        busy = isinstance(err, StoreBusy) or is_busy(err)
+        said = "Clear's database is busy; try again in a minute." if busy else None
+        print(said or f"The actions command failed: {type(err).__name__}.", file=sys.stderr)
+        return 1
+    except Exception as err:
+        print(f"The actions command failed: {type(err).__name__}.", file=sys.stderr)
+        return 1
+
+
+def _actions_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    ac = sub.add_parser("actions", help="(worker) see and steer the action gate (Phase 5)")
+    actions = ac.add_subparsers(dest="action", required=True)
+    actions.add_parser("status", help="whether the gate is up to date, and its last run")
+    actions.add_parser("recheck", help="check every action again now (the worker does it daily)")
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="clear")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1341,6 +1422,7 @@ def main(argv: list[str]) -> int:
     _import_parser(sub)
     _interpret_parser(sub)
     _index_parser(sub)
+    _actions_parser(sub)
     args = parser.parse_args(argv)
     if args.command == "version":
         print(__version__)
@@ -1368,6 +1450,8 @@ def main(argv: list[str]) -> int:
         return _interpret(args)
     elif args.command == "index":
         return _index(args)
+    elif args.command == "actions":
+        return _actions(args)
     return 0
 
 

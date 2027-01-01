@@ -2,7 +2,8 @@
 
 Both prove they are alive with a heartbeat each cycle. The worker then reads and interprets new
 items (Phase 3, `clear.interpret.loop`) and brings the search index up to date (Phase 4,
-`clear.search.indexer`), and answers the api's questions on askline (`clear.search.server`);
+`clear.search.indexer`), gates proposed actions into the action space (Phase 5,
+`clear.actions.gate`), and answers the api's questions on askline (`clear.search.server`);
 the connector does no other work yet. The worker names the stores it
 uses one by one; it never iterates over all stores.
 """
@@ -15,8 +16,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from clear import __version__
+from clear.actions import gate
 from clear.artifacts import ArtifactStore
 from clear.audit import AuditLog
 from clear.config import Config
@@ -154,6 +157,49 @@ def _index_safely(
         )
 
 
+def _gate_safely(
+    cfg: Config,
+    holdings: sqlite3.Connection,
+    ops: sqlite3.Connection,
+    audit: AuditLog,
+    *,
+    stop: threading.Event,
+) -> None:
+    """The gate after the index pass (Phase 5 Task 3): cycles until nothing is left or a
+    cycle's time has passed, then the recheck once per local day. One run row when it did
+    anything, counts only. It never ends the loop: a failure is one line, tried next cycle."""
+    started = datetime.now(UTC)
+    deadline = time.monotonic() + cfg.cycle_seconds
+    totals = {"items": 0, "created": 0, "updated": 0, "withdrawn": 0, "left": 0, "late": 0}
+    did = False
+
+    def add(report: gate.GateReport) -> None:
+        nonlocal did
+        did = did or report.did_anything()
+        for name in ("items", "created", "updated", "withdrawn", "left"):
+            totals[name] += getattr(report, name)
+        totals["late"] = report.late
+
+    try:
+        while not stop.is_set():
+            report = gate.gate_cycle(holdings, ops, audit, datetime.now(UTC), cfg.timezone)
+            add(report)
+            if report.items == 0 or time.monotonic() >= deadline:
+                break
+        now = datetime.now(UTC)
+        today = now.astimezone(ZoneInfo(cfg.timezone)).date().isoformat()
+        if not stop.is_set() and gate.rechecked_on(ops) != today:
+            add(gate.recheck_all(holdings, ops, audit, now, cfg.timezone))
+        if did:
+            with record_run(ops, "worker", "actions", started=started) as run:
+                run.result("ok", **totals)
+    except Exception as e:
+        print(
+            f"The action gate stopped early ({type(e).__name__}); trying again next cycle.",
+            file=sys.stderr,
+        )
+
+
 def run_worker(
     cfg: Config,
     *,
@@ -161,7 +207,8 @@ def run_worker(
     transport: Transport | None = None,
     secrets: Path = Path("/run/secrets"),
 ) -> None:
-    """Each cycle: a heartbeat, then interpretation (`Worker.cycle`), then the index pass.
+    """Each cycle: a heartbeat, then interpretation (`Worker.cycle`), the index pass and the
+    action gate.
     `transport` and `secrets` are for tests; production passes neither. Holdings is opened
     read-write (read-only in Phase 1): readings, proposals and facts are written there. The
     index is opened read-write, with sqlite-vec loaded, for the whole loop."""
@@ -203,6 +250,8 @@ def run_worker(
                                 transport=transport,
                                 secrets=secrets,
                             )
+                        if not stop.is_set():
+                            _gate_safely(cfg, holdings, ops, audit, stop=stop)
 
                     # The askline server (Phase 4 Task 3): its own thread and connections,
                     # stopped with the loop.

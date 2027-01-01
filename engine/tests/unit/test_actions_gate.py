@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 import clear.__main__ as cli
+import clear.interpret.apply as apply_mod
 from clear import loops
 from clear.actions import gate, store
 from clear.api.app import start_stores
@@ -56,12 +57,12 @@ def g(apply_db: Db, tmp_path: Path) -> Iterator[G]:  # noqa: F811
     got.ops.close()
 
 
-def passport(g: G) -> str:
+def passport(g: G, step: str = "renew the passport") -> str:
     return g.note(
         PASSPORT,
         act(
             "Renew the passport by 1.3.2027",
-            action="renew the passport",
+            action=step,
             due_on="2027-03-01",
             consequence="the trip is off",
         ),
@@ -132,7 +133,7 @@ def test_fr_18_2_derived_own_commitment_enters_as_a_proposal(g: G) -> None:
 def test_fr_18_3_dated_deadline_set_by_someone_else_enters_on_its_own(g: G) -> None:
     item = g.note(BILL, *bill_ops())
     # The same bill with the day only in its quote and no date fact: a proposal (addition 4).
-    unbacked = g.note(BILL, bill_ops()[1])
+    unbacked = g.note(BILL, bill_ops(action="maksa toinen lasku")[1])
     g.cycle()
     a = g.one(item)
     assert (a["state"], a["kind"], a["promoted_by"]) == ("open", "must_do", "external_rule")
@@ -201,7 +202,11 @@ def test_fr_18_13_waiting_on_records_who_and_since(g: G) -> None:
     g.cycle()
     view = store.get(g.conn, g.one(item)["id"], TODAY)
     assert view is not None
-    assert (view.kind, view.other_party, view.since) == ("waiting_on", "Anna", "2026-12-01")
+    assert (view.kind, view.other_party, view.since) == (
+        "waiting_on",
+        "Anna",
+        "2026-12-01T10:00:00Z",
+    )
 
 
 def test_fr_18_4_same_obligation_in_two_items_is_one_action(g: G) -> None:
@@ -425,13 +430,13 @@ def test_nfr_9_3_gate_reads_only_changed_items(g: G, monkeypatch: pytest.MonkeyP
             )
             g.conn.execute(
                 "INSERT INTO proposal (id, item_id, vocabulary, model, created_at, status, body) "
-                "VALUES (?, ?, 'derive/2', 'm', '2027-01-04T08:00:00.000000Z', 'applied', '{}')",
+                "VALUES (?, ?, 'derive/2', 'm', '2026-12-01T08:00:00.000000Z', 'applied', '{}')",
                 (new_id(), item_id),
             )
     first = g.cycle(limit=2000)
     assert first.items == 1000
     reads = {"n": 0}
-    real = gate.current_action_proposals
+    real = apply_mod.current_action_proposals
 
     def counted(conn: sqlite3.Connection, item_id: str) -> list[sqlite3.Row]:
         reads["n"] += 1
@@ -449,7 +454,7 @@ def test_nfr_9_3_gate_reads_only_changed_items(g: G, monkeypatch: pytest.MonkeyP
 
 
 def test_gate_cycle_takes_at_most_limit_items_and_continues(g: G) -> None:
-    items = [passport(g) for _ in range(5)]
+    items = [passport(g, f"made-up step {n}") for n in range(5)]
     assert g.cycle(limit=2).items == 2
     assert g.cycle(limit=2).items == 2
     assert g.cycle(limit=2).items == 1

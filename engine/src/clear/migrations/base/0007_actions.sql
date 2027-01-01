@@ -26,3 +26,34 @@ CREATE INDEX proposed_action_by_item ON proposed_action(item_id);
 CREATE INDEX proposed_action_by_proposal ON proposed_action(proposal_id);
 -- The key a cascaded delete of a reading follows (as fact_by_reading).
 CREATE INDEX proposed_action_by_reading ON proposed_action(reading_id);
+-- Part 2, Task 3: the action space (FR-18). The gate writes only its own columns (the proposal
+-- it rests on, the kind by rule, the rule and its words, the dates) and the state while the
+-- owner has not decided; the owner's columns are written only by the api (Review Focus 2).
+CREATE TABLE action (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES item(id) ON DELETE CASCADE,
+  key TEXT NOT NULL UNIQUE,            -- sha256 of item id and the folded quote: survives re-derivation
+  proposed_action_id TEXT,             -- the current proposal it rests on; NULL once that is gone
+  kind TEXT NOT NULL CHECK (kind IN ('must_do','good_for_me','decide','errand','waiting_on','just_know')),
+  rule TEXT NOT NULL, rule_words TEXT NOT NULL,      -- FR-18.20 / FR-20.6: rule id, JSON list of words
+  source_version TEXT NOT NULL,        -- the proposal id the kind was derived from (FR-18.17, stored only)
+  state TEXT NOT NULL CHECK (state IN ('proposed','open','waiting_gate','wish','closed','withheld','left')),
+  promoted_by TEXT CHECK (promoted_by IN ('external_rule','owner')),
+  due_on TEXT, ends_on TEXT, trigger_on TEXT,       -- local days, copied from the proposal by the gate
+  -- the owner's, written only by the api:
+  kind_override TEXT CHECK (kind_override IN ('must_do','good_for_me','decide','errand','waiting_on','just_know')),
+  next_action TEXT, trigger TEXT, owner_trigger_on TEXT,   -- replaced or accepted; NULL: as proposed
+  next_state TEXT NOT NULL CHECK (next_state IN ('proposed','accepted','replaced')),
+  deferred_to TEXT,                    -- YYYY-MM-DD: returns that day (FR-7.6, FR-20.15)
+  outcome TEXT CHECK (outcome IN ('done','dropped','rejected')), reason TEXT, closed_at TEXT,
+  notified_on TEXT,                    -- local day it was named in a daily message (NFR-8.4)
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX action_by_item ON action(item_id);
+CREATE INDEX action_by_state_due ON action(state, due_on);
+CREATE TABLE action_source (           -- FR-18.4: the same obligation found in another item
+  action_id TEXT NOT NULL REFERENCES action(id) ON DELETE CASCADE,
+  item_id TEXT NOT NULL REFERENCES item(id) ON DELETE CASCADE,
+  PRIMARY KEY (action_id, item_id)) STRICT;
+-- The key a cascaded delete of an item follows (every cascading key is indexed).
+CREATE INDEX action_source_by_item ON action_source(item_id);

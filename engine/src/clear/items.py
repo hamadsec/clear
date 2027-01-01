@@ -337,6 +337,14 @@ class ItemStore:
                 digest = row["artifact_digest"]
                 # A locked text's words go with it, in the same transaction (a no-op elsewhere).
                 forget_locked_text(self.conn, item_id)
+                # The item's actions and their sources go with it by cascade. Another item that
+                # held the same obligation as a source (FR-18.4) is marked changed, so the gate
+                # gives it its own action at its next cycle instead of losing it.
+                self.conn.execute(
+                    "UPDATE interpret_state SET updated_at = ? WHERE item_id IN (SELECT s.item_id "
+                    "FROM action_source s JOIN action a ON a.id = s.action_id WHERE a.item_id = ?)",
+                    (datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), item_id),
+                )
                 self.conn.execute("DELETE FROM item WHERE id = ?", (item_id,))
                 _change(
                     self.conn, actor=actor.name, op="item.retract", item_id=item_id, digest=digest

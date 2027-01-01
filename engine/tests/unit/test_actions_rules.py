@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+from clear.actions import rules
 from clear.actions.rules import (
     KIND_WORDS,
     RULE_WORDS,
@@ -22,8 +24,6 @@ from clear.actions.rules import (
     classify,
     external,
 )
-
-from clear.actions import rules
 
 CORPUS = Path(__file__).resolve().parents[1] / "corpus" / "actions"
 DEFAULTS: dict[str, Any] = {
