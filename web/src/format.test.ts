@@ -245,3 +245,82 @@ test("facts group in a fixed order and show their quotes", () => {
   expect(factQuote(fact({ reading_id: "r1", span_start: 8, span_end: 15 }), null, [reading])).toBe("reading");
   expect(factQuote(fact({ span_start: 50, span_end: 60 }), text, [])).toBeNull();
 });
+
+// --- review of 0.4.3 (I1, I2, I3 and Minors) -------------------------------------------------
+
+function detailRows(src: string): [string, string][] {
+  const d = parseNote(src).find((b) => b.t === "details") as Extract<Block, { t: "details" }> | undefined;
+  return d ? d.rows.map((r) => [r.key, words(r.value)]) : [];
+}
+
+test("I1: front matter keeps Unicode keys, nested keys, block scalars, comments and other lines", () => {
+  const src =
+    "---\npäivä: maanantai\nمصنف: علی\nmeta:\n  source: web\n  tags: [a, b]\ndesc: |\n  line one\n  line two\n# a made-up comment\njust words\n---\nbody";
+  const rows = detailRows(src);
+  expect(rows).toContainEqual(["päivä", "maanantai"]);
+  expect(rows).toContainEqual(["مصنف", "علی"]);
+  expect(rows).toContainEqual(["meta", "source: web\ntags: [a, b]"]);
+  expect(rows).toContainEqual(["desc", "|\nline one\nline two"]);
+  expect(rows).toContainEqual(["", "# a made-up comment"]);
+  expect(rows).toContainEqual(["", "just words"]);
+  leavesMatchSource(parseNote(src), src);
+});
+
+test("I1: rule, one line, rule is not front matter: the line is kept", () => {
+  const b = parseNote("---\nImportant made-up words here\n---\nbody");
+  expect(b.some((x) => x.t === "details")).toBe(false);
+  const all = b.map((x) => ("kids" in x ? words(x.kids) : "")).join(" ");
+  expect(all).toContain("Important made-up words here");
+  expect(all).toContain("body");
+});
+
+test("I2: a backtick line with a backtick after the mark is inline code, not a fence", () => {
+  const b = parseNote("Run this:\n\n```npm install clear```\n\nThen the rest.\n\n# Heading");
+  expect(b.map((x) => x.t)).toEqual(["para", "para", "para", "heading"]);
+  const code = (b[1] as { kids: Inline[] }).kids.find((p) => p.t === "code");
+  expect(code).toMatchObject({ text: "npm install clear" });
+});
+
+test("I2: a real fence keeps its info string", () => {
+  const src = "```python made-up label\nprint(1)\n```";
+  const b = parseNote(src);
+  expect(b[0]).toMatchObject({ t: "code" });
+  const c = b[0] as Extract<Block, { t: "code" }>;
+  expect(c.info?.s).toBe("python made-up label");
+  expect(c.lines.map((l) => l.s)).toEqual(["print(1)"]);
+  leavesMatchSource(b, src);
+});
+
+const quick = (label: string, f: () => unknown, limit = 1500) => {
+  const a = performance.now();
+  f();
+  const ms = performance.now() - a;
+  expect(ms, `${label} took ${Math.round(ms)} ms`).toBeLessThan(limit);
+};
+
+test("I3: a hostile 100 KB line and a 5 MB note parse in bounded time", () => {
+  const n = 100_000;
+  quick("em", () => parseNote("*a ".repeat(n / 3)));
+  quick("strong", () => parseNote("**a ".repeat(n / 4)));
+  quick("tilde", () => parseNote("~~a ".repeat(n / 4)));
+  quick("highlight", () => parseNote("==a ".repeat(n / 4)));
+  quick("backtick", () => parseNote("` ".repeat(n / 2)));
+  quick("bracket", () => parseNote("[a".repeat(n / 2)));
+  quick("wiki", () => parseNote("[[".repeat(n / 2)));
+  quick("loose list", () => parseNote("- a\n\n".repeat(20000)));
+  quick("5 MB note", () => parseNote("Some **bold** text and a [link](https://x.org) here.\n".repeat(100_000)), 5000);
+});
+
+test("Minor 1: runs of delimiter characters stay as they are", () => {
+  for (const run of ["=====", "*****", "~~~~~ x", "a ===== b"]) {
+    expect(words((parseNote(run)[0] as { kids: Inline[] }).kids)).toBe(run);
+  }
+  expect(words((parseNote("***bold***")[0] as { kids: Inline[] }).kids)).toBe("bold");
+});
+
+test("Minor 7: a URL inside a link label is not a second link", () => {
+  const kids = (parseNote("[https://a.example](https://b.example)")[0] as { kids: Inline[] }).kids;
+  const link = kids.find((p) => p.t === "link") as Extract<Inline, { t: "link" }>;
+  expect(link.url).toBe("https://b.example");
+  expect(link.kids.some((p) => p.t === "link")).toBe(false);
+});

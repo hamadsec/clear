@@ -195,3 +195,33 @@ test("a row wider than the header keeps its cells, under an empty column header"
   const short = renderToStaticMarkup(<Content text={"a,b,c\n1"} mediaType="text/csv" mark={null} />);
   expect(short.match(/<td/g)?.length).toBe(3);
 });
+
+test("I2: a fence's info string is shown as a label", () => {
+  const out = html("```python made-up label\nprint(1)\n```");
+  expect(out).toContain("python made-up label");
+});
+
+test("Minor 6: every unsafe scheme is inert and no remote picture is fetched", () => {
+  const vectors = [
+    "[a](JaVaScRiPt:alert(1))",
+    "[a](data:text/html,x)",
+    "[a](vbscript:x)",
+    "[a](//evil.example)",
+    "[a](&#106;avascript:x)",
+    "[a]( javascript:x)",
+    "[a](\u0001https://x.example)",
+    "[a](<javascript:x>)",
+    "<javascript:alert(1)>",
+    "[a](https:evil.example)",
+  ];
+  for (const v of vectors) {
+    const out = html(v);
+    expect(out, v).not.toMatch(/<a /);
+  }
+  const pic = html("![](https://tracker.example/p.gif?id=1) ![alt](https://tracker.example/q.png)");
+  expect(pic).not.toContain("<img");
+});
+
+test("Minor 11: an embed with alt text also names its file", () => {
+  expect(html("![my made-up alt](folder/pic.png)")).toContain("picture: my made-up alt (pic.png, not in Clear)");
+});

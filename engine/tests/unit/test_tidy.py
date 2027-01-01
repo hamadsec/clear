@@ -237,3 +237,63 @@ def test_no_preview_when_nothing_follows_the_title() -> None:
 def test_urdu_and_finnish_previews() -> None:
     assert tidy("# عنوان\nیہ **خیالی** متن ہے").preview == "یہ خیالی متن ہے"
     assert tidy("# Otsikko\nTämä on _keksitty_ teksti").preview == "Tämä on keksitty teksti"
+
+
+# --- review of 0.4.3 (I3 and Minors) -----------------------------------------------------------
+
+
+def _quick(label: str, limit: float, **kw: object) -> Display:
+    import time
+
+    a = time.perf_counter()
+    got = tidy(**kw)  # type: ignore[arg-type]
+    took = time.perf_counter() - a
+    assert took < limit, f"{label} took {took:.2f} s"
+    return got
+
+
+@pytest.mark.parametrize(
+    ("label", "text", "media"),
+    [
+        ("strong", "**a " * 25_000, MD),
+        ("code", "``a " * 25_000, MD),
+        ("strike", "~~a " * 25_000, MD),
+        ("highlight", "==a " * 25_000, MD),
+        ("script in markdown", "<script " * 12_500, MD),
+        ("brackets", "[a](" * 25_000, MD),
+        ("script in html", "<script " * 12_500, "text/html"),
+        ("comment in html", "<!--" * 25_000, "text/html"),
+    ],
+)
+def test_i3_a_hostile_100_kb_line_is_tidied_in_bounded_time(label: str, text: str, media: str) -> None:
+    got = _quick(label, 1.0, text=text, media_type=media, file_name="made-up.html")
+    assert len(got.title) <= TITLE_CHARS
+
+
+def test_i3_a_5_mb_note_is_tidied_in_bounded_time() -> None:
+    text = "# Made-up head\n" + "Some **bold** text [l](https://x.example) here\n" * 130_000
+    got = _quick("5 MB", 1.0, text=text)
+    assert got.title == "Made-up head"
+    assert got.preview is not None and got.preview.startswith("Some bold text l here")
+
+
+def test_i3_a_heading_deep_in_a_long_note_is_still_the_title() -> None:
+    text = "first line\n" + "filler words\n" * 50_000 + "## Made-up late heading\nafter it"
+    got = _quick("late heading", 1.0, text=text)
+    assert (got.title, got.preview) == ("Made-up late heading", "after it")
+
+
+def test_minor_3_control_and_bidi_override_characters_are_dropped() -> None:
+    assert clean_line("\x00\x01\x02abc\x7f") == "abc"
+    assert clean_line("\u202egnp.exe\u202c made-up") == "gnp.exe made-up"
+    assert clean_line("a\u200db\u200cc") == "a\u200db\u200cc"  # ZWJ and ZWNJ stay
+
+
+def test_minor_4_an_emoji_only_note_keeps_its_emoji_as_title() -> None:
+    assert title("👨‍👩‍👧 🎉", media_type=PLAIN) == "👨‍👩‍👧 🎉"
+
+
+def test_minor_10_html_without_a_file_name_is_titled_from_its_title_tag() -> None:
+    page = "<html><title>Made-up T</title><body><p>Hello</p><script>x()</script></body>"
+    got = tidy(page, media_type="text/html")
+    assert (got.title, got.preview) == ("Made-up T", "Hello")

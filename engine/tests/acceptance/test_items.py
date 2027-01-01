@@ -239,7 +239,7 @@ def test_item_titles_from_text_file_name_or_reading(
     assert (one["title"], one["preview"]) == ("Made-up reading line one", "line two")
 
 
-def test_tidy_title_and_preview_from_markdown_with_front_matter(client: TestClient) -> None:
+def test_fr_8_1_tidy_title_and_preview_leave_the_original_untouched(client: TestClient) -> None:
     text = "---\nauthor: made-up\n---\n# Made-up **Plan**\n\n- [ ] call [[Made-up Person]]\n"
     got = client.post("/v1/captures", data={"text": text}).json()
     assert (got["title"], got["preview"]) == ("Made-up Plan", "call Made-up Person")
@@ -248,7 +248,7 @@ def test_tidy_title_and_preview_from_markdown_with_front_matter(client: TestClie
     assert one["pictures"] == []
 
 
-def test_a_locked_item_is_tidied_from_its_own_store(client: TestClient) -> None:
+def test_fr_19_5_a_locked_item_is_tidied_from_its_own_store(client: TestClient) -> None:
     got = client.post(
         "/v1/captures", data={"text": "# Made-up _locked_ title\nsecret words", "locked": "true"}
     ).json()
@@ -260,7 +260,7 @@ def test_a_locked_item_is_tidied_from_its_own_store(client: TestClient) -> None:
     )
 
 
-def test_a_note_names_the_pictures_clear_holds(
+def test_fr_20_3_a_note_names_the_pictures_clear_holds(
     client: TestClient, cfg: Config, tmp_path: Path
 ) -> None:
     src = tmp_path / "source"
