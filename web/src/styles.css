@@ -774,3 +774,10 @@ a.button {
 .day-list {
   margin-top: 1rem;
 }
+
+/* A link on a line of its own is a 44 px target, like a button (browser check, Task 6). */
+.line-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}

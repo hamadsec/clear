@@ -10,5 +10,7 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    // CSS as written, so a test can read styles.css (the 44 px rule in pages.test.ts).
+    css: true,
   },
 });

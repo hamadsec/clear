@@ -170,7 +170,9 @@ export default function ItemView({ id, onSignIn }: { id: string; onSignIn: () =>
           {acts && <ItemActions actions={acts} />}
           {acts && acts.some((a) => a.state !== "closed" && a.state !== "left") && (
             <p>
-              <a href={href({ page: "work" })}>Go through them one at a time</a>
+              <a className="line-link" href={href({ page: "work" })}>
+                Go through them one at a time
+              </a>
             </p>
           )}
         </section>

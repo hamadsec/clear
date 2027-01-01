@@ -152,7 +152,9 @@ export default function WorkThrough({ after, onSignIn }: { after?: string; onSig
       )}
       {action === null && (
         <p>
-          <a href={href({ page: "today" })}>Back to Today</a>
+          <a className="line-link" href={href({ page: "today" })}>
+            Back to Today
+          </a>
         </p>
       )}
       {action && (
@@ -208,7 +210,7 @@ export default function WorkThrough({ after, onSignIn }: { after?: string; onSig
             <dd dir="auto">{action.why}</dd>
           </dl>
           <p>
-            <a href={href({ page: "item", id: action.item.id })}>
+            <a className="line-link" href={href({ page: "item", id: action.item.id })}>
               Open the item: <span dir="auto">{rowTitle(action.item)}</span>
             </a>
           </p>
@@ -222,7 +224,7 @@ export default function WorkThrough({ after, onSignIn }: { after?: string; onSig
             </div>
           )}
           {panel !== null && (
-            <form onSubmit={confirm} className="panel">
+            <form onSubmit={confirm} className="panel" noValidate>
               {panel === "replace" && (
                 <>
                   <label htmlFor="step">The next step, in your words</label>
@@ -274,7 +276,9 @@ export default function WorkThrough({ after, onSignIn }: { after?: string; onSig
             </form>
           )}
           <p>
-            <a href={href({ page: "work", after: action.id })}>Skip for now</a>
+            <a className="line-link" href={href({ page: "work", after: action.id })}>
+              Skip for now
+            </a>
           </p>
         </article>
       )}
