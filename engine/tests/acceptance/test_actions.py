@@ -319,7 +319,14 @@ def _integer_fields(schema: dict[str, Any]) -> set[str]:
 def test_fr_20_34_no_route_returns_a_count_of_open_actions(client: TestClient, seed: Seed) -> None:
     spec = create_app(Config()).openapi()
     names: set[str] = set()
-    for out in ("TodayOut", "CalendarOut", "ActionOut", "ActionPage", "ReminderSettings"):
+    for out in (
+        "TodayOut",
+        "CalendarOut",
+        "ActionOut",
+        "ActionPage",
+        "ItemActions",
+        "ReminderSettings",
+    ):
         _schemas(spec, out, names)
     fields = {
         f for n in names - {"ItemOut"} for f in _integer_fields(spec["components"]["schemas"][n])
@@ -416,6 +423,7 @@ def test_con_3_8_action_routes_need_a_session(anon: TestClient) -> None:
         ("GET", "/v1/actions/next"),
         ("GET", "/v1/actions?kind=errand"),
         ("GET", "/v1/actions/x"),
+        ("GET", "/v1/items/x/actions"),
         ("POST", "/v1/actions/x/decision"),
         ("GET", "/v1/calendar"),
         ("GET", "/v1/settings/reminder"),
@@ -451,3 +459,33 @@ def test_decisions_are_refused_across_sites(client: TestClient, seed: Seed) -> N
     )
     assert (r.status_code, r.json()["error"]["code"]) == (403, "cross_site_request")
     assert action_of(seed, item)["state"] == "open"
+
+
+def test_fr_18_11_an_items_actions_show_on_it_with_state_and_why(
+    client: TestClient, seed: Seed, audit_rows: Callable[[], list[dict[str, Any]]]
+) -> None:
+    item = bill(seed, 1, NOTICE)
+    other = errand(seed)
+    seed.cycle()
+    a = action_of(seed, item)
+    r = client.get(f"/v1/items/{item}/actions")
+    assert r.status_code == 200
+    assert [(x["id"], x["state"]) for x in r.json()["actions"]] == [(a["id"], "open")]
+    assert r.json()["actions"][0]["why"]
+    assert decide(client, a["id"], "drop", reason="made-up: paid already").status_code == 200
+    # A closed action stays visible on its item, with its reason (FR-18.6, FR-18.11).
+    closed = client.get(f"/v1/items/{item}/actions").json()["actions"]
+    assert [(x["state"], x["reason"]) for x in closed] == [("closed", "made-up: paid already")]
+    assert [x["item"]["id"] for x in client.get(f"/v1/items/{other}/actions").json()["actions"]] == [
+        other
+    ]
+    assert client.get("/v1/items/0190a0b0-0000-7000-8000-00000000ffff/actions").status_code == 404
+    reads = [row for row in audit_rows() if row["op"] == "action.read" and row["item_id"] == item]
+    assert reads
+    with write_tx(seed.g.conn):
+        seed.g.conn.execute(
+            "INSERT INTO item_flag (item_id, kind, source, at) "
+            "VALUES (?, 'risk', 'word_list', '2027-01-05T09:00:00Z')",
+            (other,),
+        )
+    assert client.get(f"/v1/items/{other}/actions").json()["actions"] == []
