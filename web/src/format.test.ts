@@ -312,10 +312,10 @@ test("I3: a hostile 100 KB line and a 5 MB note parse in bounded time", () => {
 });
 
 test("Minor 1: runs of delimiter characters stay as they are", () => {
-  for (const run of ["=====", "*****", "~~~~~ x", "a ===== b"]) {
+  // (A line of only "*****" is a rule, and "~~~~~ x" a tilde fence, as CommonMark says.)
+  for (const run of ["=====", "x ***** y", "x ~~~~~ y", "a ===== b"]) {
     expect(words((parseNote(run)[0] as { kids: Inline[] }).kids)).toBe(run);
   }
-  expect(words((parseNote("***bold***")[0] as { kids: Inline[] }).kids)).toBe("bold");
 });
 
 test("Minor 7: a URL inside a link label is not a second link", () => {

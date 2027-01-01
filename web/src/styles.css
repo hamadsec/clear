@@ -617,3 +617,10 @@ h2 {
 .exactly {
   margin: 1.5rem 0 1rem;
 }
+
+/* A code block's info string (its language or label), kept and shown (review I2). */
+.code-info {
+  margin: 0.5rem 0 -0.25rem;
+  color: var(--muted);
+  font-size: 0.9em;
+}

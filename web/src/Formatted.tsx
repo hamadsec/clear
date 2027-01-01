@@ -58,7 +58,7 @@ function inlines(parts: Inline[], ctx: Ctx): ReactNode[] {
         const what = PICTURE.test(p.file) ? "picture" : "file";
         return (
           <span key={k} className="embed-note">
-            {what}: {p.name} (not in Clear)
+            {what}: {p.name === p.file ? `${p.name} (not in Clear)` : `${p.name} (${p.file}, not in Clear)`}
           </span>
         );
       }
@@ -165,7 +165,13 @@ function block(b: Block, key: number, ctx: Ctx): ReactNode {
       );
     case "code":
       return (
-        <pre key={key} className="tidy-code" dir="ltr">
+        <div key={key}>
+          {b.info && (
+            <p className="code-info" dir="auto">
+              {leaf(b.info.s, b.info.at, ctx.mark, 0)}
+            </p>
+          )}
+          <pre className="tidy-code" dir="ltr">
           <code>
             {b.lines.map((l, n) => (
               <span key={n}>
@@ -174,7 +180,8 @@ function block(b: Block, key: number, ctx: Ctx): ReactNode {
               </span>
             ))}
           </code>
-        </pre>
+          </pre>
+        </div>
       );
     case "table":
       return (

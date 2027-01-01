@@ -265,7 +265,9 @@ def _quick(label: str, limit: float, **kw: object) -> Display:
         ("comment in html", "<!--" * 25_000, "text/html"),
     ],
 )
-def test_i3_a_hostile_100_kb_line_is_tidied_in_bounded_time(label: str, text: str, media: str) -> None:
+def test_i3_a_hostile_100_kb_line_is_tidied_in_bounded_time(
+    label: str, text: str, media: str
+) -> None:
     got = _quick(label, 1.0, text=text, media_type=media, file_name="made-up.html")
     assert len(got.title) <= TITLE_CHARS
 
@@ -297,3 +299,9 @@ def test_minor_10_html_without_a_file_name_is_titled_from_its_title_tag() -> Non
     page = "<html><title>Made-up T</title><body><p>Hello</p><script>x()</script></body>"
     got = tidy(page, media_type="text/html")
     assert (got.title, got.preview) == ("Made-up T", "Hello")
+
+
+def test_i1_a_rule_a_line_and_a_rule_is_not_front_matter() -> None:
+    got = tidy("---\nImportant made-up words here\n---\nbody")
+    assert (got.title, got.preview) == ("Important made-up words here", "body")
+    assert title("---\npäivä: maanantai\n---\nMade-up body") == "Made-up body"

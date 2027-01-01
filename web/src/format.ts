@@ -25,7 +25,7 @@ export type Block =
   | { t: "para"; kids: Inline[] }
   | { t: "list"; ordered: boolean; start: number; items: ListItem[] }
   | { t: "quote"; label: string | null; blocks: Block[] }
-  | { t: "code"; lines: Line[] }
+  | { t: "code"; info: Line | null; lines: Line[] }
   | { t: "table"; head: Inline[][]; align: Align[]; rows: Inline[][][] }
   | { t: "rule" }
   | { t: "details"; rows: { key: string; value: Inline[] }[] };
@@ -50,8 +50,12 @@ function basename(path: string): string {
 
 /** A markdown link or image at `i` (s[i] is "["): its label and its destination, parentheses
  * in the destination balanced. null when it is not one. */
-function linkAt(s: string, i: number): { label: string; url: string; urlAt: number; end: number } | null {
-  const close = s.indexOf("]", i + 1);
+function linkAt(
+  s: string,
+  i: number,
+  next: (token: string, from: number) => number,
+): { label: string; url: string; urlAt: number; end: number } | null {
+  const close = next("]", i + 1);
   if (close === -1 || s[close + 1] !== "(") return null;
   let k = close + 2;
   while (s[k] === " ") k += 1;
@@ -60,6 +64,7 @@ function linkAt(s: string, i: number): { label: string; url: string; urlAt: numb
   const urlAt = k;
   let depth = 0;
   for (; k < s.length; k++) {
+    if (k - urlAt > WINDOW) return null; // no destination is this long: not a link
     const ch = s[k];
     if (angle ? ch === ">" : /\s/.test(ch)) break;
     if (ch === "(") depth += 1;
@@ -75,9 +80,35 @@ function linkAt(s: string, i: number): { label: string; url: string; urlAt: numb
   return { label: s.slice(i + 1, close), url, urlAt, end: k + tail[0].length };
 }
 
-/** Inline parts of `s`, which starts at `at` in the source. */
-export function inline(s: string, at: number): Inline[] {
+/** How far a link's destination may run. */
+const WINDOW = 2000;
+/** A line longer than this is shown as plain text: formatting it is not worth freezing the
+ * page on a hostile or machine-made line (review I3). */
+export const LONG_LINE = 10_000;
+
+/** Inline parts of `s`, which starts at `at` in the source. Inside a link's label (`label`)
+ * nothing becomes a second link or an embed. Every search for a closing mark is remembered, so
+ * a line full of marks that never close is read once, not once per mark (review I3). */
+export function inline(s: string, at: number, label = false): Inline[] {
+  if (s.length > LONG_LINE) return s ? [{ t: "text", text: s, at }] : [];
   const out: Inline[] = [];
+  // The nearest `token` at or after `from`. An answer covers every later `from` up to it, and
+  // "none" covers every later `from`, so each token is searched for about once.
+  const found = new Map<string, { from: number; at: number }>();
+  const next = (token: string, from: number): number => {
+    const m = found.get(token);
+    if (m && from >= m.from && (m.at === -1 || m.at >= from)) return m.at;
+    const hit = s.indexOf(token, from);
+    found.set(token, { from, at: hit });
+    return hit;
+  };
+  // The same for a valid closer of a delimiter: whether a place can close depends only on the
+  // place, so the nearest valid one after `from` is reused in the same way.
+  const closers = new Map<string, { from: number; at: number }>();
+  const closes = (d: string, close: number) =>
+    !/\s/.test(s[close - 1]) &&
+    (d.length === 2 || s[close + 1] !== d) &&
+    !(d[0] === "_" && word(s[close + d.length]));
   let plain = 0; // where the pending plain text starts
   let i = 0;
   const flush = (end: number) => {
@@ -93,18 +124,19 @@ export function inline(s: string, at: number): Inline[] {
     const from = i + d.length;
     if (from >= s.length || /\s/.test(s[from])) return false;
     if (d[0] === "_" && word(s[i - 1])) return false;
-    let close = s.indexOf(d, from);
-    while (close !== -1) {
-      const ok =
-        close > from &&
-        !/\s/.test(s[close - 1]) &&
-        (d.length === 2 || s[close + 1] !== d) &&
-        !(d[0] === "_" && word(s[close + d.length]));
-      if (ok) break;
-      close = s.indexOf(d, close + 1);
+    const m = closers.get(d);
+    let close: number;
+    if (m && from + 1 >= m.from && (m.at === -1 || m.at >= from + 1)) close = m.at;
+    else {
+      close = next(d, from + 1);
+      while (close !== -1 && !closes(d, close)) close = next(d, close + 1);
+      closers.set(d, { from: from + 1, at: close });
     }
     if (close === -1) return false;
-    emit({ t, kids: inline(s.slice(from, close), at + from) }, close + d.length);
+    const inner = s.slice(from, close);
+    // Only delimiter characters inside ("=====") is not emphasis: the marks stay as text.
+    if (![...inner].some((ch) => ch !== d[0])) return false;
+    emit({ t, kids: inline(inner, at + from, label) }, close + d.length);
     return true;
   };
 
@@ -119,7 +151,8 @@ export function inline(s: string, at: number): Inline[] {
     }
     if (c === "`") {
       const run = /^`+/.exec(rest)![0];
-      const close = s.indexOf(run, i + run.length);
+      let close = next(run, i + run.length);
+      while (close !== -1 && s[close + run.length] === "`") close = next(run, close + run.length + 1);
       if (close !== -1 && s[close + run.length] !== "`") {
         emit({ t: "code", text: s.slice(i + run.length, close), at: at + i + run.length }, close + run.length);
         continue;
@@ -127,16 +160,16 @@ export function inline(s: string, at: number): Inline[] {
       i += run.length;
       continue;
     }
-    if (rest.startsWith("![[")) {
-      const close = s.indexOf("]]", i + 3);
+    if (!label && rest.startsWith("![[")) {
+      const close = next("]]", i + 3);
       if (close !== -1) {
         const file = basename(s.slice(i + 3, close));
         emit({ t: "embed", name: file, file }, close + 2);
         continue;
       }
     }
-    if (rest.startsWith("![")) {
-      const m = linkAt(s, i + 1);
+    if (!label && rest.startsWith("![")) {
+      const m = linkAt(s, i + 1, next);
       if (m) {
         const file = basename(m.url);
         emit({ t: "embed", name: m.label.trim() || file, file }, m.end);
@@ -144,7 +177,7 @@ export function inline(s: string, at: number): Inline[] {
       }
     }
     if (rest.startsWith("[[")) {
-      const close = s.indexOf("]]", i + 2);
+      const close = next("]]", i + 2);
       if (close !== -1) {
         const inner = s.slice(i + 2, close);
         const bar = inner.indexOf("|");
@@ -158,15 +191,15 @@ export function inline(s: string, at: number): Inline[] {
         continue;
       }
     }
-    if (c === "[") {
-      const m = linkAt(s, i);
+    if (!label && c === "[") {
+      const m = linkAt(s, i, next);
       if (m && m.label.trim() !== "") {
-        const kids = inline(m.label, at + i + 1);
+        const kids = inline(m.label, at + i + 1, true);
         emit({ t: "link", kids, url: m.url, at: at + m.urlAt, safe: SAFE_URL.test(m.url) }, m.end);
         continue;
       }
     }
-    if (c === "<") {
+    if (c === "<" && !label) {
       const auto = /^<(https?:\/\/[^\s<>]+)>/i.exec(rest);
       if (auto) {
         const url = auto[1];
@@ -179,11 +212,20 @@ export function inline(s: string, at: number): Inline[] {
         continue;
       }
     }
-    if ((c === "h" || c === "H") && !word(s[i - 1])) {
+    if (!label && (c === "h" || c === "H") && !word(s[i - 1])) {
       const m = /^https?:\/\/[^\s<>()[\]"']+/i.exec(rest);
       if (m) {
         const url = m[0].replace(/[.,;:!?]+$/, "");
         emit({ t: "link", kids: [{ t: "text", text: url, at: at + i }], url, at: at + i, safe: true }, i + url.length);
+        continue;
+      }
+    }
+    if ("*_~=".includes(c)) {
+      // A run of three or more of one mark that ends at a space or the line's end ("=====",
+      // "*****") is a divider or an underline, not emphasis: it stays as text.
+      const run = /^([*_~=])\1*/.exec(rest)![0].length;
+      if (run >= 3 && (i + run >= s.length || /\s/.test(s[i + run]))) {
+        i += run;
         continue;
       }
     }
@@ -199,7 +241,15 @@ export function inline(s: string, at: number): Inline[] {
 
 // --- blocks ------------------------------------------------------------------------------------
 
-const FENCE = /^\s{0,3}(`{3,}|~{3,})/;
+const FENCE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
+
+/** A fence line, or null. A backtick fence whose info string holds a backtick is not a fence
+ * (CommonMark 4.5): "```npm install```" is a code span in a paragraph. */
+function fenceAt(s: string): RegExpExecArray | null {
+  const m = FENCE.exec(s);
+  if (m && m[1][0] === "`" && m[2].includes("`")) return null;
+  return m;
+}
 const HEADING = /^(\s{0,3}#{1,6})(?:[ \t]+|$)/;
 const RULE = /^\s{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const QUOTE = /^\s{0,3}>[ \t]?/;
@@ -260,7 +310,7 @@ function isTableStart(lines: Line[], i: number): boolean {
 
 function startsBlock(lines: Line[], i: number): boolean {
   const s = lines[i].s;
-  return FENCE.test(s) || HEADING.test(s) || RULE.test(s) || QUOTE.test(s) || BULLET.test(s) || isTableStart(lines, i);
+  return fenceAt(s) !== null || HEADING.test(s) || RULE.test(s) || QUOTE.test(s) || BULLET.test(s) || isTableStart(lines, i);
 }
 
 /** A table row's cells: split on pipes, but not on an escaped one or one inside [[…]]. */
@@ -324,22 +374,39 @@ function paraKids(lines: Line[]): Inline[] {
   return kids;
 }
 
+const KEY = /^([\p{L}_][\p{L}\p{N}_ .-]*?)\s*:(?:\s+|$)(.*)$/u;
+
+/** Front matter as a Details list. Every line is kept (FR-20.3): `key: value` rows (any
+ * script), `  - item` lines joined to their key, other indented lines (nested keys, block
+ * scalars) added to the row above on their own line, and anything else (a comment, stray
+ * words) as a row with no key. A block with no `key:` line at all is not front matter: a note
+ * that starts with a rule, a line and a rule keeps that line as text. */
 function frontMatter(lines: Line[]): { block: Block; next: number } | null {
-  if (lines.length < 2 || lines[0].s.replace(/^﻿/, "").trimEnd() !== "---") return null;
+  if (lines.length < 2 || lines[0].s.replace(/^\ufeff/, "").trimEnd() !== "---") return null;
   const end = lines.findIndex((l, n) => n > 0 && /^(---|\.\.\.)\s*$/.test(l.s));
   if (end === -1) return null;
+  const body = lines.slice(1, end);
+  if (!body.some((l) => KEY.test(l.s))) return null;
   const rows: { key: string; value: Inline[] }[] = [];
-  for (const l of lines.slice(1, end)) {
+  for (const l of body) {
+    if (blank(l)) continue;
+    const last = rows.length > 0 ? rows[rows.length - 1] : null;
     const item = /^\s+-\s+(.*)$/.exec(l.s);
-    if (item && rows.length > 0) {
-      const last = rows[rows.length - 1];
+    if (item && last && last.key !== "") {
       const v = unquote(item[1], l.at + l.s.length - item[1].length);
       if (last.value.length > 0) last.value.push({ t: "text", text: ", ", at: -1 });
       last.value.push(...v);
       continue;
     }
-    const kv = /^([A-Za-z_][\w .-]*?)\s*:(?:\s+|$)(.*)$/.exec(l.s);
+    if (/^\s/.test(l.s) && last) {
+      const text = l.s.trim();
+      if (last.value.length > 0) last.value.push({ t: "br" });
+      last.value.push({ t: "text", text, at: l.at + l.s.indexOf(text) });
+      continue;
+    }
+    const kv = KEY.exec(l.s);
     if (kv) rows.push({ key: kv[1], value: unquote(kv[2], l.at + l.s.length - kv[2].length) });
+    else rows.push({ key: "", value: [{ t: "text", text: l.s.trimEnd(), at: l.at }] });
   }
   return { block: { t: "details", rows }, next: end + 1 };
 }
@@ -361,9 +428,12 @@ function blocks(lines: Line[]): Block[] {
       i += 1;
       continue;
     }
-    const fence = FENCE.exec(l.s);
+    const fence = fenceAt(l.s);
     if (fence) {
       const mark = fence[1];
+      // The info string (a language, a label) is kept and shown, never dropped.
+      const infoText = fence[2].trim();
+      const info = infoText ? { s: infoText, at: l.at + l.s.indexOf(infoText, l.s.indexOf(mark) + mark.length) } : null;
       const body: Line[] = [];
       const ind = indentOf(l.s);
       i += 1;
@@ -372,7 +442,7 @@ function blocks(lines: Line[]): Block[] {
         i += 1;
       }
       i += 1; // the closing fence, or the end
-      out.push({ t: "code", lines: body });
+      out.push({ t: "code", info, lines: body });
       continue;
     }
     const heading = HEADING.exec(l.s);
@@ -447,7 +517,9 @@ function blocks(lines: Line[]): Block[] {
         while (i < lines.length) {
           const next = lines[i];
           if (blank(next)) {
-            const after = lines.slice(i + 1).find((x) => !blank(x));
+            let ahead = i + 1;
+            while (ahead < lines.length && blank(lines[ahead])) ahead += 1;
+            const after = lines[ahead];
             if (after && indentOf(after.s) >= col) {
               body.push(next);
               i += 1;
