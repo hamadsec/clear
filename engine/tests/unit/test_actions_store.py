@@ -34,7 +34,9 @@ def g(apply_db: Db, tmp_path: Path) -> Iterator[G]:  # noqa: F811
 
 
 def early_bill(g: G) -> str:
-    return g.note(
+    """An external bill due 1 January, seen by the gate before that day: it entered on its own,
+    and on TODAY it is late (review I3: one first seen late would be a proposal)."""
+    item = g.note(
         EARLY_BILL,
         date_fact("1.1.2027", "2027-01-01"),
         act(
@@ -46,6 +48,8 @@ def early_bill(g: G) -> str:
             language="fi",
         ),
     )
+    g.cycle(now=datetime(2026, 12, 31, 9, 0, tzinfo=UTC))
+    return item
 
 
 def works(g: G) -> str:

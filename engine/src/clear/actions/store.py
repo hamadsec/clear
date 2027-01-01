@@ -347,11 +347,16 @@ def today_view(
     opened = [a for a in rows if a["state"] == "open" and wanted(a)]
     first = [a for a in late + dated if a in opened]
     first += [a for a in opened if a not in first]
+    # A proposal whose last day has passed (an old bill read late) waits on its item and in the
+    # work-through; it never fills Today (review I3).
+    proposals = [a for a in proposals if (_day(a["ends_on"] or a["due_on"]) or today) >= today]
     chosen = first + proposals
     views = _Views(conn, today, tz)
     shown = [views.view(a) for a in chosen[:TODAY_MAX]]
     lead = next((v for v in shown if v.state == "open"), None)
-    if lead is None:
+    if lead is None and shown:
+        line = "Clear has something for you to look at."  # proposals only (review M1)
+    elif lead is None:
         words = _NUMBER_WORDS.get(notice_days, str(notice_days))
         line = f"Nothing is due in the next {words} days."
     elif lead.due_on:
@@ -404,11 +409,14 @@ def calendar(
     days: dict[date, list[ActionView]] = {}
     undated = False
     for a in _rows(conn, "a.state IN ('open', 'proposed')"):
-        start = _day(a["deferred_to"]) or _day(a["due_on"])
+        # A deferral counts while its day has not passed; then the due day again (review M5).
+        deferred = _day(a["deferred_to"])
+        deferred = deferred if deferred is not None and deferred >= today else None
+        start = deferred or _day(a["due_on"])
         if start is None:
             undated = True
             continue
-        end = _day(a["ends_on"]) if a["deferred_to"] is None else None
+        end = _day(a["ends_on"]) if deferred is None else None
         end = end if end is not None and end >= start else start
         view: ActionView | None = None
         d = max(start, first)

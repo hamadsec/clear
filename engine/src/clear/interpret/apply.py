@@ -1113,6 +1113,21 @@ def current_action_proposals(conn: sqlite3.Connection, item_id: str) -> list[sql
     ).fetchall()
 
 
+def proposed_actions_by_id(conn: sqlite3.Connection, ids: list[str]) -> dict[str, sqlite3.Row]:
+    """Proposed actions by id, whatever their proposal's state (superseded ones included;
+    reverted ones are gone). Only for the gate, to know a re-derivation's action as the same
+    obligation in other words (Phase 5 review I2); every other read uses
+    `current_action_proposals`."""
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    rows = conn.execute(
+        f"SELECT * FROM proposed_action WHERE id IN ({marks})",  # noqa: S608 - placeholders
+        ids,
+    ).fetchall()
+    return {str(r["id"]): r for r in rows}
+
+
 def items_with_commitment_or_date(conn: sqlite3.Connection) -> set[str]:
     """The visible items with a current commitment or date fact: those whose next actions
     could be proposed (Phase 5, D1). Read only."""

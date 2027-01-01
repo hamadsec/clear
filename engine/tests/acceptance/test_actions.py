@@ -132,6 +132,7 @@ def test_fr_7_4_today_shows_only_dated_or_requested(client: TestClient, seed: Se
 
 def test_fr_7_8_work_through_gives_one_at_a_time(client: TestClient, seed: Seed) -> None:
     late = bill(seed, 1, date(2027, 1, 2))
+    seed.cycle(date(2027, 1, 1))  # seen before its day: it entered on its own (review I3)
     due = bill(seed, 2, FAR)
     proposal = passport(seed)
     seed.cycle()

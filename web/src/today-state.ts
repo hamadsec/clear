@@ -80,7 +80,7 @@ export function quoteLabel(a: ActionOut): string {
 const STATE_WORDS: Record<ActionOut["state"], string> = {
   proposed: "Proposed by Clear",
   open: "Open",
-  waiting_gate: "Waiting until its day comes nearer",
+  waiting_gate: "Waiting for something to happen first",
   wish: "Kept as a wish",
   closed: "Closed",
   left: "Left: the words it came from were undone",

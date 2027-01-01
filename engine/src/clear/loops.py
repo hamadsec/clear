@@ -13,7 +13,7 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -224,6 +224,25 @@ def _push_key(ops: sqlite3.Connection, secrets: Path) -> ec.EllipticCurvePrivate
     return key
 
 
+def _beating_wait(
+    stop: threading.Event, beat: Callable[[], None], *, every: float
+) -> Callable[[float], bool]:
+    """A wait for the reminder's Retry-After that beats every `every` seconds, so a long wait
+    never makes the status show the worker as stopped (review M7). True when stopping."""
+
+    def wait(seconds: float) -> bool:
+        left = seconds
+        while left > 0:
+            step = min(every, left)
+            if stop.wait(step):
+                return True
+            left -= step
+            beat()
+        return False
+
+    return wait
+
+
 def _remind_safely(
     cfg: Config,
     holdings: sqlite3.Connection,
@@ -236,11 +255,12 @@ def _remind_safely(
 ) -> None:
     """The owner's test message, then the daily reminder once its time has come (Phase 5 Task
     5). It never ends the loop: a failure is one line, with no endpoint, tried next cycle."""
+    wait = _beating_wait(stop, lambda: _beat_safely(ops, cfg, "worker"), every=cfg.cycle_seconds)
     try:
         now = datetime.now(UTC)
-        daily.run_tests(ops, key, client, cfg, now, wait=stop.wait)
+        daily.run_tests(ops, key, client, cfg, now, wait=wait)
         if not stop.is_set():
-            daily.run_daily(holdings, ops, audit, key, client, cfg, now, wait=stop.wait)
+            daily.run_daily(holdings, ops, audit, key, client, cfg, now, wait=wait)
     except Exception as e:
         print(
             f"The reminder step stopped early ({type(e).__name__}); trying again next cycle.",

@@ -191,6 +191,7 @@ def test_review_focus_1_late_deferred_proposed_just_know_never_pushed(
 ) -> None:
     on(g.ops)
     late = dated(g, TODAY - timedelta(days=1), "made-up late bill")
+    g.cycle(now=AT_EIGHT - timedelta(days=2))  # seen before its day: it entered on its own
     deferred = dated(g, TODAY + timedelta(days=1), "made-up deferred bill")
     proposed = dated(g, TODAY + timedelta(days=1), "made-up proposed bill", set_by_other=False)
     know = dated(g, TODAY + timedelta(days=1), "made-up concert", action=None)

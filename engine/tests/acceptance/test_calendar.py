@@ -37,6 +37,7 @@ def month(client: TestClient, **params: str) -> Any:
 
 def test_calendar_marks_late_days_and_lists_actions_per_day(client: TestClient, seed: Seed) -> None:
     late = bill(seed, 1, date(2027, 1, 3))
+    seed.cycle(date(2027, 1, 2))  # seen before its day: it entered on its own (review I3)
     soon = bill(seed, 2, date(2027, 1, 7))
     also = bill(seed, 3, date(2027, 1, 7))
     bill(seed, 4, date(2027, 2, 3))  # another month

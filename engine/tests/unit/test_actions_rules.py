@@ -166,14 +166,21 @@ def test_words_match_at_the_start_of_a_word_only() -> None:
 def test_fr_18_3_external_needs_someone_elses_backed_date_and_no_flag(
     kind: str, set_by_other: bool, flag: bool, backed: bool, enters: bool
 ) -> None:
-    e = evidence({"evidence": {"quote": "made-up", "set_by_other": set_by_other}})
+    e = evidence(
+        {"evidence": {"quote": "made-up", "set_by_other": set_by_other, "due_on": "2027-01-05"}}
+    )
     v = Verdict(
         kind=kind,  # type: ignore[arg-type]
         rule=kind,
         words=(),
         enters="external" if set_by_other and kind != "errand" else "proposal",
     )
-    assert external(e, v, instruction_flag=flag, date_fact_backed=backed) is enters
+    assert (
+        external(e, v, instruction_flag=flag, date_fact_backed=backed, first_seen="2027-01-05")
+        is enters
+    )
+    past = external(e, v, instruction_flag=flag, date_fact_backed=backed, first_seen="2027-01-06")
+    assert past is False  # review I3: a last day before the first sight never enters alone
 
 
 def test_fr_18_9_no_priority_anywhere() -> None:

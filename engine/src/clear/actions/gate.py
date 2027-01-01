@@ -27,7 +27,12 @@ from clear.actions.rules import Evidence, Kind, Verdict, classify, external, und
 from clear.actions.words import fold
 from clear.audit import AuditLog
 from clear.db import write_tx
-from clear.interpret.apply import current_action_proposals, current_facts, current_readings
+from clear.interpret.apply import (
+    current_action_proposals,
+    current_facts,
+    current_readings,
+    proposed_actions_by_id,
+)
 from clear.items import _VISIBLE
 
 ACTOR = "worker"
@@ -217,18 +222,20 @@ def _evidence(pa: sqlite3.Row, quote: str) -> Evidence:
         gated=bool(pa["gated"]),
         options=tuple(str(o) for o in options),
         language=pa["language"],
+        ends_on=pa["ends_on"],
     )
 
 
 def _entry(
-    e: Evidence, v: Verdict, *, flag: bool, backed: bool
+    e: Evidence, v: Verdict, *, flag: bool, backed: bool, first_seen: str
 ) -> tuple[str, Literal["external_rule"] | None]:
-    """The state a verdict gives, and who promoted it (FR-18.2, FR-18.3, FR-18.5, FR-18.11)."""
+    """The state a verdict gives, and who promoted it (FR-18.2, FR-18.3, FR-18.5, FR-18.11).
+    `first_seen`: the local day the gate first saw the action (review I3)."""
     if v.enters == "waiting_gate":
         return "waiting_gate", None
     if v.enters == "wish":
         return "wish", None
-    if external(e, v, instruction_flag=flag, date_fact_backed=backed):
+    if external(e, v, instruction_flag=flag, date_fact_backed=backed, first_seen=first_seen):
         return "open", "external_rule"
     return "proposed", None
 
@@ -247,14 +254,16 @@ def _release(conn: sqlite3.Connection, action_id: str, at: str) -> list[str]:
 
 
 def _duplicate(conn: sqlite3.Connection, item_id: str, e: Evidence) -> str | None:
-    """An open or proposed action of another item with the same due day and the same folded
-    action text (FR-18.4, plan addition 8)."""
+    """An action of another item with the same due day and the same folded action text
+    (FR-18.4, plan addition 8), whatever the owner has decided on it: a duplicate of an action
+    the owner closed stays its source and never comes back on its own (review I1). Withheld and
+    left actions release their sources, so they are no candidates."""
     if e.action is None or e.due_on is None:
         return None
     want = fold(e.action)
     for cand in conn.execute(
         "SELECT id, item_id, proposed_action_id FROM action WHERE item_id != ? AND due_on = ? "
-        "AND state IN ('open', 'proposed') AND proposed_action_id IS NOT NULL ORDER BY id",
+        "AND state NOT IN ('withheld', 'left') AND proposed_action_id IS NOT NULL ORDER BY id",
         (item_id, e.due_on),
     ).fetchall():
         for pa in current_action_proposals(conn, cand["item_id"]):
@@ -270,8 +279,11 @@ def _duplicate(conn: sqlite3.Connection, item_id: str, e: Evidence) -> str | Non
 class _Item:
     """The gate's work on one item, inside the caller's write transaction."""
 
-    def __init__(self, conn: sqlite3.Connection, item_id: str, at: str, counts: _Counts) -> None:
-        self.conn, self.item_id, self.at, self.counts = conn, item_id, at, counts
+    def __init__(
+        self, conn: sqlite3.Connection, item_id: str, at: str, counts: _Counts, tz: str
+    ) -> None:
+        self.conn, self.item_id, self.at, self.counts, self.tz = conn, item_id, at, counts, tz
+        self.today = store.local_day(at, tz)
         self.released: list[str] = []
         self.changed = False
 
@@ -333,15 +345,30 @@ class _Item:
         self.counts.left += 1
 
     def refresh(
-        self, row: sqlite3.Row, pa: sqlite3.Row, e: Evidence, v: Verdict, flag: bool, backed: bool
+        self,
+        row: sqlite3.Row,
+        pa: sqlite3.Row,
+        key: str,
+        e: Evidence,
+        v: Verdict,
+        flag: bool,
+        backed: bool,
     ) -> None:
+        """The gate's columns from the current proposal; `key` is new when the row is taken
+        over by the same obligation in other words (review I2). The owner's columns and
+        `notified_on` are never written."""
         if row["state"] == "withheld":
             return  # a sign of risk never goes; withheld stays withheld (FR-16.8)
         if v.enters == "no" and not _touched(row):
             self.remove(row, pa["proposal_id"])
             return
         kind: Kind = v.kind if v.kind is not None else underlying_kind(e)
+        # The date condition is for entering (review I3): one that entered on its own stays
+        # open once its day has passed, and becomes late.
+        entered = row["state"] == "open" and row["promoted_by"] == "external_rule"
+        first_seen = "" if entered else self.today
         new: dict[str, object] = {
+            "key": key,
             "proposed_action_id": pa["id"],
             "kind": kind,
             "rule": v.rule,
@@ -355,15 +382,21 @@ class _Item:
         if row["state"] == "left":  # the reading came back (a revert undone by a reinterpret)
             if row["outcome"] is not None:
                 new["state"] = "closed"
-            elif row["promoted_by"] == "owner" or _state_decided(row):
-                new["state"] = "open" if row["promoted_by"] == "owner" else "proposed"
+            elif row["promoted_by"] == "owner" or row["next_state"] != "proposed":
+                new["state"] = "open"  # accepted or replaced: the owner's yes (review M4)
+            elif _state_decided(row):
+                new["state"] = "proposed"
             else:
-                new["state"], new["promoted_by"] = _entry(e, v, flag=flag, backed=backed)
+                new["state"], new["promoted_by"] = _entry(
+                    e, v, flag=flag, backed=backed, first_seen=first_seen
+                )
             if row["reason"] == LEFT_REASON:
                 new["reason"] = None
             op = "action.return"
         elif not _state_decided(row) and v.enters != "no":
-            new["state"], new["promoted_by"] = _entry(e, v, flag=flag, backed=backed)
+            new["state"], new["promoted_by"] = _entry(
+                e, v, flag=flag, backed=backed, first_seen=first_seen
+            )
         diff = {c: val for c, val in new.items() if row[c] != val}
         if not diff:
             return
@@ -378,8 +411,46 @@ class _Item:
         self.counts.updated += 1
 
 
+def _overlap(old: sqlite3.Row, new: sqlite3.Row) -> bool:
+    return bool(
+        old["reading_id"] == new["reading_id"]
+        and old["span_start"] < new["span_end"]
+        and new["span_start"] < old["span_end"]
+    )
+
+
+def _match(
+    rows: list[sqlite3.Row],
+    old: dict[str, sqlite3.Row],
+    pa: sqlite3.Row,
+    e: Evidence,
+) -> sqlite3.Row | None:
+    """The existing row of the item that is the same obligation as a proposed action found in
+    other words (review I2): the same words' place in the same source, else the same due day,
+    else the same folded step."""
+    for test in (
+        lambda r: (o := old.get(r["proposed_action_id"] or "")) is not None and _overlap(o, pa),
+        lambda r: e.due_on is not None and r["due_on"] == e.due_on,
+        lambda r: (
+            e.action is not None
+            and (o := old.get(r["proposed_action_id"] or "")) is not None
+            and o["action"] is not None
+            and fold(o["action"]) == fold(e.action)
+        ),
+    ):
+        for r in rows:
+            if test(r):
+                return r
+    return None
+
+
 def _gate_item(
-    conn: sqlite3.Connection, audit: AuditLog, item_id: str, at: str, counts: _Counts
+    conn: sqlite3.Connection,
+    audit: AuditLog,
+    item_id: str,
+    at: str,
+    counts: _Counts,
+    tz: str,
 ) -> list[str]:
     """Gate one item in one write transaction. Returns the items released as sources, to gate
     in the same cycle."""
@@ -391,7 +462,7 @@ def _gate_item(
         ).fetchone()
         if item is None:
             return []  # gone, pending, locked or flagged since it was selected
-        work = _Item(conn, item_id, at, counts)
+        work = _Item(conn, item_id, at, counts, tz)
         existing = {
             r["key"]: r for r in conn.execute("SELECT * FROM action WHERE item_id = ?", (item_id,))
         }
@@ -420,23 +491,38 @@ def _gate_item(
                 ).fetchone()
                 is not None
             )
-        seen: set[str] = set()
-        merged: set[str] = set()
+        # Each current proposed action once, by its words.
+        found: list[tuple[sqlite3.Row, str, Evidence, Verdict, bool]] = []
+        keys: set[str] = set()
         for pa in proposed:
             source = item["text"] if pa["reading_id"] is None else readings.get(pa["reading_id"])
             if source is None:
                 continue
             quote = source[pa["span_start"] : pa["span_end"]]
             key = _key(item_id, quote)
-            if key in seen:
+            if key in keys:
                 continue  # the same words twice: the first proposal of them stands
-            seen.add(key)
+            keys.add(key)
             e = _evidence(pa, quote)
-            v = classify(e)
             backed = e.due_on is not None and e.due_on in fact_days
-            row = existing.get(key)
+            found.append((pa, key, e, classify(e), backed))
+        # The same words: the same row. Other words for the same obligation take over an
+        # existing row the words no longer name, before anything leaves or is made (review I2).
+        taken: dict[str, sqlite3.Row] = {k: existing[k] for k in keys if k in existing}
+        spare = [r for k, r in existing.items() if k not in keys and r["state"] != "withheld"]
+        old = proposed_actions_by_id(
+            conn, [str(r["proposed_action_id"]) for r in spare if r["proposed_action_id"]]
+        )
+        for pa, key, e, _, _ in found:
+            if key not in taken and (row := _match(spare, old, pa, e)) is not None:
+                taken[key] = row
+                spare.remove(row)
+        merged: set[str] = set()
+        closed_days = {r["due_on"] for r in existing.values() if r["outcome"] is not None}
+        for pa, key, e, v, backed in found:
+            row = taken.get(key)
             if row is not None:
-                work.refresh(row, pa, e, v, flag, backed)
+                work.refresh(row, pa, key, e, v, flag, backed)
                 continue
             if v.enters == "no":
                 continue
@@ -450,11 +536,12 @@ def _gate_item(
                     work.change("action.source", pa["proposal_id"])
                     counts.updated += 1
                 continue
-            state, by = _entry(e, v, flag=flag, backed=backed)
+            state, by = _entry(e, v, flag=flag, backed=backed, first_seen=work.today)
+            if state == "open" and e.due_on in closed_days:
+                state, by = "proposed", None  # the owner closed one due that day: ask first
             work.insert(pa, key, e, v, state, by)
-        for key, row in existing.items():
-            if key not in seen:
-                work.leave(row)
+        for row in spare:
+            work.leave(row)
         for action_id in sorted(was_source - merged):
             conn.execute(
                 "DELETE FROM action_source WHERE action_id = ? AND item_id = ?",
@@ -506,7 +593,12 @@ def _late(holdings: sqlite3.Connection, now: datetime, tz: str) -> int:
 
 
 def _run(
-    holdings: sqlite3.Connection, audit: AuditLog, item_ids: list[str], at: str, counts: _Counts
+    holdings: sqlite3.Connection,
+    audit: AuditLog,
+    item_ids: list[str],
+    at: str,
+    counts: _Counts,
+    tz: str,
 ) -> None:
     done: set[str] = set()
     queue = list(item_ids)
@@ -515,7 +607,7 @@ def _run(
         if item_id in done:
             continue
         done.add(item_id)
-        queue += _gate_item(holdings, audit, item_id, at, counts)
+        queue += _gate_item(holdings, audit, item_id, at, counts, tz)
     counts.items += len(done)
 
 
@@ -551,6 +643,7 @@ def gate_cycle(
         [*ids, *(i for i in _stale(holdings) if i not in ids), *released],
         at,
         counts,
+        tz,
     )
     if changed:
         _set_setting(ops, K_SINCE, [str(changed[-1]["at"]), str(changed[-1]["item_id"])])
@@ -574,7 +667,7 @@ def recheck_all(
             "OR EXISTS (SELECT 1 FROM action a WHERE a.item_id = i.id)) ORDER BY i.id"
         )
     ]
-    _run(holdings, audit, [*ids, *released], at, counts)
+    _run(holdings, audit, [*ids, *released], at, counts, tz)
     _set_setting(ops, K_RECHECKED, store.local_today(now, tz).isoformat())
     return counts.report(_late(holdings, now, tz))
 

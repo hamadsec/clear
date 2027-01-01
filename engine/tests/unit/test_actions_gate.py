@@ -570,7 +570,7 @@ def test_review_focus_2_duplicate_of_a_done_action_stays_done(
     second = g.note("Muistutus: " + BILL, *bill_ops())
     g.cycle()
     main = g.one(first)["id"]
-    g.decide(main, op, **extra)
+    g.decide(main, op, TODAY, **extra)
     g.cycle()
     gate.recheck_all(g.conn, g.ops, g.db.audit, NOW, "UTC")
     assert g.actions(second) == []

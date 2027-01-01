@@ -58,6 +58,7 @@ class Evidence:
     gated: bool
     options: tuple[str, ...]
     language: str | None
+    ends_on: str | None = None  # a period's last day
 
 
 @dataclass(frozen=True)
@@ -173,14 +174,26 @@ def underlying_kind(e: Evidence) -> Kind:
     return v.kind if v.kind is not None else "good_for_me"
 
 
-def external(e: Evidence, v: Verdict, *, instruction_flag: bool, date_fact_backed: bool) -> bool:
+def external(
+    e: Evidence,
+    v: Verdict,
+    *,
+    instruction_flag: bool,
+    date_fact_backed: bool,
+    first_seen: str,
+) -> bool:
     """Whether the action enters the action space on its own (FR-18.3, plan addition 4): a Must
     do or Just know whose date someone else set, backed by a date fact of its item, from an item
-    with no instruction-attempt flag (Review Focus 3). Anything else waits for the owner."""
+    with no instruction-attempt flag (Review Focus 3), whose last day (`ends_on`, else
+    `due_on`) is on or after `first_seen`, the local day the gate first saw it (review I3: an
+    old bill is not Late the moment it is read). Anything else waits for the owner."""
+    last = e.ends_on or e.due_on
     return (
         v.enters == "external"
         and v.kind in ("must_do", "just_know")
         and e.set_by_other
         and date_fact_backed
         and not instruction_flag
+        and last is not None
+        and last >= first_seen
     )
