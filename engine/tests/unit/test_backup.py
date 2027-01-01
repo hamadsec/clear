@@ -84,16 +84,25 @@ def test_manifest_format(installation: Installation, target: Path) -> None:
     assert sorted(m["artifacts_locked"]) == sorted(locked.digests())
 
 
+# Plain bytes that must never reach the target: each long enough that random ciphertext cannot
+# hold it by chance. The old check looked for b"PNG", 3 bytes, which age output of about a
+# megabyte contains about one run in twenty (the flaky failure on the 0.4.7 tag).
+PLAIN = (
+    MARKER_TEXT.encode(),
+    b"SQLite format 3\x00",
+    b"\x89PNG made-up picture one",
+    b"\x89PNG made-up picture two",
+    b"\x89PNG made-up locked picture",
+)
+
+
 def test_nothing_readable_at_the_target(installation: Installation, target: Path) -> None:
     backup_once(installation.cfg, target, installation.ident, installation.scratch)
-    files = [p for p in target.rglob("*") if p.is_file()]
+    files = sorted(p for p in target.rglob("*") if p.is_file())
     assert len(files) > 6
-    assert all(
-        MARKER_TEXT.encode() not in p.read_bytes()
-        and b"SQLite format 3" not in p.read_bytes()
-        and b"PNG" not in p.read_bytes()
-        for p in files
-    )
+    for p in files:
+        data = p.read_bytes()
+        assert not [m for m in PLAIN if m in data], p.name
 
 
 def test_backup_readable_without_clear(

@@ -27,10 +27,12 @@ from clear.interpret.settings import InterpretSettings, PointSetting
 from clear.migrate import migrate
 from clear.search import client, indexer, server
 from clear.search.ask import (
+    ASK_SOFT_DEADLINE_S,
     CATCHING_UP,
     CHANGED,
     MODEL_CHANGED_ASK,
     NOTHING,
+    TOO_SLOW,
     WITHHELD,
     AskResult,
     Scope,
@@ -94,12 +96,19 @@ def settings(idx: Idx, **changes: Any) -> InterpretSettings:
 
 
 def run_ask(
-    idx: Idx, model: Model, question: str, scope: Scope = ALL, s: InterpretSettings | None = None
+    idx: Idx,
+    model: Model,
+    question: str,
+    scope: Scope = ALL,
+    s: InterpretSettings | None = None,
+    deadline: float | None = None,
 ) -> AskResult:
     s = s or settings(idx)
     or_ = idx.env.client(Recorder(model), s)
+    if deadline is None:
+        deadline = time.monotonic() + ASK_SOFT_DEADLINE_S
     try:
-        return ask(idx.holdings, idx.index, idx.ops, or_, s, question, scope)
+        return ask(idx.holdings, idx.index, idx.ops, or_, s, question, scope, deadline=deadline)
     finally:
         or_.close()
 
@@ -195,6 +204,49 @@ def test_nothing_held_after_both_tiers(idx: Idx) -> None:
     assert (got.outcome, got.reason, got.passage_ids) == ("nothing", NOTHING, ())
     assert len(model.chats) == 2  # the working set, then every item
     assert records(idx)[0]["tier"] == "all"
+
+
+def test_m6_ask_past_its_deadline_skips_the_second_tier(idx: Idx) -> None:
+    """M6: once the request's deadline has passed, the second-tier `choose` is never sent, so
+    the worker stops spending after the api has given up."""
+    idx.note("Made-up: the boat was painted green.", captured=NOW)
+    idx.note("Made-up: the boat has a red sail.", captured=NOW - timedelta(days=400))
+    build(idx)
+    model = Model(choose=lambda ex: [])
+    got = run_ask(idx, model, "what colour is the boat", deadline=time.monotonic() - 1)
+    assert (got.outcome, got.reason, got.passage_ids) == ("unavailable", TOO_SLOW, ())
+    assert TOO_SLOW == "Ask took too long; try again"
+    assert len(model.chats) == 1  # the working set only
+    (rec,) = records(idx)
+    assert (rec["outcome"], rec["reason"]) == ("unavailable", TOO_SLOW)
+
+
+def test_m6_the_soft_deadline_ends_before_the_api_stops_waiting() -> None:
+    assert ASK_SOFT_DEADLINE_S == 25 < client.ASK_TIMEOUT_S
+
+
+def test_m6_the_server_gives_each_ask_its_deadline(
+    idx: Idx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[float] = []
+
+    def fake_ask(*args: Any, deadline: float) -> AskResult:
+        seen.append(deadline - time.monotonic())
+        return AskResult("nothing", NOTHING, "all", ())
+
+    monkeypatch.setattr(server, "ask", fake_ask)
+    srv = server.make_server(idx.env.cfg, token_reader=lambda: TOKEN, host="127.0.0.1", port=0)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        cfg = replace(idx.env.cfg, ask_url=f"http://127.0.0.1:{srv.server_address[1]}")
+        got = client.ask_worker(cfg, TOKEN, "made-up question", ALL)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert isinstance(got, AskResult) and got.outcome == "nothing"
+    (left,) = seen
+    assert ASK_SOFT_DEADLINE_S - 5 < left <= ASK_SOFT_DEADLINE_S
 
 
 def test_catching_up_is_said_instead_of_nothing(idx: Idx) -> None:

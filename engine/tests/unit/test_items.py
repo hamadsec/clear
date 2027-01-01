@@ -423,3 +423,28 @@ def test_item_store_does_not_recover_unless_asked(tmp_path: Path) -> None:
     assert aside.exists()
     assert store.get(ID) is None
     ro.close()
+
+
+def test_one_kind_map_serves_items_and_search(store: ItemStore) -> None:
+    """M12: one kind map. `kinds_of` (search, in Python) and the list's SQL agree for every
+    form, imported or not, and every kind in KINDS is reachable."""
+    from clear.api import routes
+    from clear.items import KINDS, kinds_of
+
+    assert not hasattr(routes, "_kinds")  # the api derives its kinds from items.py
+    _batch(store, "complete")
+    made: list[Item] = []
+    for form in ("text", "image", "audio", "document", "file"):
+        for batch in (None, "b1"):
+            item = make_item(id=str(uuid.uuid7()), form=form, import_batch_id=batch)
+            store.insert(item)
+            made.append(item)
+    reached: set[str] = set()
+    for item in made:
+        kinds = kinds_of(item)
+        assert kinds, item.form
+        reached |= kinds
+    assert reached == set(KINDS)
+    for kind in KINDS:
+        listed = {i.id for i in store.list(before=None, limit=100, kind=kind)}  # type: ignore[arg-type]
+        assert listed == {i.id for i in made if kind in kinds_of(i)}, kind

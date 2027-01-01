@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from clear.api.app import create_app
@@ -23,3 +24,9 @@ def test_unknown_path_under_v1_is_not_found(anon: TestClient) -> None:
 
 def test_ir_8_published_contract_matches_the_code() -> None:
     assert json.loads(Path("engine/openapi.json").read_text()) == create_app(Config()).openapi()
+
+
+@pytest.mark.config(timezone="Europe/Helsinki")
+def test_meta_reports_the_configured_time_zone(client: TestClient) -> None:
+    """M7: the page shows every date in the configured zone, so the api says which it is."""
+    assert client.get("/v1/meta").json()["timezone"] == "Europe/Helsinki"

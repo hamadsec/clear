@@ -305,3 +305,14 @@ def test_i1_a_rule_a_line_and_a_rule_is_not_front_matter() -> None:
     got = tidy("---\nImportant made-up words here\n---\nbody")
     assert (got.title, got.preview) == ("Important made-up words here", "body")
     assert title("---\npäivä: maanantai\n---\nMade-up body") == "Made-up body"
+
+
+@pytest.mark.parametrize("entity", ["&#x202e;", "&#8238;", "&#x2066;", "&#X202E;"])
+def test_r2_bidi_override_from_an_entity_is_stripped(entity: str) -> None:
+    """R2: an override decoded from an HTML entity is stripped too, in a heading, a
+    front-matter title and an HTML page's title."""
+    assert clean_line(f"# Made-up {entity}gnp.exe") == "Made-up gnp.exe"
+    assert title(f"# Made-up {entity}gnp.exe\nbody") == "Made-up gnp.exe"
+    assert title(f"---\ntitle: Made-up {entity}gnp.exe\n---\nbody") == "Made-up gnp.exe"
+    page = f"<html><title>Made-up {entity}gnp.exe</title><body><p>Hi</p></body>"
+    assert tidy(page, media_type="text/html").title == "Made-up gnp.exe"

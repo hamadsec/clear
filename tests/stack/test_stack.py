@@ -171,6 +171,15 @@ def test_all_four_services_report_running(stack: Stack) -> None:
     }
 
 
+def test_web_start_log_has_no_permission_noise(stack: Stack) -> None:
+    """Caddy writes its autosave and instance id under /config and /data. Both are tmpfs mounts
+    owned by the web user (uid 10001), so its start log has no `mkdir` permission line."""
+    done = stack.compose("logs", "--no-color", "web")  # whole: stack.logs keeps only the end
+    log = done.stdout + done.stderr
+    assert "caddy" in log.lower()  # the log was read at all
+    assert not [ln for ln in log.splitlines() if "mkdir" in ln or "permission denied" in ln]
+
+
 def test_security_headers_and_unknown_version(stack: Stack) -> None:
     c = stack.client()
     page = c.get("/")
