@@ -344,6 +344,8 @@ class _Item:
     def leave(self, row: sqlite3.Row) -> None:
         """Its proposal is gone: deleted if nothing of the owner's is on it, else 'left' with
         the reason, outcome and the owner's own reason kept (FR-18.6: nothing deleted)."""
+        if row["proposed_action_id"] is None and row["outcome"] is not None:
+            return  # detached and closed by the owner (review I5): it stays as it is
         if not _touched(row):
             self.remove(row, row["source_version"])
             return
@@ -367,6 +369,7 @@ class _Item:
         v: Verdict,
         flag: bool,
         backed: bool,
+        closed_days: set[str | None],
     ) -> None:
         """The gate's columns from the current proposal; `key` is new when the row is taken
         over by the same obligation in other words (review I2). The owner's columns and
@@ -411,6 +414,8 @@ class _Item:
             new["state"], new["promoted_by"] = _entry(
                 e, v, flag=flag, backed=backed, first_seen=first_seen
             )
+            if new["state"] == "open" and not entered and e.due_on in closed_days:
+                new["state"], new["promoted_by"] = "proposed", None  # review I5: every pass
         diff = {c: val for c, val in new.items() if row[c] != val}
         if not diff:
             return
@@ -438,7 +443,8 @@ def _same_words(o: sqlite3.Row, pa: sqlite3.Row, quote: str) -> bool:
     ):
         return True
     old_q, new_q = fold(o["quote"] or ""), fold(quote)
-    return bool(old_q and new_q and (old_q in new_q or new_q in old_q))
+    short, long = sorted((old_q, new_q), key=len)
+    return bool(short and short in long and 2 * len(short) >= len(long))  # half its length
 
 
 def _same_step(o: sqlite3.Row, e: Evidence) -> bool:
@@ -583,7 +589,7 @@ def _gate_item(
         for pa, key, e, v, backed in found:
             row = taken.get(key)
             if row is not None:
-                work.refresh(row, pa, key, e, v, flag, backed)
+                work.refresh(row, pa, key, e, v, flag, backed, closed_days)
                 continue
             if v.enters == "no":
                 continue
