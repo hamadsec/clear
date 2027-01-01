@@ -787,3 +787,47 @@ def _step(g: G, row: sqlite3.Row) -> str | None:
         if pa["id"] == row["proposed_action_id"]:
             return str(pa["action"])
     return None
+
+
+def test_review_i5_the_closed_day_safeguard_holds_on_every_pass(g: G) -> None:
+    """Review I5: an ambiguous re-derivation (two actions on one day, both worded anew) detaches
+    the Done row and makes the new ones proposals; the passes after it, the daily recheck
+    among them, keep them proposals and keep the Done row closed with its true state."""
+    text = "Lasku ja lomake 20.1.2027. Hoida lasku. Hoida lomake."
+    fact = date_fact("20.1.2027", "2027-01-20")
+
+    def pair(a: str, b: str, step_a: str, step_b: str) -> list[dict[str, Any]]:
+        return [
+            fact,
+            act(a, action=step_a, due_on="2027-01-20", set_by_other=True),
+            act(b, action=step_b, due_on="2027-01-20", set_by_other=True),
+        ]
+
+    item = g.note(text, *pair("Hoida lasku", "Hoida lomake", "settle the invoice", "send the form"))
+    g.cycle()
+    done = next(r for r in g.actions(item) if _step(g, r) == "settle the invoice")
+    g.decide(done["id"], "done")
+    g.derive(
+        item,
+        text,
+        *pair("Lasku ja", "lomake 20.1.2027", "clear the amount", "post the paper"),
+        again=True,
+    )
+    g.cycle()
+    gate.recheck_all(g.conn, g.ops, g.db.audit, NOW.replace(day=6), "UTC")
+    g.cycle()
+    rows = g.actions(item)
+    kept = next(r for r in rows if r["id"] == done["id"])
+    assert (kept["state"], kept["outcome"], kept["reason"]) == ("closed", "done", None)
+    new = [r for r in rows if r["id"] != done["id"]]
+    assert len(new) == 2 and {r["state"] for r in new} == {"proposed"}
+    assert all(r["promoted_by"] is None for r in new)
+    assert "action.leave" not in g.changes(item)
+
+
+def test_review_minor_a_short_quote_inside_a_long_one_is_not_the_same_words() -> None:
+    o = {"reading_id": None, "span_start": 0, "span_end": 18, "quote": "eräpäivä 15.1.2027"}
+    pa = {"reading_id": "r2", "span_start": 0, "span_end": 60}
+    long_new = "eräpäivä 15.1.2027, ja palauta allekirjoitettu lomake postissa"
+    assert not gate._same_words(o, pa, long_new)  # type: ignore[arg-type]
+    assert gate._same_words(o, pa, "Eräpäivä 15.1.2027 netissä")  # type: ignore[arg-type]
