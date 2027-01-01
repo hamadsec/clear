@@ -110,7 +110,12 @@ def test_new_key_refuses_a_terminal(
     monkeypatch.setattr(sys, "stdout", out)
     assert cli.main(["push", "new-key"]) == 2
     assert out.written == ""  # the key is never shown
-    assert "redirect" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "redirect" in err
+    # The worker's entrypoint is already `python -m clear`: `run` takes the command alone
+    # (Task 7 found the old wording fails with "invalid choice: 'python'").
+    assert "docker compose run --rm --no-deps -T worker push new-key > secrets/push_key.pem" in err
+    assert "worker python -m clear" not in err
 
 
 def test_new_key_prints_a_pem_when_redirected(monkeypatch: pytest.MonkeyPatch) -> None:
