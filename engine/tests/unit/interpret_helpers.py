@@ -201,6 +201,39 @@ def wire_flag(op: str, quote: str) -> dict[str, Any]:
     return {k: None for k in wire_fact()} | {"op": op, "quote": quote}
 
 
+def wire_action(**kw: Any) -> dict[str, Any]:
+    """A `propose_action` as a model sends it on the wire (derive/2): every wire field, the
+    fact-only ones null."""
+    base: dict[str, Any] = {
+        "op": "propose_action",
+        "type": None,
+        "value": None,
+        "quote": None,
+        "occurrence": None,
+        "iso_date": None,
+        "amount": None,
+        "currency": None,
+        "action": "do the made-up thing",
+        "trigger": None,
+        "trigger_on": None,
+        "due_on": None,
+        "ends_on": None,
+        "consequence": None,
+        "owed_by": "me",
+        "other_party": None,
+        "set_by_other": False,
+        "gated": False,
+        "options": None,
+        "confidence": 0.9,
+        "language": "en",
+    }
+    return base | kw
+
+
+def proposal2(*ops: dict[str, Any], language: str = "fi") -> dict[str, Any]:
+    return {"vocabulary": "derive/2", "language": language, "operations": list(ops)}
+
+
 def proposal(*ops: dict[str, Any]) -> dict[str, Any]:
     return {"vocabulary": "derive/1", "language": "fi", "operations": list(ops)}
 

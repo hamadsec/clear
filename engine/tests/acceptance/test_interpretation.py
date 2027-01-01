@@ -617,7 +617,7 @@ def test_a_forbidden_operation_among_good_facts_rejects_the_whole_reply(
     assert _values(body) == []
     (p,) = body["proposals"]
     assert p["status"] == "rejected"
-    assert str(p["reason"]).startswith("the reply did not match derive/1")
+    assert str(p["reason"]).startswith("the reply did not match derive/2")
 
 
 def test_a_pass_whose_every_fact_was_left_out_is_rejected_with_its_reason(
@@ -661,12 +661,16 @@ def test_queue_route_takes_exactly_one_choice(client: TestClient) -> None:
         {"all": True, "failed": True},
         {"batch_id": "x", "failed": True},
         {"all": True, "batch_id": "x", "failed": True},
+        {"failed": True, "actions": True},
+        {"all": True, "actions": True},
+        {"batch_id": "x", "actions": True},
         {},
     ):
         r = client.post("/v1/interpretation/queue", json=body)
         assert r.status_code == 422, body
-    ok = client.post("/v1/interpretation/queue", json={"failed": True})
-    assert (ok.status_code, ok.json()) == (200, {"queued": 0})
+    for one in ({"failed": True}, {"actions": True}):
+        ok = client.post("/v1/interpretation/queue", json=one)
+        assert (ok.status_code, ok.json()) == (200, {"queued": 0}), one
 
 
 def test_queue_failed_requeues_a_failed_item_and_audits_it(

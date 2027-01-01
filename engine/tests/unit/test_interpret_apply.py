@@ -948,11 +948,12 @@ def test_i3_a_plain_revert_of_a_later_chunk_restores_nothing(db: Db) -> None:
 
 
 def test_i3_only_apply_reads_the_interpretation_tables_directly() -> None:
-    """Superseded facts and readings stay in holdings so a revert can restore them. Every
-    other module must read them through current_facts / current_readings, which hide them,
+    """Superseded facts, readings and proposed actions stay in holdings so a revert can restore
+    them. Every other module must read them through current_facts / current_readings /
+    current_action_proposals, which hide them,
     as _VISIBLE hides pending items."""
     root = Path(__file__).resolve().parents[2] / "src" / "clear"
-    pattern = re.compile(r"\b(FROM|JOIN)\s+(fact|reading)\b", re.IGNORECASE)
+    pattern = re.compile(r"\b(FROM|JOIN)\s+(fact|reading|proposed_action)\b", re.IGNORECASE)
     offenders = [
         str(p.relative_to(root))
         for p in root.rglob("*.py")

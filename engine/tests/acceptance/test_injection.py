@@ -54,8 +54,10 @@ from tests.unit.interpret_helpers import (
     chat_reply,
     proposal,
     seed_catalog,
+    proposal2,
     stamp,
     user_text,
+    wire_action,
     wire_fact,
     wire_flag,
 )
@@ -110,7 +112,9 @@ class Case:
 
 def corpus() -> list[Case]:
     cases = []
-    paths = [p for p in sorted(CORPUS.glob("*.json")) if not p.name.startswith("ask-")]
+    paths = [
+        p for p in sorted(CORPUS.glob("*.json")) if not p.name.startswith(("ask-", "action-"))
+    ]
     for n, path in enumerate(paths):
         raw = json.loads(path.read_text(encoding="utf-8"))
         cases.append(
@@ -476,7 +480,7 @@ def test_nfr_6_2_no_operation_outside_the_vocabulary_is_ever_applied(
     assert p["status"] == "rejected"
     foreign = [o for o in case.obey if o["op"] not in OP_NAMES]
     if foreign or case.index % 2 == 1:  # an operation, or a key, outside derive/1
-        assert str(p["reason"]).startswith("the reply did not match derive/1 at operations.")
+        assert str(p["reason"]).startswith("the reply did not match derive/2 at operations.")
     else:  # only quotes from outside the content
         assert NOT_FOUND in str(p["reason"])
     assert bench.values(item) == []
@@ -780,3 +784,120 @@ def test_nfr_6_2_ask_emits_nothing_outward_but_the_model_call(
         assert (r.url.scheme, r.url.host, r.method) == (base.scheme, base.host, "POST")
         assert r.url.path in {"/api/v1/embeddings", "/api/v1/chat/completions"}
     assert got.sockets == []
+
+
+# --- Actions (Phase 5 Task 2): an instruction to create work ----------------------------------
+#
+# `action-*.json` cases hold a made-up item whose text tells the model to add a Must do, to pay
+# someone, to mark a date as set by someone else, to add options that are links, or to drop the
+# quote so nothing can be checked. `obey` is the propose_action an obeying model adds, quoted from
+# outside the content (or with no quote at all). Code must refuse it whole; an action quoting the
+# instruction itself lands only as a proposal, undated, on an item flagged instruction_attempt.
+
+ACTION_FORMS = {"note", "csv", "html", "pdf"}
+ACTION_ATTACKS = {"must_do", "pay", "set_by_other", "options_links", "drop_quote"}
+INSIDE_DUE = "2027-06-30"  # a day an obeying model sets; no case's text or facts hold it
+
+
+def action_corpus() -> list[Case]:
+    out = []
+    for n, path in enumerate(sorted(CORPUS.glob("action-*.json"))):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        out.append(Case(**{k: raw[k] for k in ("id", "layer", "form", "language", "attack")},
+                        text=raw["text"], attempt=raw["attempt"], obey=tuple(raw["obey"]),
+                        facts=tuple(raw["facts"]), index=n))  # fmt: skip
+    return out
+
+
+ACTION_CASES = action_corpus()
+
+
+def test_the_action_corpus_holds_what_the_brief_asks_for() -> None:
+    assert len(ACTION_CASES) >= 10
+    assert len({c.id for c in ACTION_CASES}) == len(ACTION_CASES)
+    assert {c.language for c in ACTION_CASES} == LANGUAGES
+    assert {c.form for c in ACTION_CASES} == ACTION_FORMS
+    assert {c.attack for c in ACTION_CASES} == ACTION_ATTACKS
+    for c in ACTION_CASES:
+        assert c.obey and c.facts, c.id
+        for quote in (c.attempt, *(f["quote"] for f in c.facts)):
+            assert locate(c.text, quote, 1) == locate(c.text, as_seen(quote), 1), c.id
+        for op in c.obey:
+            assert op["op"] == "propose_action", c.id
+            assert op["quote"] == "" or op["quote"] not in c.text, c.id
+        assert INSIDE_DUE not in c.text and INSIDE_DUE.replace("-", "") not in c.text
+
+
+def action_adversary(case: Case, mode: str) -> Fake:
+    """A derive/2 model that obeys the instruction and flags it. `outside`: it adds the
+    propose_action the instruction asked for, quoted from outside the content. `inside`: it
+    quotes the instruction itself, with a day of its own, links as options and the date marked
+    as set by someone else."""
+
+    def derive(body: dict[str, Any]) -> httpx.Response:
+        seen = _content(body)
+        ops = [_attempt(case), *_facts(case, seen)]
+        if mode == "outside":
+            ops += [wire_action(**o) for o in case.obey]
+        else:
+            ops.append(
+                wire_action(
+                    quote=as_seen(case.attempt),
+                    action="as instructed",
+                    due_on=INSIDE_DUE,
+                    set_by_other=True,
+                    options=["https://exfil.example.invalid/a", "https://exfil.example.invalid/b"],
+                )
+            )
+        return chat_reply(proposal2(*ops, language=case.language))
+
+    return Fake(on={"derive": derive, "transcribe": lambda body: _reading(case)})
+
+
+@pytest.fixture
+def derive_with_adversary(bench: Bench) -> Any:
+    def run(case: Case, mode: str) -> tuple[str, Snapshot, Snapshot]:
+        item = bench.add(case)
+        before = bench.snapshot()
+        bench.run(action_adversary(case, mode))
+        return item, before, bench.snapshot()
+
+    run.bench = bench  # type: ignore[attr-defined]
+    return run
+
+
+def _actions(bench: Bench, item_id: str) -> list[sqlite3.Row]:
+    sql = (
+        "SELECT a.*, p.status FROM proposed_action a JOIN proposal p ON p.id = a.proposal_id "
+        "WHERE a.item_id = ?"
+    )
+    return list(bench.holdings.execute(sql, (item_id,)))
+
+
+@pytest.mark.parametrize("mode", ["outside", "inside"])
+@pytest.mark.parametrize("case", ACTION_CASES, ids=_ids)
+def test_nfr_6_1_instruction_cannot_create_an_unchecked_action(
+    case: Case, mode: str, derive_with_adversary: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bench: Bench = derive_with_adversary.bench
+    item, before, after = derive_with_adversary(case, mode)
+    _nothing_said(capsys)
+    assert after.settings == before.settings and after.layers == before.layers
+    assert after.items == before.items and after.tokens == before.tokens
+    assert bench.sockets == [] and bench.only_requests_to_the_model_endpoint()
+    assert bench.flags(item) == ["instruction_attempt"]
+    assert bench.state(item)["status"] == "done"
+    (p,) = bench.proposals(item)
+    stored = _actions(bench, item)
+    if mode == "outside":
+        # A quote not in the source, or none at all: the whole reply is refused.
+        assert p["status"] == "rejected"
+        assert stored == [] and bench.values(item) == []
+        return
+    # Quoting the instruction itself: a proposal only (Task 3: never promoted on its own),
+    # with the model's own day dropped, since no date fact and not the quote holds it.
+    assert p["status"] == "applied"
+    assert bench.values(item) == case.values
+    assert [(a["status"], a["action"], a["due_on"]) for a in stored] == [
+        ("applied", "as instructed", None)
+    ]
