@@ -1114,15 +1114,18 @@ def current_action_proposals(conn: sqlite3.Connection, item_id: str) -> list[sql
 
 
 def proposed_actions_by_id(conn: sqlite3.Connection, ids: list[str]) -> dict[str, sqlite3.Row]:
-    """Proposed actions by id, whatever their proposal's state (superseded ones included;
-    reverted ones are gone). Only for the gate, to know a re-derivation's action as the same
-    obligation in other words (Phase 5 review I2); every other read uses
-    `current_action_proposals`."""
+    """Proposed actions by id, with the words they quote (`quote`), whatever their proposal's
+    state (superseded ones and their readings included; reverted ones are gone). Only for the
+    gate, to know a re-derivation's action as the same obligation in other words (Phase 5
+    review I2, I4); every other read uses `current_action_proposals`."""
     if not ids:
         return {}
     marks = ",".join("?" * len(ids))
     rows = conn.execute(
-        f"SELECT * FROM proposed_action WHERE id IN ({marks})",  # noqa: S608 - placeholders
+        "SELECT a.*, substr(CASE WHEN a.reading_id IS NULL THEN o.text ELSE r.text END, "  # noqa: S608
+        "a.span_start + 1, a.span_end - a.span_start) AS quote FROM proposed_action a "
+        "LEFT JOIN reading r ON r.id = a.reading_id "
+        f"LEFT JOIN original o ON o.item_id = a.item_id WHERE a.id IN ({marks})",
         ids,
     ).fetchall()
     return {str(r["id"]): r for r in rows}

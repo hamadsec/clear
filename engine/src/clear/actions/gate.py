@@ -327,6 +327,20 @@ class _Item:
         self.change("action.withdraw", proposal_id)
         self.counts.withdrawn += 1
 
+    def detach(self, row: sqlite3.Row) -> None:
+        """A row the owner closed whose words may be any of several new actions (review I4):
+        it keeps its state and outcome and rests on no proposal; the new ones ask first (the
+        closed-day safeguard)."""
+        if row["proposed_action_id"] is None:
+            return
+        self.conn.execute(
+            "UPDATE action SET proposed_action_id = NULL, updated_at = ?, version = version + 1 "
+            "WHERE id = ?",
+            (self.at, row["id"]),
+        )
+        self.change("action.detach", row["source_version"])
+        self.counts.updated += 1
+
     def leave(self, row: sqlite3.Row) -> None:
         """Its proposal is gone: deleted if nothing of the owner's is on it, else 'left' with
         the reason, outcome and the owner's own reason kept (FR-18.6: nothing deleted)."""
@@ -411,37 +425,78 @@ class _Item:
         self.counts.updated += 1
 
 
-def _overlap(old: sqlite3.Row, new: sqlite3.Row) -> bool:
-    return bool(
-        old["reading_id"] == new["reading_id"]
-        and old["span_start"] < new["span_end"]
-        and new["span_start"] < old["span_end"]
-    )
+_Found = tuple[sqlite3.Row, str, Evidence]  # a new proposed action, its words, its evidence
 
 
-def _match(
-    rows: list[sqlite3.Row],
-    old: dict[str, sqlite3.Row],
-    pa: sqlite3.Row,
-    e: Evidence,
-) -> sqlite3.Row | None:
-    """The existing row of the item that is the same obligation as a proposed action found in
-    other words (review I2): the same words' place in the same source, else the same due day,
-    else the same folded step."""
-    for test in (
-        lambda r: (o := old.get(r["proposed_action_id"] or "")) is not None and _overlap(o, pa),
-        lambda r: e.due_on is not None and r["due_on"] == e.due_on,
-        lambda r: (
-            e.action is not None
-            and (o := old.get(r["proposed_action_id"] or "")) is not None
-            and o["action"] is not None
-            and fold(o["action"]) == fold(e.action)
-        ),
+def _same_words(o: sqlite3.Row, pa: sqlite3.Row, quote: str) -> bool:
+    """Overlapping spans in the same source, or, across two readings of a photo or scan (a
+    re-read makes a new reading), the one quote's words inside the other's."""
+    if (
+        o["reading_id"] == pa["reading_id"]
+        and o["span_start"] < pa["span_end"]
+        and pa["span_start"] < o["span_end"]
     ):
-        for r in rows:
-            if test(r):
-                return r
-    return None
+        return True
+    old_q, new_q = fold(o["quote"] or ""), fold(quote)
+    return bool(old_q and new_q and (old_q in new_q or new_q in old_q))
+
+
+def _same_step(o: sqlite3.Row, e: Evidence) -> bool:
+    return bool(o["action"] and e.action and fold(o["action"]) == fold(e.action))
+
+
+def _quote_of(pa: sqlite3.Row, text: str | None, readings: dict[str, str]) -> str:
+    source = text if pa["reading_id"] is None else readings.get(pa["reading_id"])
+    return (source or "")[pa["span_start"] : pa["span_end"]]
+
+
+def _pairs(
+    spare: list[sqlite3.Row], old: dict[str, sqlite3.Row], found: list[_Found]
+) -> tuple[dict[int, sqlite3.Row], set[str]]:
+    """Pair existing rows the new words no longer name with new proposed actions that are the
+    same obligation in other words (review I2, I4), tier by tier across all pairs: the same
+    words, then the same step and due day, then the same step, then the due day alone. Within
+    a tier a pair is taken only when it is the one candidate of both its row and its action,
+    so nothing ambiguous is matched. Returns {index in `found`: row}, and the ids of rows left
+    unpaired although some new action could have matched them."""
+
+    def prior(r: sqlite3.Row) -> sqlite3.Row | None:
+        return old.get(r["proposed_action_id"] or "")
+
+    def words(r: sqlite3.Row, f: _Found) -> bool:
+        o = prior(r)
+        return o is not None and _same_words(o, f[0], f[1])
+
+    def step_day(r: sqlite3.Row, f: _Found) -> bool:
+        o = prior(r)
+        return o is not None and _same_step(o, f[2]) and r["due_on"] == f[2].due_on
+
+    def step(r: sqlite3.Row, f: _Found) -> bool:
+        o = prior(r)
+        return o is not None and _same_step(o, f[2])
+
+    def day(r: sqlite3.Row, f: _Found) -> bool:
+        return f[2].due_on is not None and r["due_on"] == f[2].due_on
+
+    rows = {str(r["id"]): r for r in spare}
+    todo = set(range(len(found)))
+    paired: dict[int, sqlite3.Row] = {}
+    could: set[str] = set()
+    for tier in (words, step_day, step, day):
+        while True:
+            cands = [(i, rid) for i in todo for rid, r in rows.items() if tier(r, found[i])]
+            could |= {rid for _, rid in cands}
+            unique = [
+                (i, rid)
+                for i, rid in cands
+                if sum(c[0] == i for c in cands) == 1 and sum(c[1] == rid for c in cands) == 1
+            ]
+            if not unique:
+                break
+            for i, rid in unique:
+                paired[i] = rows.pop(rid)
+                todo.discard(i)
+    return paired, could - {str(r["id"]) for r in paired.values()}
 
 
 def _gate_item(
@@ -507,16 +562,22 @@ def _gate_item(
             backed = e.due_on is not None and e.due_on in fact_days
             found.append((pa, key, e, classify(e), backed))
         # The same words: the same row. Other words for the same obligation take over an
-        # existing row the words no longer name, before anything leaves or is made (review I2).
+        # existing row the words no longer name, before anything leaves or is made (review I2,
+        # I4: pair by pair across all of them, never first come).
         taken: dict[str, sqlite3.Row] = {k: existing[k] for k in keys if k in existing}
         spare = [r for k, r in existing.items() if k not in keys and r["state"] != "withheld"]
         old = proposed_actions_by_id(
             conn, [str(r["proposed_action_id"]) for r in spare if r["proposed_action_id"]]
         )
-        for pa, key, e, _, _ in found:
-            if key not in taken and (row := _match(spare, old, pa, e)) is not None:
-                taken[key] = row
-                spare.remove(row)
+        unpaired = [(i, f) for i, f in enumerate(found) if f[1] not in taken]
+        paired, ambiguous = _pairs(
+            spare,
+            old,
+            [(pa, _quote_of(pa, item["text"], readings), e) for _, (pa, _, e, _, _) in unpaired],
+        )
+        for j, match in paired.items():
+            taken[unpaired[j][1][1]] = match
+        spare = [r for r in spare if all(r["id"] != p["id"] for p in paired.values())]
         merged: set[str] = set()
         closed_days = {r["due_on"] for r in existing.values() if r["outcome"] is not None}
         for pa, key, e, v, backed in found:
@@ -541,7 +602,10 @@ def _gate_item(
                 state, by = "proposed", None  # the owner closed one due that day: ask first
             work.insert(pa, key, e, v, state, by)
         for row in spare:
-            work.leave(row)
+            if str(row["id"]) in ambiguous and row["outcome"] is not None:
+                work.detach(row)  # closed by the owner, and it may be any of them: stays closed
+            else:
+                work.leave(row)
         for action_id in sorted(was_source - merged):
             conn.execute(
                 "DELETE FROM action_source WHERE action_id = ? AND item_id = ?",
