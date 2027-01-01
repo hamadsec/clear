@@ -111,6 +111,26 @@ test("tables", () => {
   leavesMatchSource(b, src);
 });
 
+test("tables: ragged rows take the header's width, columns keep their alignment", () => {
+  const src = "Made-up intro line\n| Item | Made-up note | Sum |\n|:--|:-:|--:|\n| pen |\n| cup | a \\| b | 3 | extra |";
+  const b = parseNote(src);
+  // A table may follow a paragraph line with no blank line between (GFM).
+  expect(b.map((x) => x.t)).toEqual(["para", "table"]);
+  const t = b[1] as Extract<Block, { t: "table" }>;
+  expect(t.align).toEqual(["left", "center", "right"]);
+  expect(t.rows.map((r) => r.map(words))).toEqual([
+    ["pen", "", ""],
+    ["cup", "a | b", "3"],
+  ]);
+  leavesMatchSource(b, src);
+});
+
+test("tables: a column with no colon has no alignment; a lone row of pipes is not a table", () => {
+  const t = parseNote("| a | b |\n| --- | --- |\n| 1 | 2 |")[0] as Extract<Block, { t: "table" }>;
+  expect(t.align).toEqual([null, null]);
+  expect(parseNote("a | b\nnot a separator").map((x) => x.t)).toEqual(["para"]);
+});
+
 test("links: text with the URL; only http(s) is safe", () => {
   const b = parseNote("see [the guide](https://example.org/g) and [bad](javascript:alert(1)) and https://example.net/x.");
   const kids = (b[0] as { kids: Inline[] }).kids;

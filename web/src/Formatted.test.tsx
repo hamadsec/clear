@@ -144,3 +144,21 @@ test("RTL Urdu paragraphs get dir=auto", () => {
   expect(out).toMatch(/<ul dir="rtl"/);
   expect(out).toMatch(/<div class="li-body" dir="auto"/);
 });
+
+test("a table is a real table: column headers, alignment, and a box that scrolls sideways", () => {
+  const out = html("| Made-up item | Sum |\n|---|--:|\n| pen | 3 |");
+  expect(out).toMatch(/<th scope="col"[^>]*>Made-up item<\/th>/);
+  expect(out).toMatch(/<td[^>]*style="text-align:right"[^>]*>3<\/td>/);
+  // On a narrow screen the table scrolls inside its box, which a keyboard can reach and scroll.
+  expect(out).toMatch(/<div class="table-wrap" role="region" aria-label="Table" tabindex="0"><table>/);
+  const csv = renderToStaticMarkup(<Content text={"a,b\n1,2"} mediaType="text/csv" mark={null} />);
+  expect(csv).toMatch(/<th scope="col"[^>]*>a<\/th>/);
+  expect(csv).toContain('role="region"');
+});
+
+test("a table cell is inline text only: no HTML from the note becomes live", () => {
+  const out = html("| a | b |\n|---|---|\n| <img src=x onerror=alert(1)> | **bold** |");
+  expect(out).not.toContain("<img");
+  expect(out).toContain("&lt;img src=x onerror=alert(1)&gt;");
+  expect(out).toContain("<strong>bold</strong>");
+});

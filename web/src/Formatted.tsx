@@ -1,7 +1,7 @@
 // The tidy view (release 0.4.3): the parsed tree rendered as React elements and text only.
 // Item text is untrusted. Nothing here sets inner HTML; a tag in the text is shown as text.
-import { type ReactNode } from "react";
-import { contentKind, parseCsv, parseNote, type Block, type Inline } from "./format";
+import { type CSSProperties, type ReactNode } from "react";
+import { contentKind, parseCsv, parseNote, type Align, type Block, type Inline } from "./format";
 
 /** A [start, end) range in UTF-16 units of the source text, to be marked. */
 export type Mark = readonly [number, number] | null;
@@ -178,30 +178,28 @@ function block(b: Block, key: number, ctx: Ctx): ReactNode {
       );
     case "table":
       return (
-        <div key={key} className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                {b.head.map((c, n) => (
-                  <th key={n} dir="auto">
+        <TableBox key={key}>
+          <thead>
+            <tr>
+              {b.head.map((c, n) => (
+                <th key={n} scope="col" dir="auto" style={alignStyle(b.align[n])}>
+                  {inlines(c, ctx)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {b.rows.map((r, n) => (
+              <tr key={n}>
+                {r.map((c, m) => (
+                  <td key={m} dir="auto" style={alignStyle(b.align[m])}>
                     {inlines(c, ctx)}
-                  </th>
+                  </td>
                 ))}
               </tr>
-            </thead>
-            <tbody>
-              {b.rows.map((r, n) => (
-                <tr key={n}>
-                  {r.map((c, m) => (
-                    <td key={m} dir="auto">
-                      {inlines(c, ctx)}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+            ))}
+          </tbody>
+        </TableBox>
       );
     case "rule":
       return <hr key={key} />;
@@ -236,6 +234,22 @@ export function Formatted({
   return <div className="tidy">{blocks.map((b, n) => block(b, n, ctx))}</div>;
 }
 
+/** A table in a box that scrolls sideways on a narrow screen. The box can take focus, so a
+ * keyboard can scroll it too, and it is named for a screen reader (WCAG 2.1.1). */
+function TableBox({ children }: { children: ReactNode }) {
+  return (
+    <div className="table-wrap" role="region" aria-label="Table" tabIndex={0}>
+      <table>{children}</table>
+    </div>
+  );
+}
+
+/** A column's alignment as a style; none when the note gave none, so the text's own
+ * direction decides. */
+function alignStyle(a: Align | undefined): CSSProperties | undefined {
+  return a ? { textAlign: a } : undefined;
+}
+
 const CSV_ROWS = 200;
 
 /** External data held as text: a CSV as a simple table, anything else as a monospace block. */
@@ -246,30 +260,28 @@ function External({ text, csv, mark }: { text: string; csv: boolean; mark: Mark 
     const shown = body.slice(0, CSV_ROWS);
     return (
       <div className="tidy">
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                {head.map((c, n) => (
-                  <th key={n} dir="auto">
+        <TableBox>
+          <thead>
+            <tr>
+              {head.map((c, n) => (
+                <th key={n} scope="col" dir="auto">
+                  {c}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((r, n) => (
+              <tr key={n}>
+                {r.map((c, m) => (
+                  <td key={m} dir="auto">
                     {c}
-                  </th>
+                  </td>
                 ))}
               </tr>
-            </thead>
-            <tbody>
-              {shown.map((r, n) => (
-                <tr key={n}>
-                  {r.map((c, m) => (
-                    <td key={m} dir="auto">
-                      {c}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+            ))}
+          </tbody>
+        </TableBox>
         {body.length > CSV_ROWS && (
           <p className="hint">
             The first {CSV_ROWS} of {body.length} rows. "Show original exactly" has all of it.

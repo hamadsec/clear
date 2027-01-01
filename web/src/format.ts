@@ -18,13 +18,15 @@ export type Inline =
 
 export type Line = { s: string; at: number };
 export type ListItem = { check: boolean | null; blocks: Block[] };
+/** A table column's alignment, from the colons of its separator (GFM); null when it has none. */
+export type Align = "left" | "center" | "right" | null;
 export type Block =
   | { t: "heading"; level: number; kids: Inline[] }
   | { t: "para"; kids: Inline[] }
   | { t: "list"; ordered: boolean; start: number; items: ListItem[] }
   | { t: "quote"; label: string | null; blocks: Block[] }
   | { t: "code"; lines: Line[] }
-  | { t: "table"; head: Inline[][]; rows: Inline[][][] }
+  | { t: "table"; head: Inline[][]; align: Align[]; rows: Inline[][][] }
   | { t: "rule" }
   | { t: "details"; rows: { key: string; value: Inline[] }[] };
 
@@ -289,6 +291,26 @@ function cells(l: Line): Inline[][] {
   return out;
 }
 
+/** Each column's alignment: ":--" left, ":-:" centre, "--:" right, "---" none. */
+function aligns(l: Line): Align[] {
+  const trimmed = l.s.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return trimmed.split("|").map((c) => {
+    const cell = c.trim();
+    const left = cell.startsWith(":");
+    const right = cell.endsWith(":");
+    if (left && right) return "center";
+    if (right) return "right";
+    return left ? "left" : null;
+  });
+}
+
+/** A row as wide as the header (GFM): a missing cell is empty, an extra one is left out. */
+function fit(row: Inline[][], width: number): Inline[][] {
+  const out = row.slice(0, width);
+  while (out.length < width) out.push([]);
+  return out;
+}
+
 function paraKids(lines: Line[]): Inline[] {
   const kids: Inline[] = [];
   lines.forEach((l, n) => {
@@ -367,13 +389,15 @@ function blocks(lines: Line[]): Block[] {
     }
     if (isTableStart(lines, i)) {
       const head = cells(l);
+      const sep = aligns(lines[i + 1]);
+      const align = head.map((_, n) => sep[n] ?? null);
       const rows: Inline[][][] = [];
       i += 2;
       while (i < lines.length && !blank(lines[i]) && lines[i].s.includes("|")) {
-        rows.push(cells(lines[i]));
+        rows.push(fit(cells(lines[i]), head.length));
         i += 1;
       }
-      out.push({ t: "table", head, rows });
+      out.push({ t: "table", head, align, rows });
       continue;
     }
     if (QUOTE.test(l.s)) {
