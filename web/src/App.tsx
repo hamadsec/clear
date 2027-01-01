@@ -1,5 +1,5 @@
 // A stand-in for screens 1, 4, 5, 7 and 14 (Architecture section 7), replaced whole in Phase 6.
-// Capture first; My items and Ask behind one line of links. No settings.
+// Capture first; Today, My items and Ask behind one line of links. Reminders from Today.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { helpSeen, sendCapture, signedIn, timeZone, waitingHelp } from "./api/client";
 import Capture from "./Capture";
@@ -15,14 +15,18 @@ import {
 } from "./capture-state";
 import HelpRoute from "./HelpRoute";
 import Ask from "./Ask";
+import Calendar from "./Calendar";
 import Items from "./Items";
 import ItemView from "./ItemView";
 import Nav from "./Nav";
 import People from "./People";
 import Person from "./Person";
+import Reminders from "./Reminders";
 import { backoffSeconds, drain, indexedDbStore, type Pending } from "./queue";
 import { focusKey, parse, type Route } from "./routes";
 import SignIn from "./SignIn";
+import Today from "./Today";
+import WorkThrough from "./WorkThrough";
 import { usableZone, ZoneContext } from "./zone";
 
 const store = indexedDbStore();
@@ -220,6 +224,10 @@ export default function App() {
         <People kind={route.kind} q={route.q} onSignIn={signInAgain} />
       )}
       {session === "in" && route.page === "person" && <Person id={route.id} onSignIn={signInAgain} />}
+      {session === "in" && route.page === "today" && <Today onSignIn={signInAgain} />}
+      {session === "in" && route.page === "work" && <WorkThrough after={route.after} onSignIn={signInAgain} />}
+      {session === "in" && route.page === "calendar" && <Calendar month={route.month} onSignIn={signInAgain} />}
+      {session === "in" && route.page === "reminders" && <Reminders onSignIn={signInAgain} />}
       {session === "in" && route.page === "capture" && <Capture onCapture={capture} />}
       {/* The capture queue's line; the other pages lead with their own (FR-20.10). */}
       {session !== "checking" && (route.page === "capture" || session === "out") && (

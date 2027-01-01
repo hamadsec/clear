@@ -399,6 +399,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/items/{item_id}/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Item Actions
+         * @description FR-18.11: an item's actions on the item, with state and why, closed ones included.
+         *     An item that is not in holdings (gone, or locked: never read, so never an action) is 404.
+         */
+        get: operations["get_item_actions_v1_items__item_id__actions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/items/{item_id}/interpretation": {
         parameters: {
             query?: never;
@@ -1325,6 +1346,14 @@ export interface components {
              * @description A plain sentence: "off: …" or "paused: …" (why nothing is read: no key, a key refused, no credit, no monthly limit or none left, a damaged setting, every reading point off), "running" (an item is due to be read now), "waiting: …" (items wait only for a later try) or "idle"
              */
             status: string;
+        };
+        /**
+         * ItemActions
+         * @description Every action of one item, wishes and closed ones included (FR-18.11); never a count.
+         */
+        ItemActions: {
+            /** Actions */
+            actions: components["schemas"]["ActionOut"][];
         };
         /** ItemOut */
         ItemOut: {
@@ -2934,6 +2963,55 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_item_actions_v1_items__item_id__actions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ItemActions"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

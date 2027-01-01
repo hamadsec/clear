@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 import { deviceState, keyBytes, turnOnRemindersIn, type PushEnv } from "./push";
 
 // A made-up 65-byte P-256 point, base64url without padding.
-const KEY = "B" + "A".repeat(85);
+const KEY = "B" + "A".repeat(86);
 
 function env(over: Partial<PushEnv> = {}) {
   const calls: string[] = [];

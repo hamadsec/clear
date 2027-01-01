@@ -734,6 +734,12 @@ class ActionPage(BaseModel):
     next_before: str | None
 
 
+class ItemActions(BaseModel):
+    """Every action of one item, wishes and closed ones included (FR-18.11); never a count."""
+
+    actions: list[ActionOut]
+
+
 class CalendarDay(BaseModel):
     date: str
     late: bool

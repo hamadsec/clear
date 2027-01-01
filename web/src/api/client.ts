@@ -206,3 +206,94 @@ export function getEntity(id: number): Promise<Got<S["EntityView"]>> {
 export function originalUrl(id: string): string {
   return `/v1/items/${encodeURIComponent(id)}/original`;
 }
+
+// --- Today, the work-through, the Calendar and reminders (Phase 5 Task 6) --------------------
+
+export function getToday(): Promise<Got<S["TodayOut"]>> {
+  return attempt(async () =>
+    got(await api.GET("/v1/today"), "Clear could not show Today. Try again in a moment."),
+  );
+}
+
+/** The next action to go through after `after`; null when nothing else is left (204). */
+export function nextAction(after: string | undefined): Promise<Got<S["ActionOut"] | null>> {
+  return attempt(async (): Promise<Got<S["ActionOut"] | null>> => {
+    const answer = await api.GET("/v1/actions/next", { params: { query: { after } } });
+    if (answer.response.status === 204) return { data: null };
+    return got(answer, "Clear could not find the next one. Try again in a moment.");
+  });
+}
+
+export function itemActions(id: string): Promise<Got<S["ItemActions"]>> {
+  return attempt(async () =>
+    got(
+      await api.GET("/v1/items/{item_id}/actions", { params: { path: { item_id: id } } }),
+      "What Clear proposes to do about this item could not be loaded.",
+    ),
+  );
+}
+
+/** One decision; a stale one comes back as a problem: "Nothing was changed: look at it again." */
+export function decide(id: string, body: S["DecisionIn"]): Promise<Got<S["ActionOut"]>> {
+  return attempt(async () =>
+    got(
+      await api.POST("/v1/actions/{action_id}/decision", { params: { path: { action_id: id } }, body }),
+      "Nothing was changed. Try again in a moment.",
+    ),
+  );
+}
+
+export function getCalendar(first: string, last: string): Promise<Got<S["CalendarOut"]>> {
+  return attempt(async () =>
+    got(
+      await api.GET("/v1/calendar", { params: { query: { from: first, to: last } } }),
+      "Clear could not show the calendar. Try again in a moment.",
+    ),
+  );
+}
+
+export function getReminder(): Promise<Got<S["ReminderSettings"]>> {
+  return attempt(async () =>
+    got(await api.GET("/v1/settings/reminder"), "Clear could not read the reminder settings."),
+  );
+}
+
+export function putReminder(body: S["ReminderSettings"]): Promise<Got<S["ReminderSettings"]>> {
+  return attempt(async () =>
+    got(await api.PUT("/v1/settings/reminder", { body }), "The reminder settings were not saved. Try again."),
+  );
+}
+
+/** The worker's public push key, or null when it has none. Throws when Clear cannot be reached. */
+export async function pushKey(): Promise<string | null> {
+  const { data, response } = await api.GET("/v1/push/key");
+  if (!response.ok || data === undefined) throw new Error("no answer");
+  return data.public_key;
+}
+
+/** A phone's subscription, as PushSubscription.toJSON() gives it. */
+export async function savePushSubscription(s: unknown): Promise<boolean> {
+  const sub = s as { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } };
+  const { endpoint, keys } = sub ?? {};
+  if (typeof endpoint !== "string" || typeof keys?.p256dh !== "string" || typeof keys?.auth !== "string") {
+    return false;
+  }
+  try {
+    const { response } = await api.POST("/v1/push/subscriptions", {
+      body: { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } },
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Asks the worker for a test message to every phone that turned reminders on. */
+export async function sendTestPush(): Promise<Got<true>> {
+  return attempt(async (): Promise<Got<true>> => {
+    const { response, error } = await api.POST("/v1/push/test");
+    if (response.status === 401) return { signIn: true };
+    if (response.status === 202) return { data: true };
+    return { problem: messageOf(error, "The test was not sent. Try again in a moment.") };
+  });
+}

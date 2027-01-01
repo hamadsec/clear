@@ -476,9 +476,8 @@ def test_fr_18_11_an_items_actions_show_on_it_with_state_and_why(
     # A closed action stays visible on its item, with its reason (FR-18.6, FR-18.11).
     closed = client.get(f"/v1/items/{item}/actions").json()["actions"]
     assert [(x["state"], x["reason"]) for x in closed] == [("closed", "made-up: paid already")]
-    assert [x["item"]["id"] for x in client.get(f"/v1/items/{other}/actions").json()["actions"]] == [
-        other
-    ]
+    others = client.get(f"/v1/items/{other}/actions").json()["actions"]
+    assert [x["item"]["id"] for x in others] == [other]
     assert client.get("/v1/items/0190a0b0-0000-7000-8000-00000000ffff/actions").status_code == 404
     reads = [row for row in audit_rows() if row["op"] == "action.read" and row["item_id"] == item]
     assert reads

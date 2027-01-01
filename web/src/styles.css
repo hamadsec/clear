@@ -624,3 +624,153 @@ h2 {
   color: var(--muted);
   font-size: 0.9em;
 }
+
+/* --- Today, the work-through, the Calendar and Reminders (Phase 5 Task 6) ------------- */
+
+select {
+  font: inherit;
+  min-height: 44px;
+  padding: 0 0.5rem;
+  border: 1px solid #767676;
+  border-radius: 6px;
+  background: #fff;
+}
+
+input[type="date"],
+input[type="time"],
+.panel input:not([type]) {
+  padding: 0 0.5rem;
+  border: 1px solid #767676;
+  border-radius: 6px;
+}
+
+.cards {
+  list-style: none;
+  margin: 0.75rem 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.card {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  padding: 0 0.5rem;
+}
+
+.cards li.card {
+  padding: 0.25rem 0.75rem;
+}
+
+.cards li.card p {
+  margin: 0.25rem 0;
+}
+
+/* The one alarm: always with the word "Late", never colour alone (FR-20.29, FR-20.33). */
+.late,
+.late-word {
+  color: var(--alarm);
+  font-weight: 600;
+}
+
+.calm-line {
+  font-weight: 400;
+}
+
+a.button {
+  text-decoration: none;
+}
+
+.decisions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+
+.panel {
+  margin: 1rem 0;
+  gap: 0.25rem;
+}
+
+.panel .row {
+  margin-top: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.from {
+  margin: 0.75rem 0;
+}
+
+.from figcaption {
+  margin-top: 0.25rem;
+}
+
+.month-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin: 0.75rem 0;
+}
+
+.month-bar h2 {
+  margin: 0;
+}
+
+.month {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 2px;
+}
+
+.month th {
+  font-weight: 600;
+  color: var(--muted);
+  text-align: center;
+}
+
+.month td {
+  padding: 0;
+}
+
+.month .day {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 44px;
+  min-height: 48px;
+  padding: 0.125rem 0;
+  border: 1px solid var(--line);
+  color: #1a1a1a;
+  line-height: 1.2;
+}
+
+/* Something to do: a tint and a bold day, the one accent; never a number of things. */
+.month .day.has {
+  background: #dce8f8;
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.month .day.is-late {
+  border-color: var(--alarm);
+}
+
+/* Today: a ring, unlike the focus outline. */
+.month .day.today {
+  box-shadow: inset 0 0 0 3px #1a1a1a;
+}
+
+.month .day[aria-pressed="true"] {
+  outline: 3px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.day-list {
+  margin-top: 1rem;
+}

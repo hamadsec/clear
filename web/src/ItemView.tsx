@@ -2,16 +2,44 @@
 // Release 0.4.3: the title and one meta line; what Clear found, each fact with its words; the
 // item tidied (a note formatted, external data plain); and the original exactly, on request.
 import { useEffect, useState } from "react";
-import { getInterpretation, getItem, originalUrl } from "./api/client";
+import { getInterpretation, getItem, itemActions, originalUrl } from "./api/client";
 import type { components } from "./api/schema";
 import { absoluteDate } from "./dates";
 import { cpToUnit, parseReading } from "./format";
 import { Content, Formatted, type Mark } from "./Formatted";
 import { FactsFound, OriginalExactly } from "./ItemParts";
 import { formWord, layerWords, originWords, readingLabel, rowTitle } from "./items-state";
+import { href } from "./routes";
+import { stateWords } from "./today-state";
+import { DateLine } from "./WorkThrough";
 import { useZone } from "./zone";
 
 type S = components["schemas"];
+
+/** FR-18.11: the item's actions, each with its state and why; closed ones too. */
+function ItemActions({ actions }: { actions: S["ActionOut"][] }) {
+  if (actions.length === 0) return <p className="calm">Nothing to do about this item.</p>;
+  return (
+    <ul className="cards">
+      {actions.map((a) => (
+        <li key={a.id} className="card">
+          <p className="row-title" dir="auto">
+            {a.title}
+          </p>
+          <p className="meta">
+            {a.kind_words} · {stateWords(a)}
+          </p>
+          <p>
+            <DateLine action={a} />
+          </p>
+          <p className="meta" dir="auto">
+            Why: {a.why}
+          </p>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 /** A photo, a voice note or another file, as it was captured. Text has no media part. */
 function Media({ item }: { item: S["ItemWithText"] }) {
@@ -38,6 +66,8 @@ export default function ItemView({ id, onSignIn }: { id: string; onSignIn: () =>
   const [problem, setProblem] = useState("");
   const [readProblem, setReadProblem] = useState("");
   const [chosen, setChosen] = useState<string | null>(null);
+  const [acts, setActs] = useState<S["ActionOut"][] | null>(null);
+  const [actsProblem, setActsProblem] = useState("");
   const now = new Date();
   const zone = useZone();
 
@@ -48,6 +78,8 @@ export default function ItemView({ id, onSignIn }: { id: string; onSignIn: () =>
     setProblem("");
     setReadProblem("");
     setChosen(null);
+    setActs(null);
+    setActsProblem("");
     void getItem(id).then((a) => {
       if (!live) return;
       if ("signIn" in a) return onSignIn();
@@ -59,6 +91,12 @@ export default function ItemView({ id, onSignIn }: { id: string; onSignIn: () =>
         if ("signIn" in r) return onSignIn();
         if ("problem" in r) return setReadProblem(r.problem);
         setRead(r.data);
+      });
+      void itemActions(id).then((r) => {
+        if (!live) return;
+        if ("signIn" in r) return onSignIn();
+        if ("problem" in r) return setActsProblem(r.problem);
+        setActs(r.data.actions);
       });
     });
     return () => {
@@ -124,6 +162,19 @@ export default function ItemView({ id, onSignIn }: { id: string; onSignIn: () =>
           />
         )}
       </section>
+      {!locked && (
+        <section aria-labelledby="todo-heading" className="found">
+          <h2 id="todo-heading">What to do about it</h2>
+          {actsProblem && <p>{actsProblem}</p>}
+          {!acts && !actsProblem && <p className="calm">Loading…</p>}
+          {acts && <ItemActions actions={acts} />}
+          {acts && acts.some((a) => a.state !== "closed" && a.state !== "left") && (
+            <p>
+              <a href={href({ page: "work" })}>Go through them one at a time</a>
+            </p>
+          )}
+        </section>
+      )}
       <section aria-label="The item" className="content">
         <Media item={item} />
         {item.text !== null && (

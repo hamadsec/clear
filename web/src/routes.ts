@@ -11,7 +11,15 @@ export type Route =
   | { page: "item"; id: string }
   | { page: "ask" }
   | { page: "people"; kind?: EntityKind; q?: string }
-  | { page: "person"; id: number };
+  | { page: "person"; id: number }
+  // Phase 5: Today, the one-at-a-time work-through, the Calendar and the reminder settings.
+  | { page: "today" }
+  | { page: "work"; after?: string }
+  | { page: "calendar"; month?: string }
+  | { page: "reminders" };
+
+/** A month as "2027-01". */
+const MONTH = /^[0-9]{4}-(0[1-9]|1[0-2])$/;
 
 function isKind(v: string | null): v is Kind {
   return v !== null && (KINDS as readonly string[]).includes(v);
@@ -22,13 +30,24 @@ function isEntityKind(v: string | null): v is EntityKind {
 }
 
 /** "#/items?kind=photo&q=lasku", "#/items/<id>", "#/ask", "#/people?kind=place&q=…",
- * "#/people/<id>"; anything else is the capture page. */
+ * "#/people/<id>", "#/today", "#/work?after=<id>", "#/calendar?month=2027-01", "#/reminders";
+ * anything else is the capture page. */
 export function parse(hash: string): Route {
   const raw = hash.startsWith("#") ? hash.slice(1) : hash;
   const at = raw.indexOf("?");
   const path = at < 0 ? raw : raw.slice(0, at);
   const query = new URLSearchParams(at < 0 ? "" : raw.slice(at + 1));
   if (path === "/ask") return { page: "ask" };
+  if (path === "/today") return { page: "today" };
+  if (path === "/reminders") return { page: "reminders" };
+  if (path === "/work") {
+    const after = query.get("after");
+    return after ? { page: "work", after } : { page: "work" };
+  }
+  if (path === "/calendar") {
+    const month = query.get("month");
+    return month && MONTH.test(month) ? { page: "calendar", month } : { page: "calendar" };
+  }
   if (path === "/items") {
     const r: Route = { page: "items" };
     const kind = query.get("kind");
@@ -77,6 +96,14 @@ export function href(r: Route): string {
     }
     case "person":
       return `#/people/${r.id}`;
+    case "today":
+      return "#/today";
+    case "reminders":
+      return "#/reminders";
+    case "work":
+      return r.after ? `#/work?${new URLSearchParams({ after: r.after })}` : "#/work";
+    case "calendar":
+      return r.month ? `#/calendar?month=${r.month}` : "#/calendar";
   }
 }
 
@@ -85,5 +112,7 @@ export function href(r: Route): string {
 export function focusKey(route: Route): string {
   if (route.page === "item") return `item:${route.id}`;
   if (route.page === "person") return `person:${route.id}`;
+  // Each action in the work-through is a new page; a month change keeps focus on its button.
+  if (route.page === "work") return `work:${route.after ?? ""}`;
   return route.page;
 }

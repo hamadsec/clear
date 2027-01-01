@@ -60,6 +60,7 @@ from clear.api.schemas import (
     InterpretationOverview,
     InterpretSettingsIn,
     InterpretSettingsOut,
+    ItemActions,
     ItemOut,
     ItemPage,
     ItemWithText,
@@ -1446,6 +1447,27 @@ async def get_action(
         return _one(db, view)
 
     return await db.run(work)
+
+
+@router.get("/items/{item_id}/actions", response_model=ItemActions, responses=_errors(404))
+async def get_item_actions(
+    request: Request, item_id: Annotated[str, Path(max_length=64)], db: Db, actor: Owner
+) -> ItemActions:
+    """FR-18.11: an item's actions on the item, with state and why, closed ones included.
+    An item that is not in holdings (gone, or locked: never read, so never an action) is 404."""
+    today, tz = _today(request)
+
+    def work() -> ItemActions | None:
+        if db.item_stores()[Store.HOLDINGS].get(item_id) is None:
+            return None
+        db.audit().append(actor=actor.name, purpose="view", op="action.read", item_id=item_id)
+        views = actions.for_item(db.conn(Store.HOLDINGS), item_id, today, tz=tz)
+        return ItemActions(actions=_action_outs(db, views))
+
+    got = await db.run(work)
+    if got is None:
+        raise not_found()
+    return got
 
 
 @router.post(
