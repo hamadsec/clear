@@ -24,7 +24,7 @@ def test_health_and_meta_need_no_session(anon: TestClient) -> None:
     assert anon.get("/v1/health").json() == {"ok": True}
     assert anon.get("/v1/meta").json() == {
         "contract": "1.0",
-        "engine": "0.4.8",
+        "engine": "0.5.0",
         "timezone": "UTC",
     }
 
