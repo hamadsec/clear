@@ -157,8 +157,16 @@ def test_api_never_opens_the_index_writable(
         assert c.post("/v1/session", json={"passphrase": PASSPHRASE}).status_code == 204
         made = c.post("/v1/captures", data={"text": "Made-up note: koivu."}).json()
         c.post("/v1/captures", data={"text": "Made-up locked: kuusi.", "locked": "true"})
-        for path in ("/v1/items", f"/v1/items/{made['id']}", "/v1/status", "/v1/interpretation"):
+        for path in (
+            "/v1/items",
+            f"/v1/items/{made['id']}",
+            f"/v1/items/{made['id']}/interpretation",
+            "/v1/status",
+            "/v1/interpretation",
+            "/v1/entities",
+        ):
             assert c.get(path).status_code == 200, path
+        assert c.get("/v1/entities/1").status_code == 404
         assert c.get("/v1/search", params={"q": "koivu"}).status_code == 200
         assert c.post("/v1/ask", json={"question": "koivu"}).status_code == 200
         r = c.post("/v1/ask/summary", json={"question": "koivu", "passage_ids": [1]})

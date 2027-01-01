@@ -15,7 +15,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Any, Literal, cast
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request, Response
 from fastapi.responses import FileResponse
 from starlette.requests import ClientDisconnect
 
@@ -37,6 +37,10 @@ from clear.api.schemas import (
     AskOut,
     CaptureOut,
     ChangeSummary,
+    EntityList,
+    EntityMention,
+    EntityOut,
+    EntityView,
     ErrorBody,
     Health,
     HelpRouteOut,
@@ -115,6 +119,7 @@ from clear.interpret.spend import month_spent
 from clear.items import Item, ItemStore, Kind
 from clear.layers import Actor
 from clear.runs import last_run, runs_on_day, status
+from clear.search import entities
 from clear.search.ask import CHANGED, NO_LAYER, Scope, Unavailable
 from clear.search.client import NO_TOKEN, ask_worker, forget_worker, stored_token, summarise_worker
 from clear.search.indexer import CATCHING_UP_WORDS, index_status
@@ -745,7 +750,14 @@ async def get_interpretation(item_id: str, db: Db, actor: Owner) -> Interpretati
         if stores[Store.HOLDINGS].get(item_id) is None:
             return None
         db.audit().append(actor=actor.name, purpose="view", op="interpret.read", item_id=item_id)
-        return overview.item_interpretation(db.conn(Store.HOLDINGS), item_id)
+        holdings = db.conn(Store.HOLDINGS)
+        found = overview.item_interpretation(holdings, item_id)
+        index = db.index()
+        if found is not None and index is not None:
+            groups = entities.entities_of_item(index, holdings, item_id)
+            for f in found["facts"]:
+                f["entity_id"] = groups.get(f["id"])
+        return found
 
     found = await db.run(work)
     if found is None:
@@ -1119,6 +1131,70 @@ async def get_search(
         )
 
     return await db.run(work)
+
+
+def _entity(e: entities.EntityOut) -> EntityOut:
+    return EntityOut(id=e.id, kind=e.kind, name=e.name, items=e.items)
+
+
+@router.get("/entities", response_model=EntityList, responses=_errors(422))
+async def get_entities(
+    db: Db,
+    actor: Owner,
+    kind: Literal["person", "place"] | None = None,
+    q: Annotated[str | None, Query(max_length=200)] = None,
+    limit: Annotated[int, Query(ge=1, le=entities.ENTITIES_LIMIT)] = 200,
+) -> EntityList:
+    """People and places found by Clear in own and external items (FR-4.1), the most
+    mentioned first. `q` keeps the names that hold its words (case and width set aside).
+    Every one is re-checked against base; nothing comes from the index but ids."""
+
+    def work() -> EntityList:
+        db.audit().append(actor=actor.name, purpose="view", op="entities.read")
+        index = db.index()
+        if index is None:
+            return EntityList(entities=[], state="catching_up")
+        holdings = db.conn(Store.HOLDINGS)
+        st = index_status(index, holdings)
+        behind = st.state == "catching_up" and st.reason == CATCHING_UP_WORDS
+        found = entities.list_entities(index, holdings, kind=kind, q=q or None, limit=limit)
+        return EntityList(
+            entities=[_entity(e) for e in found], state="catching_up" if behind else "ok"
+        )
+
+    return await db.run(work)
+
+
+@router.get("/entities/{entity_id}", response_model=EntityView, responses=_errors(404))
+async def get_entity(
+    entity_id: Annotated[int, Path(ge=1, le=2**63 - 1)], db: Db, actor: Owner
+) -> EntityView:
+    """One person or place and its items in the order they happened (FR-4.4)."""
+
+    def work() -> EntityView | None:
+        db.audit().append(actor=actor.name, purpose="view", op="entities.read")
+        index = db.index()
+        if index is None:
+            return None
+        holdings = db.conn(Store.HOLDINGS)
+        found = entities.get_entity(index, holdings, entity_id)
+        if found is None:
+            return None
+        stores = db.item_stores()
+        history = [
+            EntityMention(
+                item=ItemOut.of(r.item, _display(stores, r.item)),
+                fact_id=r.fact_id,
+                happened_at=r.happened_at,
+            )
+            for r in entities.entity_history(index, holdings, entity_id)
+        ]
+        return EntityView(entity=_entity(found), history=history)
+
+    got = await db.run(work)
+    if got is None:
+        raise not_found()
+    return got
 
 
 def _scope_for(db: RequestDb, request: Request, start: date | None, end: date | None) -> Scope:

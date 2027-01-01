@@ -8,7 +8,8 @@ const LINKS: { label: string; to: Route }[] = [
 ];
 
 function section(r: Route): Route["page"] {
-  return r.page === "item" ? "items" : r.page;
+  // An item and the people and places found in the items are parts of My items.
+  return r.page === "item" || r.page === "people" || r.page === "person" ? "items" : r.page;
 }
 
 export default function Nav({ route }: { route: Route }) {

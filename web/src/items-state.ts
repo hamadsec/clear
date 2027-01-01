@@ -1,7 +1,7 @@
 // The small rules of the "My items" and item pages, kept out of the components to be tested.
 // Stand-ins for screens 4 and 5 (Architecture section 7), replaced whole in Phase 6.
 import type { components } from "./api/schema";
-import type { Kind } from "./routes";
+import type { EntityKind, Kind } from "./routes";
 
 type S = components["schemas"];
 export type ItemOut = S["ItemOut"];
@@ -136,4 +136,46 @@ const ORIGIN_WORDS: Record<string, string> = {
 /** An origin Clear does not know is shown as it is (FR-20.3). */
 export function originWords(origin: string): string {
   return ORIGIN_WORDS[origin] ?? origin;
+}
+
+// --- people and places found by Clear (Phase 4 Task 5) ---------------------------------------
+
+export const ENTITY_KIND_LABELS: Record<EntityKind, string> = { person: "People", place: "Places" };
+
+const ENTITY_WORD: Record<EntityKind, string> = { person: "Person", place: "Place" };
+
+/** Said wherever the groups are shown: Clear made them, not the owner, and they can be wrong. */
+export const FOUND_BY_CLEAR =
+  "Found by Clear in your items. Clear groups names by their spelling, so one person or place may show up twice.";
+
+const inItems = (n: number) => (n === 1 ? "in 1 item" : `in ${n} items`);
+
+/** A row of the list: "Person · in 3 items". */
+export function entityLine(e: { kind: EntityKind; items: number }): string {
+  return `${ENTITY_WORD[e.kind]} · ${inItems(e.items)}`;
+}
+
+/** Under a person's or place's name: what it is, and the order of its items (FR-4.4). */
+export function mentionsLine(e: { kind: EntityKind; items: number }): string {
+  const line = `${ENTITY_WORD[e.kind]} found by Clear, ${inItems(e.items)}.`;
+  return e.items > 1 ? `${line} Oldest first.` : line;
+}
+
+/** The people list's one status line. While search catches up it never says Clear found
+ * nobody (FR-6.3). */
+export function entitiesStatus({
+  state,
+  any,
+  q,
+}: {
+  state: "ok" | "catching_up";
+  any: boolean;
+  q: string | undefined;
+}): string {
+  if (any) {
+    const found = "People and places in your items, the most mentioned first.";
+    return state === "catching_up" ? `${found} ${CATCHING_UP}` : found;
+  }
+  if (state === "catching_up") return `None found yet. ${CATCHING_UP}`;
+  return q ? "No person or place has that name." : "Clear has not found any people or places yet.";
 }

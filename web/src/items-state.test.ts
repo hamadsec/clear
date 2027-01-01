@@ -13,6 +13,11 @@ import {
   rowTitle,
   NOTHING_YET,
   searchStatus,
+  entitiesStatus,
+  entityLine,
+  ENTITY_KIND_LABELS,
+  FOUND_BY_CLEAR,
+  mentionsLine,
 } from "./items-state";
 import { focusKey, href, parse, type Route } from "./routes";
 
@@ -46,6 +51,10 @@ test("parse and href round-trip every route", () => {
     { page: "items", kind: "voice", q: "رسید & ?#=" },
     { page: "item", id: "0190a0b0-0000-7000-8000-000000000001" },
     { page: "ask" },
+    { page: "people" },
+    { page: "people", kind: "place" },
+    { page: "people", kind: "person", q: "Made-up ٹیسٹ & ?#=" },
+    { page: "person", id: 42 },
   ];
   for (const r of routes) expect(parse(href(r))).toEqual(r);
   expect(parse("#/items?kind=photo&q=lasku")).toEqual({ page: "items", kind: "photo", q: "lasku" });
@@ -152,4 +161,40 @@ test("focus moves on a page change, not on a search or a filter (Phase 4 review 
   expect(focusKey({ page: "items" })).toBe(focusKey({ page: "items", q: "lasku", kind: "photo" }));
   expect(focusKey({ page: "items" })).not.toBe(focusKey({ page: "ask" }));
   expect(focusKey({ page: "item", id: "a" })).not.toBe(focusKey({ page: "item", id: "b" }));
+});
+
+test("people and places: routes, a page change moves focus, a bad id or kind is dropped", () => {
+  expect(href({ page: "people" })).toBe("#/people");
+  expect(href({ page: "person", id: 7 })).toBe("#/people/7");
+  expect(parse("#/people?kind=place&q=kotka")).toEqual({ page: "people", kind: "place", q: "kotka" });
+  expect(parse("#/people?kind=thing&q=")).toEqual({ page: "people" });
+  for (const bad of ["#/people/0", "#/people/-1", "#/people/abc", "#/people/1.5", "#/people/1/x", "#/people/99999999999999999999"]) {
+    expect(parse(bad)).toEqual({ page: "capture" });
+  }
+  expect(focusKey({ page: "person", id: 1 })).not.toBe(focusKey({ page: "person", id: 2 }));
+  expect(focusKey({ page: "people" })).toBe(focusKey({ page: "people", kind: "place", q: "x" }));
+});
+
+test("people and places are named as found by Clear, with plain counts", () => {
+  expect(ENTITY_KIND_LABELS).toEqual({ person: "People", place: "Places" });
+  expect(FOUND_BY_CLEAR).toBe(
+    "Found by Clear in your items. Clear groups names by their spelling, so one person or place may show up twice.",
+  );
+  expect(entityLine({ kind: "person", items: 3 })).toBe("Person · in 3 items");
+  expect(entityLine({ kind: "place", items: 1 })).toBe("Place · in 1 item");
+  expect(mentionsLine({ kind: "person", items: 2 })).toBe("Person found by Clear, in 2 items. Oldest first.");
+  expect(mentionsLine({ kind: "place", items: 1 })).toBe("Place found by Clear, in 1 item.");
+});
+
+test("the people list's status never says nobody while search catches up (FR-6.3)", () => {
+  expect(entitiesStatus({ state: "ok", any: true, q: undefined })).toBe(
+    "People and places in your items, the most mentioned first.",
+  );
+  expect(entitiesStatus({ state: "ok", any: false, q: undefined })).toBe("Clear has not found any people or places yet.");
+  expect(entitiesStatus({ state: "ok", any: false, q: "x" })).toBe("No person or place has that name.");
+  const behind = entitiesStatus({ state: "catching_up", any: false, q: undefined });
+  expect(behind).toBe("None found yet. Search is still catching up, so the newest items may not be found yet.");
+  expect(entitiesStatus({ state: "catching_up", any: true, q: undefined })).toBe(
+    "People and places in your items, the most mentioned first. Search is still catching up, so the newest items may not be found yet.",
+  );
 });

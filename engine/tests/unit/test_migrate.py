@@ -43,7 +43,7 @@ def test_applied_at_is_utc_z(tmp_path: Path) -> None:
 def test_index_store_holds_the_search_tables_and_no_text_column(tmp_path: Path) -> None:
     """Phase 1 recorded version 1 with no table; Phase 4 adds the search index (Task 2)."""
     c = open_db(tmp_path / "index.db")
-    assert migrate(c, Store.INDEX) == ["0001_init", "0002_search"]
+    assert migrate(c, Store.INDEX) == ["0001_init", "0002_search", "0003_entities"]
     require_schema(c, Store.INDEX)
     tables = {r[0] for r in c.execute("select name from sqlite_master where type = 'table'")}
     assert {
@@ -54,11 +54,14 @@ def test_index_store_holds_the_search_tables_and_no_text_column(tmp_path: Path) 
         "fact_words",
         "indexed_item",
         "index_mark",
+        "entity",
+        "entity_item",
     } <= tables
-    # The plain tables hold offsets and ids only: no column could hold the owner's text.
-    for t in ("passage", "fact_entry", "indexed_item"):
+    # The plain tables hold offsets and ids only: no column could hold the owner's text. A
+    # person or place is kept by the digest of its folded name, never the name (Task 5).
+    for t in ("passage", "fact_entry", "indexed_item", "entity", "entity_item"):
         cols = {r[1] for r in c.execute(f"pragma table_info({t})")}
-        assert "text" not in cols, t
+        assert not cols & {"text", "name", "value"}, t
     for t in ("passage_words", "passage_grams", "fact_words"):
         sql = c.execute("select sql from sqlite_master where name = ?", (t,)).fetchone()[0]
         assert "content=''" in sql and "contentless_delete=1" in sql, t

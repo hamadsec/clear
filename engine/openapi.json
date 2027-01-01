@@ -246,6 +246,117 @@
         "title": "ChangeSummary",
         "type": "object"
       },
+      "EntityList": {
+        "properties": {
+          "entities": {
+            "items": {
+              "$ref": "#/components/schemas/EntityOut"
+            },
+            "title": "Entities",
+            "type": "array"
+          },
+          "state": {
+            "description": "catching_up while some items are not indexed yet: then an empty list is not \"nobody\" (FR-6.3, FR-13.5)",
+            "enum": [
+              "ok",
+              "catching_up"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entities",
+          "state"
+        ],
+        "title": "EntityList",
+        "type": "object"
+      },
+      "EntityMention": {
+        "properties": {
+          "fact_id": {
+            "title": "Fact Id",
+            "type": "string"
+          },
+          "happened_at": {
+            "description": "when it happened: the item's captured_at",
+            "title": "Happened At",
+            "type": "string"
+          },
+          "item": {
+            "$ref": "#/components/schemas/ItemOut"
+          }
+        },
+        "required": [
+          "item",
+          "fact_id",
+          "happened_at"
+        ],
+        "title": "EntityMention",
+        "type": "object"
+      },
+      "EntityOut": {
+        "description": "A person or place found by Clear (FR-4.1): facts of that kind grouped by their spelling,\nfolded (case, width and surrounding punctuation set aside). Found by Clear, never the\nowner's own grouping; \"Anna\" and \"Anna K.\" stay two (merging is not in the MVP).",
+        "properties": {
+          "derived": {
+            "const": true,
+            "default": true,
+            "title": "Derived",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "items": {
+            "description": "how many items mention it",
+            "title": "Items",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "person",
+              "place"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "description": "the most frequent spelling in the items, read from them now",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "items"
+        ],
+        "title": "EntityOut",
+        "type": "object"
+      },
+      "EntityView": {
+        "description": "One person or place, and the items that mention it in the order they happened\n(FR-4.4).",
+        "properties": {
+          "entity": {
+            "$ref": "#/components/schemas/EntityOut"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/EntityMention"
+            },
+            "title": "History",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entity",
+          "history"
+        ],
+        "title": "EntityView",
+        "type": "object"
+      },
       "ErrorBody": {
         "properties": {
           "error": {
@@ -313,6 +424,18 @@
           "derived_at": {
             "title": "Derived At",
             "type": "string"
+          },
+          "entity_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "for a person or place: the id of the group Clear found it in (GET /v1/entities/{entity_id}); null for other facts, or until the worker has grouped it",
+            "title": "Entity Id"
           },
           "id": {
             "title": "Id",
@@ -2812,6 +2935,158 @@
           }
         },
         "summary": "Get Changes Summary"
+      }
+    },
+    "/v1/entities": {
+      "get": {
+        "description": "People and places found by Clear in own and external items (FR-4.1), the most\nmentioned first. `q` keeps the names that hold its words (case and width set aside).\nEvery one is re-checked against base; nothing comes from the index but ids.",
+        "operationId": "get_entities_v1_entities_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "person",
+                    "place"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Get Entities"
+      }
+    },
+    "/v1/entities/{entity_id}": {
+      "get": {
+        "description": "One person or place and its items in the order they happened (FR-4.4).",
+        "operationId": "get_entity_v1_entities__entity_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entity_id",
+            "required": true,
+            "schema": {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Entity Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Entity"
       }
     },
     "/v1/health": {

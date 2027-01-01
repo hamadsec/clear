@@ -127,6 +127,9 @@ export default function Items({
             </a>
           </li>
         ))}
+        <li>
+          <a href={href({ page: "people" })}>People and places</a>
+        </li>
       </ul>
       </nav>
       {q && found && (

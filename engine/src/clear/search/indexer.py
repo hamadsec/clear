@@ -31,7 +31,7 @@ from clear.interpret.apply import current_facts, current_readings
 from clear.interpret.openrouter import ModelError, OpenRouter
 from clear.interpret.settings import InterpretSettings
 from clear.items import _VISIBLE
-from clear.search import vectors
+from clear.search import entities, vectors
 from clear.search.passages import cut, passage_text, source_text, text_digest, version_of
 from clear.search.words import INDEXED_LAYERS, drift_past_share, fold, fts_drift
 
@@ -54,6 +54,9 @@ M_SINCE, M_DAILY, M_WORKING, M_RELEASED, M_PAUSE, M_EMBED_FROM = (
 # ruling 2). Vectors of two models are never mixed: while it differs from the model now set,
 # no new entry is made, Ask searches by words only, and the status asks for `index rebuild`.
 M_EMBED_MODEL = "embed_model"
+# Set once every indexed item's people and places were grouped (Phase 4 Task 5). An index made
+# before the entity tables has none: the next cycle groups them all, without re-indexing words.
+M_ENTITIES = "entities"
 
 CATCHING_UP_WORDS = "Search is still catching up with recent changes"
 CATCHING_UP_MEANING = "meaning entries are still being made"
@@ -267,13 +270,16 @@ def _drop_facts(index: sqlite3.Connection, ids: list[int]) -> None:
         index.execute("DELETE FROM fact_entry WHERE id = ?", (fid,))
 
 
-def _forget_rows(index: sqlite3.Connection, item_id: str) -> int:
+def _forget_rows(index: sqlite3.Connection, item_id: str, *, groups: bool = True) -> int:
+    """The item's rows go. With `groups` its people and places go too; `_index_item` passes
+    False and groups the item again in the same transaction, so a kept name keeps its id."""
     pids = [r[0] for r in index.execute("SELECT id FROM passage WHERE item_id = ?", (item_id,))]
     fids = [r[0] for r in index.execute("SELECT id FROM fact_entry WHERE item_id = ?", (item_id,))]
     _drop_passages(index, pids)
     _drop_facts(index, fids)
     gone = index.execute("DELETE FROM indexed_item WHERE item_id = ?", (item_id,)).rowcount
-    return len(pids) + len(fids) + gone
+    grouped = entities.forget_entities(index, item_id) if groups else 0
+    return len(pids) + len(fids) + gone + grouped
 
 
 _WORD_TABLES = ("passage_words", "passage_grams", "fact_words")
@@ -500,7 +506,8 @@ def _index_item(
     for n, group in enumerate(groups):
         with write_tx(index):
             if n == 0:
-                _forget_rows(index, base.item_id)
+                _forget_rows(index, base.item_id, groups=False)
+                entities.refresh_entities(index, holdings, base.item_id)
                 for f in facts:
                     cur = index.execute(
                         "INSERT INTO fact_entry (item_id, fact_id, layer, base_version) "
@@ -713,6 +720,8 @@ def index_cycle(
         removed += 1
     if removed:
         purge_words(index)
+    if _mark(index, M_ENTITIES) is None:
+        regroup_all(holdings, index)
     changed = sorted(
         (b for b in bases.values() if indexed.get(b.item_id) != b.version),
         key=lambda b: (b.changed_at, b.item_id),
@@ -779,7 +788,23 @@ def _orphans(index: sqlite3.Connection, known: set[str]) -> int:
                 if r[0] not in passage_ids
             ]
             n += vectors.drop(index, stray)
+        n += entities.forget_strays(index, known)
     return n
+
+
+def regroup_all(holdings: sqlite3.Connection, index: sqlite3.Connection) -> int:
+    """Group every indexed item's people and places again from base (Phase 4 Task 5), at most
+    INDEX_TX_PASSAGES items per transaction; then set the mark. Returns the items done. Run
+    once after the upgrade that brings the entity tables, and by the daily check, which so
+    also catches a sign of risk raised since an item was grouped."""
+    ids = [r[0] for r in index.execute("SELECT item_id FROM indexed_item ORDER BY item_id")]
+    for start in range(0, len(ids), INDEX_TX_PASSAGES):
+        with write_tx(index):
+            for item_id in ids[start : start + INDEX_TX_PASSAGES]:
+                entities.refresh_entities(index, holdings, item_id)
+    with write_tx(index):
+        _set_mark(index, M_ENTITIES, "1")
+    return len(ids)
 
 
 def refresh_working_set(
@@ -845,6 +870,7 @@ def daily_check(
         else:
             fixed += 1
     refresh_working_set(holdings, index, now)
+    regroup_all(holdings, index)
     # Deleted rows past a fifth of the live ones: the word tables are made again (0.4.2), which
     # also drops every deleted token. Otherwise 'optimize' merges them out (review I3).
     recreated = any(drift_past_share(d, live) for d, live in word_drift(index).values())
@@ -886,6 +912,8 @@ def rebuild(index: sqlite3.Connection) -> None:
         index.execute("DELETE FROM passage")
         index.execute("DELETE FROM fact_entry")
         index.execute("DELETE FROM indexed_item")
+        index.execute("DELETE FROM entity_item")
+        index.execute("DELETE FROM entity")
         index.execute("DELETE FROM index_mark WHERE name != ?", (M_RELEASED,))
         if vectors.has_table(index):
             index.execute("DROP TABLE passage_vec")

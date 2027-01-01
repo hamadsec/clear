@@ -398,6 +398,15 @@ h2 {
   font-style: normal;
 }
 
+/* A person's or place's page (Phase 4 Task 5): a link of its own under the fact, never in its
+   button, tall enough to tap (44 px). */
+.fact-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 0.25rem;
+}
+
 .content {
   margin-top: 1.25rem;
   border-top: 1px solid var(--line);

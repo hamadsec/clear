@@ -3,7 +3,7 @@
 import createClient from "openapi-fetch";
 import { helpOfCapture, helpOnStart, type Help } from "../capture-state";
 import type { Pending, SendResult } from "../queue";
-import type { Kind } from "../routes";
+import type { EntityKind, Kind } from "../routes";
 import type { components, paths } from "./schema";
 
 // Same origin: the session cookie is the api's (HttpOnly); the page never touches it.
@@ -170,6 +170,24 @@ export function summarise(question: string, passageIds: number[]): Promise<Got<S
     got(
       await api.POST("/v1/ask/summary", { body: { question, passage_ids: passageIds } }),
       "The summary could not be written this time.",
+    ),
+  );
+}
+
+export function listEntities(kind?: EntityKind, q?: string): Promise<Got<S["EntityList"]>> {
+  return attempt(async () =>
+    got(
+      await api.GET("/v1/entities", { params: { query: { kind, q: q || undefined } } }),
+      "Clear could not list the people and places. Try again in a moment.",
+    ),
+  );
+}
+
+export function getEntity(id: number): Promise<Got<S["EntityView"]>> {
+  return attempt(async () =>
+    got(
+      await api.GET("/v1/entities/{entity_id}", { params: { path: { entity_id: id } } }),
+      "This person or place is not here any more. Its items may have changed.",
     ),
   );
 }

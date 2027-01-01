@@ -85,6 +85,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/entities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Entities
+         * @description People and places found by Clear in own and external items (FR-4.1), the most
+         *     mentioned first. `q` keeps the names that hold its words (case and width set aside).
+         *     Every one is re-checked against base; nothing comes from the index but ids.
+         */
+        get: operations["get_entities_v1_entities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/entities/{entity_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Entity
+         * @description One person or place and its items in the order they happened (FR-4.4).
+         */
+        get: operations["get_entity_v1_entities__entity_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/health": {
         parameters: {
             query?: never;
@@ -539,6 +581,69 @@ export interface components {
              */
             judgement_share: number | null;
         };
+        /** EntityList */
+        EntityList: {
+            /** Entities */
+            entities: components["schemas"]["EntityOut"][];
+            /**
+             * State
+             * @description catching_up while some items are not indexed yet: then an empty list is not "nobody" (FR-6.3, FR-13.5)
+             * @enum {string}
+             */
+            state: "ok" | "catching_up";
+        };
+        /** EntityMention */
+        EntityMention: {
+            /** Fact Id */
+            fact_id: string;
+            /**
+             * Happened At
+             * @description when it happened: the item's captured_at
+             */
+            happened_at: string;
+            item: components["schemas"]["ItemOut"];
+        };
+        /**
+         * EntityOut
+         * @description A person or place found by Clear (FR-4.1): facts of that kind grouped by their spelling,
+         *     folded (case, width and surrounding punctuation set aside). Found by Clear, never the
+         *     owner's own grouping; "Anna" and "Anna K." stay two (merging is not in the MVP).
+         */
+        EntityOut: {
+            /**
+             * Derived
+             * @default true
+             * @constant
+             */
+            derived: true;
+            /** Id */
+            id: number;
+            /**
+             * Items
+             * @description how many items mention it
+             */
+            items: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "person" | "place";
+            /**
+             * Name
+             * @description the most frequent spelling in the items, read from them now
+             */
+            name: string;
+        };
+        /**
+         * EntityView
+         * @description One person or place, and the items that mention it in the order they happened
+         *     (FR-4.4).
+         */
+        EntityView: {
+            entity: components["schemas"]["EntityOut"];
+            /** History */
+            history: components["schemas"]["EntityMention"][];
+        };
         /** ErrorBody */
         ErrorBody: {
             error: components["schemas"]["ErrorDetail"];
@@ -569,6 +674,11 @@ export interface components {
             derived: true;
             /** Derived At */
             derived_at: string;
+            /**
+             * Entity Id
+             * @description for a person or place: the id of the group Clear found it in (GET /v1/entities/{entity_id}); null for other facts, or until the worker has grouped it
+             */
+            entity_id?: number | null;
             /** Id */
             id: string;
             /** Iso Date */
@@ -1594,6 +1704,97 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_entities_v1_entities_get: {
+        parameters: {
+            query?: {
+                kind?: ("person" | "place") | null;
+                q?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EntityList"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_entity_v1_entities__entity_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entity_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EntityView"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

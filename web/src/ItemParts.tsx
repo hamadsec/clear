@@ -4,6 +4,7 @@ import type { components } from "./api/schema";
 import { factQuote, groupFacts } from "./format";
 import { confidenceLabel } from "./items-state";
 import { Marked } from "./Matches";
+import { href } from "./routes";
 
 type S = components["schemas"];
 
@@ -54,6 +55,11 @@ export function FactsFound({
                       </span>
                     )}
                   </button>
+                  {f.entity_id != null && (f.type === "person" || f.type === "place") && (
+                    <a className="fact-link" href={href({ page: "person", id: f.entity_id })}>
+                      All items with this {f.type}
+                    </a>
+                  )}
                 </li>
               );
             })}

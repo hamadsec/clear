@@ -268,12 +268,12 @@ def test_search_code_in_the_worker_never_names_the_locked_store() -> None:
         r"Store\.LOCKED|locked\.db|artifacts-locked|data/locked|Store\(\s*['\"]locked"
     )
     checked = []
-    for name in ("indexer", "vectors", "passages", "estimate", "ask", "server"):
+    for name in ("indexer", "vectors", "passages", "estimate", "ask", "server", "entities"):
         p = folder / f"{name}.py"
         if p.exists():
             assert not forbidden.search(p.read_text(encoding="utf-8")), p.name
             checked.append(name)
-    assert {"indexer", "vectors", "passages", "estimate"} <= set(checked)
+    assert {"indexer", "vectors", "passages", "estimate", "entities"} <= set(checked)
 
 
 def test_trigram_finds_finnish_inflected_and_partial_words(idx: Idx) -> None:

@@ -162,3 +162,25 @@ test("a table cell is inline text only: no HTML from the note becomes live", () 
   expect(out).toContain("&lt;img src=x onerror=alert(1)&gt;");
   expect(out).toContain("<strong>bold</strong>");
 });
+
+test("a person or place links to its page, found by Clear; other facts link nowhere", () => {
+  const out = renderToStaticMarkup(
+    <FactsFound
+      facts={[
+        fact({ id: "p", type: "person", value: "Made-up Aila", entity_id: 12 }),
+        fact({ id: "q", type: "place", value: "Made-up Town", entity_id: 13 }),
+        fact({ id: "r", type: "person", value: "Made-up Not Yet", entity_id: null }),
+        fact({ id: "d", type: "date", value: "1 May" }),
+      ]}
+      text="Made-up Aila in Made-up Town on 1 May"
+      readings={[]}
+      chosen={null}
+      onChoose={() => {}}
+    />,
+  );
+  expect(out).toContain('<a class="fact-link" href="#/people/12">All items with this person</a>');
+  expect(out).toContain('<a class="fact-link" href="#/people/13">All items with this place</a>');
+  expect(out.match(/class="fact-link"/g)?.length).toBe(2);
+  // A link is never inside the fact's button.
+  expect(out).not.toMatch(/<button[^>]*>(?:(?!<\/button>).)*<a /s);
+});

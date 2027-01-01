@@ -242,6 +242,40 @@ def _has_words(value: str) -> str:
     return value
 
 
+class EntityOut(BaseModel):
+    """A person or place found by Clear (FR-4.1): facts of that kind grouped by their spelling,
+    folded (case, width and surrounding punctuation set aside). Found by Clear, never the
+    owner's own grouping; "Anna" and "Anna K." stay two (merging is not in the MVP)."""
+
+    id: int
+    kind: Literal["person", "place"]
+    name: str = Field(description="the most frequent spelling in the items, read from them now")
+    items: int = Field(description="how many items mention it")
+    derived: Literal[True] = True
+
+
+class EntityList(BaseModel):
+    entities: list[EntityOut]
+    state: Literal["ok", "catching_up"] = Field(
+        description="catching_up while some items are not indexed yet: then an empty list "
+        'is not "nobody" (FR-6.3, FR-13.5)'
+    )
+
+
+class EntityMention(BaseModel):
+    item: ItemOut
+    fact_id: str
+    happened_at: str = Field(description="when it happened: the item's captured_at")
+
+
+class EntityView(BaseModel):
+    """One person or place, and the items that mention it in the order they happened
+    (FR-4.4)."""
+
+    entity: EntityOut
+    history: list[EntityMention]
+
+
 class AskIn(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
     question: str = Field(min_length=1, max_length=QUESTION_MAX)
@@ -399,6 +433,11 @@ class FactView(BaseModel):
     model: str
     derived_at: str
     derived: Literal[True]
+    entity_id: int | None = Field(
+        default=None,
+        description="for a person or place: the id of the group Clear found it in (GET "
+        "/v1/entities/{entity_id}); null for other facts, or until the worker has grouped it",
+    )
 
 
 class ProposalView(BaseModel):

@@ -18,6 +18,8 @@ import Ask from "./Ask";
 import Items from "./Items";
 import ItemView from "./ItemView";
 import Nav from "./Nav";
+import People from "./People";
+import Person from "./Person";
 import { backoffSeconds, drain, indexedDbStore, type Pending } from "./queue";
 import { focusKey, parse, type Route } from "./routes";
 import SignIn from "./SignIn";
@@ -197,6 +199,10 @@ export default function App() {
       )}
       {session === "in" && route.page === "item" && <ItemView id={route.id} onSignIn={signInAgain} />}
       {session === "in" && route.page === "ask" && <Ask onSignIn={signInAgain} />}
+      {session === "in" && route.page === "people" && (
+        <People kind={route.kind} q={route.q} onSignIn={signInAgain} />
+      )}
+      {session === "in" && route.page === "person" && <Person id={route.id} onSignIn={signInAgain} />}
       {session === "in" && route.page === "capture" && <Capture onCapture={capture} />}
       {/* The capture queue's line; the other pages lead with their own (FR-20.10). */}
       {session !== "checking" && (route.page === "capture" || session === "out") && (
