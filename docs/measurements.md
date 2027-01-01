@@ -2,6 +2,8 @@
 
 This is how Clear behaved under load on one home PC. It is the "real workload" check left to Phase 1 by Architecture 8.2, item 1.
 
+**Phase 5, actions and the daily reminder (2027-01-01), measured at one-fifth scale.** The action gate and the daily phone reminder were measured on this PC against two stubs: a made-up OpenRouter (answering at once while the corpus was read, then in 0.2 s a call) and a made-up push service playing three phones. No real model, push service or phone was involved. The corpus was synthetic: 1,000 made-up notes in English, Finnish and Urdu, a third of them with a bill, a reply awaited or a choice on a line of its own. That is the one fifth of the planned 5,000 notes that Phase 4 could hold in this PC's memory, with the owner's own Clear running beside it. One gate cycle took at most 0.1 s under a capture load, and a recheck of every action 0.9 s. The daily message reached all three phones 1.4 s after its time, under the load; capture p95 stayed under 0.1 s. See "Actions and the daily reminder (Phase 5)" below.
+
 **Phase 4, search and Ask (2026-12-31), measured at one-fifth scale.** Word search and Ask were measured on this PC against a made-up OpenRouter (the stub, 0.2 s a call), not a real model. A real model adds its own time to every Ask: Phase 0 measured about 1.8 to 2 s per call. The corpus was synthetic: 1,000 made-up notes in English, Finnish and Urdu (4,000 passages), then about 2,000 more items from the capture load. That is **one fifth of the planned year's worth** (5,000 notes). A 5,000-note run was stopped by memory, because the owner's own Clear was running beside it. Word search p95 was 0.14 s under load (NFR-1.3 asks for under 3 s). The rebuild from an empty index took 114 s, but its answers did not all match the ones before: see "Search and Ask (Phase 4)" below. Year-three size (300,000 meaning entries) was measured only in Phase 0, with more memory than the worker has now.
 
 **Since Phase 3 (2026-12-21):** the worker is now measured as a writer alongside capture and an import: three writers on the holdings at once, and the worker killed five times mid-backlog. The model was a stub on the test's own network, so real model call times and costs are not measured here. A power cut is still untested. The material is synthetic: made-up files and notes, not a real folder. The Phase 3 corpus was a quarter of the planned size, because this PC's free memory cannot hold more (see below).
@@ -344,3 +346,53 @@ Both peaks stayed under 75 % of their limits (api 41 %, worker 54 %), so the lim
 - **Index on disk:** about 11.4 MB per 1,000 passages, with words, fragments and 768-number meaning entries together (45.7 MB for 4,000 passages; 98.7 MB for 8,701).
 - **Working set:** 66.5 % of the corpus (notes captured over 18 months: the last 365 days are in it). With the load's new captures, 89.1 % of items.
 - **Index commands:** `index status`, `index estimate`, `index estimate --held` and `index queue --held` (queued 0) all exited 0. `index rebuild` without `--yes` refused at a deliberately high $0.26 (exit 2). `index rebuild --yes` emptied the index, and `index status` then said it was catching up.
+
+## Actions and the daily reminder (Phase 5)
+
+Test: `tests/stack/test_remind_stack.py::test_task7_gate_and_reminder_under_load` (marked `pc`; run alone with `pytest tests/stack -m pc -k task7`). It has a throwaway stack of its own, with the OpenRouter stub and the push stub. The stack imports the made-up notes and waits until every one is read and the gate is up to date. The stub answers at once for this set-up and in 0.2 s for everything measured.
+
+**One fifth of the planned size, and why.** Phase 4 could hold only 1,000 notes in this PC's memory beside the owner's own Clear, so this run used the same size (`CLEAR_TEST_TASK7_NOTES` changes it). Host memory was lower than in Phase 4 (about 1.6 to 1.9 GiB free before each run), and the 1.5 GiB guard and the 700 MB floor were never lowered.
+
+| | |
+|---|---|
+| Date, seed | 2027-01-01, 1820719028 |
+| Host memory free | 1.85 GiB before the stack and before the load; lowest 1.47 GiB (the floor is 700 MB) |
+| Other containers | The owner's own Clear install was running |
+| Corpus | 1,000 notes, 334 with a made-up bill (with a due day 1 to 60 days ahead), a reply awaited (with a day) or a choice |
+| Import, then read, indexed and gated | 10.0 s, then 42.7 s (stub answering at once) |
+| Actions after the corpus | 54 open (bills that entered on their own), 111 proposed (choices), 111 waiting for something to happen first. Bills on the same day were merged as duplicates, as designed |
+
+### The gate and the reminder under a capture load
+
+`tests/stack/load.py` captured without pause for 201 s, and got 9,373 captures acknowledged. Meanwhile the worker read, indexed and gated the load's own captures (33 reading passes, 32 index passes). During that window the test:
+
+1. rechecked every action once, as the worker does daily;
+2. ran 20 gate cycles beside the worker's own, one every 2 s, each timed around the gate alone;
+3. turned the daily reminder on, for a time about three minutes ahead, with three made-up phones subscribed.
+
+| | |
+|---|---|
+| Recheck of every action over the corpus | 0.63 s with nothing else running; **0.87 s** under the load |
+| One gate cycle under the load (20 cycles, up to 50 items each) | median 0.007 s, 95th percentile 0.014 s, **max 0.101 s** |
+| Gate passes while the corpus was read (the worker's own runs) | 4 passes, 444 items; 0.17 s each at most |
+| Reminder, from its time to its run finished | **1.4 s** (the run itself 0.04 s): one `daily` notice, `sent`, 3 phones, 0 failed |
+| Text capture meanwhile | 5,908: median 0.011 s, **p95 0.022 s**, max 0.148 s |
+| File capture meanwhile | 2,958: median 0.027 s, **p95 0.077 s**, max 0.508 s |
+
+- Capture p95 stayed well inside NFR-1.1's 2 s.
+- Exactly one daily notice was recorded, and each phone got exactly one message, each with a valid signature. (The message's words and headers are checked by `test_daily_reminder_end_to_end`.)
+- `database is locked`: 0 (api, worker, backup). `integrity_check` was `ok` on all five databases, and the audit chain held.
+- The reminder runs after the worker's reading and index steps in each pass. In an earlier run of the same test (seed 4174676932) it finished 7.5 s after its time, because a reading pass was under way. The time the owner sets is a time to send from, not a deadline to the second.
+- The worker records a gate run only when an action changed. The load's notes hold no promise, so its own gate passes during the load changed nothing and wrote no run. That is why the test times gate cycles of its own. After the load stopped, `actions status` said "catching up": the gate still had the load's last captures to look at.
+- `actions status`, `actions recheck`, `interpret estimate --actions` and `interpret queue --actions` all ran on this stack, with exit code 0.
+
+### Memory
+
+| | api | worker | OpenRouter stub | push stub |
+|---|---|---|---|---|
+| Peak while the corpus was read, indexed and gated | 71.3 MB | 74.6 MB | 28.7 MB | 23.3 MB |
+| Peak up to the gate cycles under the load | 83.4 MB | 128.1 MB | 21.3 MB | 36.5 MB |
+| Peak over the whole load window, the send included | 128.5 MB | 166.9 MB | 37.7 MB | 36.5 MB |
+| `mem_limit` | 224 MB | 256 MB | 192 MB | 96 MB |
+
+Both peaks stayed under 75 % of their limits (api 57 %, worker 65 %), so the limits stay as they are.
