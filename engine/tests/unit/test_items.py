@@ -105,6 +105,21 @@ def test_nfr_7_1_insert_and_retract_are_recorded(store: ItemStore) -> None:
     assert store.conn.execute("select count(*) from original").fetchone()[0] == 0
 
 
+def test_changes_come_in_the_order_they_were_recorded(
+    store: ItemStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The history is the order of recording, not of the wall clock: a clock stepped back
+    between two changes (a container's clock being corrected) must not swap them. This is
+    what made test_import_revert's test_nfr_7_1_revert_is_recorded fail now and then."""
+    import clear.items as items_module
+
+    stamps = iter(["2026-12-01T10:00:05.000200Z", "2026-12-01T10:00:05.000100Z"])
+    monkeypatch.setattr(items_module, "_now", lambda: next(stamps))
+    store.insert(make_item(text="a"))
+    assert store.retract(ID, OWNER) is True
+    assert [r["op"] for r in store.changes(ID)] == ["capture.create", "item.retract"]
+
+
 def test_retract_absent_returns_false_and_writes_nothing(store: ItemStore) -> None:
     assert store.retract(ID, OWNER) is False
     assert store.changes(ID) == []

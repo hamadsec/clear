@@ -347,6 +347,9 @@ class ItemStore:
         return True
 
     def changes(self, item_id: str) -> builtins.list[sqlite3.Row]:
+        """The item's changes in the order they were recorded. Ids are UUID v7, which Python
+        keeps rising within a process even when the wall clock steps back (RFC 9562 method 1);
+        `at` is the clock's reading and may not (NFR-7.1)."""
         return self.conn.execute(
-            "SELECT * FROM change WHERE item_id = ? ORDER BY at, id", (item_id,)
+            "SELECT * FROM change WHERE item_id = ? ORDER BY id", (item_id,)
         ).fetchall()
