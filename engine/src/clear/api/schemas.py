@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from clear.actions.store import ActionView
 from clear.help.route import HelpRoute
 from clear.imports.revert import batch_state
 from clear.interpret.settings import (
@@ -206,6 +207,12 @@ class Status(BaseModel):
     help_contacts: Literal["ok", "not set", "due for review"]
     interpretation: str = Field(description=_INTERPRETATION_STATUS)
     search: str = Field(description=_SEARCH_STATUS)
+    actions: Literal["up to date", "catching up"] = Field(
+        description="whether every changed item has been through the action gate"
+    )
+    reminders: str = Field(
+        description='"on at HH:MM", "off", "no push key" or "no phone has turned them on"'
+    )
 
 
 # --- search and Ask (Phase 4) ------------------------------------------------------------------
@@ -636,3 +643,123 @@ class ChangeSummary(BaseModel):
     judgement: int
     judgement_share: float | None = Field(description="judgement / (code + judgement); null: none")
     by_op: list[OpCount]
+
+
+# --- actions, Today and the calendar (Phase 5) ---------------------------------------------------
+# No count anywhere (FR-20.34): Today says only whether there are more; a calendar day holds its
+# actions, never a number of them. Days are YYYY-MM-DD local days in the configured zone.
+
+ActionState = Literal["proposed", "open", "waiting_gate", "wish", "closed", "left"]
+ActionKind = Literal["must_do", "good_for_me", "decide", "errand", "waiting_on", "just_know"]
+
+
+class ActionOut(BaseModel):
+    id: str
+    item: ItemOut
+    kind: ActionKind
+    kind_words: str = Field(description='the kind in words, e.g. "Must do" (FR-20.18)')
+    title: str = Field(description="the owner's next action, else the proposed one, else the quote")
+    title_proposed: bool = Field(description='true: show it as "Proposed by Clear" (FR-7.9)')
+    next_action: str | None
+    trigger: str | None
+    trigger_on: str | None
+    due_on: str | None
+    ends_on: str | None
+    deferred_to: str | None
+    consequence: str | None
+    other_party: str | None
+    since: str | None = Field(
+        description="Waiting on: the local day the item was captured (FR-18.13); else null"
+    )
+    options: list[str]
+    state: ActionState
+    late: bool
+    under_way: bool
+    quote: str = Field(description="cut from the item as it is now, at read time")
+    quote_source: Literal["original", "reading"]
+    derived: bool = Field(description="true for a quote from a reading: Clear's, not the owner's")
+    why: str = Field(description="the rule in words and the words it matched (FR-20.6)")
+    promoted: Literal["by the date someone else set", "by you", "not yet"]
+    reason: str | None = Field(description="the owner's reason for a drop or a rejection")
+    version: int = Field(description="send it back with a decision; a stale one is refused")
+
+    @classmethod
+    def of(cls, v: ActionView, item: ItemOut) -> ActionOut:
+        return cls(
+            id=v.id,
+            item=item,
+            kind=v.kind,
+            kind_words=v.kind_words,
+            title=v.title,
+            title_proposed=v.title_proposed,
+            next_action=v.next_action,
+            trigger=v.trigger,
+            trigger_on=v.trigger_on,
+            due_on=v.due_on,
+            ends_on=v.ends_on,
+            deferred_to=v.deferred_to,
+            consequence=v.consequence,
+            other_party=v.other_party,
+            since=v.since,
+            options=list(v.options),
+            state=v.state,
+            late=v.late,
+            under_way=v.under_way,
+            quote=v.quote,
+            quote_source=v.quote_source,
+            derived=v.quote_source == "reading",
+            why=v.why,
+            promoted=v.promoted,
+            reason=v.reason,
+            version=v.version,
+        )
+
+
+class TodayOut(BaseModel):
+    line: str = Field(
+        description='FR-20.10: "Next: <title> by <day in words>." or, with nothing due, '
+        '"Nothing is due in the next three days." (FR-20.36)'
+    )
+    actions: list[ActionOut] = Field(
+        description="at most four: late first (oldest due), then due soonest, then proposals"
+    )
+    more: bool = Field(
+        description='true: offer "Work through the rest one at a time"; never a number'
+    )
+
+
+class ActionPage(BaseModel):
+    actions: list[ActionOut]
+    next_before: str | None
+
+
+class CalendarDay(BaseModel):
+    date: str
+    late: bool
+    actions: list[ActionOut]
+
+
+class CalendarOut(BaseModel):
+    first: str
+    last: str
+    today: str
+    days: list[CalendarDay] = Field(description="only the days with something; no counts")
+    undated: Literal["Actions with no date are on Today and in Actions, not here."] | None
+
+
+class DecisionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    op: Literal["accept", "replace", "reject", "done", "drop", "defer", "kind", "start_now"]
+    next_action: str | None = Field(None, max_length=200)
+    trigger: str | None = Field(None, max_length=200)
+    trigger_on: str | None = Field(None, max_length=10, description="YYYY-MM-DD, with replace")
+    until: str | None = Field(None, max_length=10, description="YYYY-MM-DD after today, with defer")
+    kind: str | None = Field(None, max_length=20, description="one of the six kinds, with kind")
+    reason: str | None = Field(None, max_length=300, description="needed with drop (FR-18.6)")
+    version: int
+
+
+class ReminderSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    on: bool
+    time: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$", description="HH:MM, local")

@@ -12,7 +12,7 @@ import sqlite3
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal
+from typing import Final, Literal
 from zoneinfo import ZoneInfo
 
 from clear.actions.rules import KIND_WORDS, KINDS, NO_CONSEQUENCE, RULE_WORDS, Kind
@@ -25,6 +25,7 @@ from clear.layers import Actor
 __all__ = ["Actor"]
 
 TODAY_MAX = 4  # FR-20.8, NFR-8.3
+NOTICE_DAYS = 3  # D2 (a); (b) sets 1. Fixed in code, not a setting (SRS section 14)
 _SHOWN = (
     f"{_VISIBLE} AND a.state != 'withheld' AND NOT EXISTS "  # noqa: S608 - constant
     "(SELECT 1 FROM item_flag f WHERE f.item_id = a.item_id AND f.kind = 'risk')"
@@ -67,7 +68,7 @@ class ActionView:
     deferred_to: str | None
     consequence: str | None
     other_party: str | None
-    since: str | None  # Waiting on: the item's capture time, UTC (FR-18.13)
+    since: str | None  # Waiting on: the local day of the item's capture (FR-18.13, FR-20.16)
     options: tuple[str, ...]
     state: State
     late: bool
@@ -103,7 +104,7 @@ class CalendarView:
     undated: str | None  # FR-20.12, plan addition 6: where the undated are, never how many
 
 
-UNDATED = "Actions with no date are on Today and in Actions, not here."
+UNDATED: Final = "Actions with no date are on Today and in Actions, not here."
 
 
 @dataclass(frozen=True)
@@ -132,6 +133,11 @@ def day_words(day: str) -> str:
     """'Saturday 2 January 2027': absolute, in words (FR-20.16)."""
     d = date.fromisoformat(day)
     return f"{d.strftime('%A')} {d.day} {d.strftime('%B')} {d.year}"
+
+
+def local_day(stamp: str, tz: str) -> str:
+    """The local day, YYYY-MM-DD, of a UTC stamp in the configured zone."""
+    return datetime.fromisoformat(stamp).astimezone(ZoneInfo(tz)).date().isoformat()
 
 
 def _day(text: str | None) -> date | None:
@@ -178,8 +184,8 @@ def _under_way(a: sqlite3.Row, today: date) -> bool:
 class _Views:
     """Builds views, reading each item's proposals and readings once."""
 
-    def __init__(self, conn: sqlite3.Connection, today: date) -> None:
-        self.conn, self.today = conn, today
+    def __init__(self, conn: sqlite3.Connection, today: date, tz: str) -> None:
+        self.conn, self.today, self.tz = conn, today, tz
         self._proposed: dict[str, dict[str, sqlite3.Row]] = {}
         self._readings: dict[str, dict[str, str]] = {}
 
@@ -232,7 +238,10 @@ class _Views:
             kind=kind,
             kind_words=KIND_WORDS[kind],
             title=title,
-            title_proposed=a["next_state"] == "proposed",
+            # Clear's own step, not yet the owner's; a quote standing in for a title is not one.
+            title_proposed=a["next_action"] is None
+            and proposed_step is not None
+            and a["next_state"] == "proposed",
             next_action=a["next_action"],
             trigger=a["trigger"] or (None if pa is None else pa["trigger"]),
             trigger_on=a["owner_trigger_on"] or a["trigger_on"],
@@ -241,7 +250,7 @@ class _Views:
             deferred_to=a["deferred_to"],
             consequence=consequence,
             other_party=None if pa is None else pa["other_party"],
-            since=a["captured_at"] if kind == "waiting_on" else None,
+            since=local_day(a["captured_at"], self.tz) if kind == "waiting_on" else None,
             options=tuple(str(o) for o in options),
             state=a["state"],
             late=is_late(a, self.today),
@@ -262,15 +271,19 @@ def _rows(conn: sqlite3.Connection, where: str, args: tuple[object, ...] = ()) -
     ).fetchall()
 
 
-def get(conn: sqlite3.Connection, action_id: str, today: date) -> ActionView | None:
+def get(
+    conn: sqlite3.Connection, action_id: str, today: date, *, tz: str = "UTC"
+) -> ActionView | None:
     """One action with its why; None if it is not there or not shown."""
     rows = _rows(conn, "a.id = ?", (action_id,))
-    return _Views(conn, today).view(rows[0]) if rows else None
+    return _Views(conn, today, tz).view(rows[0]) if rows else None
 
 
-def for_item(conn: sqlite3.Connection, item_id: str, today: date) -> list[ActionView]:
+def for_item(
+    conn: sqlite3.Connection, item_id: str, today: date, *, tz: str = "UTC"
+) -> list[ActionView]:
     """Every action of an item, wishes and closed ones included (FR-18.11: visible on its item)."""
-    views = _Views(conn, today)
+    views = _Views(conn, today, tz)
     return [views.view(a) for a in _rows(conn, "a.item_id = ?", (item_id,))]
 
 
@@ -301,7 +314,9 @@ def _in_order(rows: list[sqlite3.Row], today: date) -> list[list[sqlite3.Row]]:
     return [late, dated, proposals, rest]
 
 
-def today_view(conn: sqlite3.Connection, today: date, *, notice_days: int) -> TodayView:
+def today_view(
+    conn: sqlite3.Connection, today: date, *, notice_days: int = NOTICE_DAYS, tz: str = "UTC"
+) -> TodayView:
     """What is late, due within `notice_days`, deferred to today, starting today or under way,
     then proposals while there is room; at most TODAY_MAX (FR-7.4, FR-20.8)."""
     rows = _actionable(conn, today)
@@ -322,7 +337,7 @@ def today_view(conn: sqlite3.Connection, today: date, *, notice_days: int) -> To
     first = [a for a in late + dated if a in opened]
     first += [a for a in opened if a not in first]
     chosen = first + proposals
-    views = _Views(conn, today)
+    views = _Views(conn, today, tz)
     shown = [views.view(a) for a in chosen[:TODAY_MAX]]
     lead = next((v for v in shown if v.state == "open"), None)
     if lead is None:
@@ -335,18 +350,26 @@ def today_view(conn: sqlite3.Connection, today: date, *, notice_days: int) -> To
     return TodayView(line=line, actions=shown, more=len(chosen) > TODAY_MAX)
 
 
-def next_to_work(conn: sqlite3.Connection, today: date, after: str | None) -> ActionView | None:
+def next_to_work(
+    conn: sqlite3.Connection, today: date, after: str | None, *, tz: str = "UTC"
+) -> ActionView | None:
     """The one to go through after `after` (FR-7.8, FR-20.9): late, then due, then proposals,
     then the rest. One at a time; None when nothing else is left."""
     ordered = [a for group in _in_order(_actionable(conn, today), today) for a in group]
     ids = [a["id"] for a in ordered]
     if after in ids:
         ordered = ordered[ids.index(after) + 1 :]
-    return _Views(conn, today).view(ordered[0]) if ordered else None
+    return _Views(conn, today, tz).view(ordered[0]) if ordered else None
 
 
 def by_kind(
-    conn: sqlite3.Connection, kind: Kind, today: date, *, before: str | None, limit: int
+    conn: sqlite3.Connection,
+    kind: Kind,
+    today: date,
+    *,
+    before: str | None,
+    limit: int,
+    tz: str = "UTC",
 ) -> list[ActionView]:
     """Open and proposed actions of one kind, newest first, `limit` at a time (FR-7.2)."""
     rows = [
@@ -357,14 +380,16 @@ def by_kind(
         if effective_kind(a) == kind
     ]
     rows.sort(key=lambda a: a["id"], reverse=True)
-    views = _Views(conn, today)
+    views = _Views(conn, today, tz)
     return [views.view(a) for a in rows[:limit]]
 
 
-def calendar(conn: sqlite3.Connection, first: date, last: date, today: date) -> CalendarView:
+def calendar(
+    conn: sqlite3.Connection, first: date, last: date, today: date, *, tz: str = "UTC"
+) -> CalendarView:
     """The days from `first` to `last` that hold an open or proposed action, Just know
     included; a period on each of its days, a deferred action on the day it returns."""
-    views = _Views(conn, today)
+    views = _Views(conn, today, tz)
     days: dict[date, list[ActionView]] = {}
     undated = False
     for a in _rows(conn, "a.state IN ('open', 'proposed')"):
@@ -465,6 +490,8 @@ def decide(
     d: Decision,
     actor: Actor,
     today: date,
+    *,
+    tz: str = "UTC",
 ) -> ActionView:
     """Apply one owner decision if the action still holds `d.version`; one `change` row
     (mechanism code) and one audit line `action.<op>`, purpose owner, no content."""
@@ -497,7 +524,7 @@ def decide(
                 a["source_version"],
             ),
         )
-    view = get(conn, action_id, today)
+    view = get(conn, action_id, today, tz=tz)
     if view is None:
         raise ActionNotFound(action_id)
     return view

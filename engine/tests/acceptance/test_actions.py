@@ -191,7 +191,8 @@ def test_fr_7_9_next_action_proposed_then_accepted_or_replaced(
         "2027-01-08",
     )
     assert seed.g.changes(item) == ["action.propose", "action.accept", "action.replace"]
-    lines = [r for r in audit_rows() if r["op"].startswith("action.")]
+    decided = ("action.accept", "action.replace")
+    lines = [r for r in audit_rows() if r["op"] in decided]
     assert [(r["op"], r["purpose"], r["item_id"]) for r in lines] == [
         ("action.accept", "owner", item),
         ("action.replace", "owner", item),

@@ -20,6 +20,8 @@ from fastapi.responses import FileResponse
 from starlette.requests import ClientDisconnect
 
 from clear import __version__
+from clear.actions import store as actions
+from clear.actions.gate import gate_status
 from clear.api.errors import (
     NOT_SET_UP_MESSAGE,
     ApiError,
@@ -33,10 +35,16 @@ from clear.api.errors import (
 )
 from clear.api.form import read_capture_form
 from clear.api.schemas import (
+    ActionKind,
+    ActionOut,
+    ActionPage,
     AskIn,
     AskOut,
+    CalendarDay,
+    CalendarOut,
     CaptureOut,
     ChangeSummary,
+    DecisionIn,
     EntityList,
     EntityMention,
     EntityOut,
@@ -62,6 +70,7 @@ from clear.api.schemas import (
     QueueIn,
     Quote,
     Reinterpreting,
+    ReminderSettings,
     Reverted,
     RunOut,
     RunResult,
@@ -75,6 +84,7 @@ from clear.api.schemas import (
     Status,
     SummaryIn,
     SummaryOut,
+    TodayOut,
 )
 from clear.artifacts import ArtifactDamaged, ArtifactMissing, ArtifactStore, TooLarge
 from clear.audit import AuditLog
@@ -124,6 +134,7 @@ from clear.interpret.settings import InterpretSettings, load_settings, save_sett
 from clear.interpret.spend import month_spent
 from clear.items import Item, ItemStore, Kind, kinds_of
 from clear.layers import Actor
+from clear.remind import settings as reminder
 from clear.runs import last_run, runs_on_day, status
 from clear.search import entities
 from clear.search.ask import CHANGED, NO_LAYER, Scope, Unavailable
@@ -205,6 +216,11 @@ def _own(stores: dict[Store, ItemStore], item: Item) -> sqlite3.Connection:
 
 def _display(stores: dict[Store, ItemStore], item: Item) -> Display:
     return item_display(_own(stores, item), item)
+
+
+def _now() -> datetime:
+    """The api's clock for local days (Today, late, the calendar); tests set it."""
+    return datetime.now(UTC)
 
 
 def _cfg(request: Request) -> Config:
@@ -610,6 +626,8 @@ async def get_status(db: Db, actor: Owner) -> Status:
             help_contacts=contacts_state(ops),
             interpretation=overview.status_line(db.conn(Store.HOLDINGS), ops),
             search=_search_line(db),
+            actions=_GATE_LINES[gate_status(db.conn(Store.HOLDINGS), ops)],
+            reminders=reminder.status_line(ops),
         )
 
     return await db.run(work)
@@ -1302,3 +1320,227 @@ async def post_ask_summary(request: Request, body: SummaryIn, db: Db, actor: Own
         else:
             text, reason = got.text, got.withheld_reason
     return SummaryOut(text=text, withheld_reason=reason, written_by="AI")
+
+
+# --- actions, Today and the calendar (Phase 5) ---------------------------------------------------
+# Reads of the action space and the owner's decisions, in the configured zone's local days. No
+# route returns a count (FR-20.34). Actions live in holdings only: the locked store is never read.
+
+_GATE_LINES: dict[str, Literal["up to date", "catching up"]] = {
+    "up_to_date": "up to date",
+    "catching_up": "catching up",
+}
+CALENDAR_MAX_DAYS = 62
+ACTIONS_PAGE = 20
+
+
+def _today(request: Request) -> tuple[date, str]:
+    tz = _cfg(request).timezone
+    return actions.local_today(_now(), tz), tz
+
+
+def _action_outs(db: RequestDb, views: list[actions.ActionView]) -> list[ActionOut]:
+    """Each action with its item, as the item list shows it."""
+    stores = db.item_stores()
+    holdings = stores[Store.HOLDINGS]
+    shown: dict[str, ItemOut] = {}
+    out = []
+    for v in views:
+        if v.item_id not in shown:
+            item = holdings.get(v.item_id)
+            if item is None:  # retracted meanwhile
+                continue
+            shown[v.item_id] = ItemOut.of(item, item_display(holdings.conn, item))
+        out.append(ActionOut.of(v, shown[v.item_id]))
+    return out
+
+
+def _one(db: RequestDb, view: actions.ActionView | None) -> ActionOut:
+    outs = [] if view is None else _action_outs(db, [view])
+    if not outs:
+        raise not_found()
+    return outs[0]
+
+
+@router.get("/today", response_model=TodayOut, responses=_errors())
+async def get_today(request: Request, db: Db, actor: Owner) -> TodayOut:
+    """FR-7.4, FR-20.8, FR-20.10: what is late, due within the notice days, deferred to today or
+    starting today, then proposals while there is room; at most four, and whether there are
+    more, never how many."""
+    today, tz = _today(request)
+
+    def work() -> TodayOut:
+        db.audit().append(actor=actor.name, purpose="view", op="action.list")
+        view = actions.today_view(db.conn(Store.HOLDINGS), today, tz=tz)
+        return TodayOut(line=view.line, actions=_action_outs(db, view.actions), more=view.more)
+
+    return await db.run(work)
+
+
+@router.get(
+    "/actions/next",
+    response_model=ActionOut,
+    responses={204: {"description": "Nothing else to go through"}, **_errors()},
+)
+async def get_next_action(
+    request: Request,
+    db: Db,
+    actor: Owner,
+    after: Annotated[str | None, Query(max_length=64)] = None,
+) -> Response | ActionOut:
+    """FR-7.8, FR-20.9: the one to go through after `after`: late, then due, then proposals, then
+    the rest. One at a time; 204 when nothing else is left."""
+    today, tz = _today(request)
+
+    def work() -> ActionOut | None:
+        db.audit().append(actor=actor.name, purpose="view", op="action.list")
+        view = actions.next_to_work(db.conn(Store.HOLDINGS), today, after, tz=tz)
+        return None if view is None else _one(db, view)
+
+    got = await db.run(work)
+    return Response(status_code=204) if got is None else got
+
+
+@router.get("/actions", response_model=ActionPage, responses=_errors(422))
+async def get_actions(
+    request: Request,
+    db: Db,
+    actor: Owner,
+    kind: ActionKind,
+    before: Annotated[str | None, Query(max_length=64)] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = ACTIONS_PAGE,
+) -> ActionPage:
+    """FR-7.2: the open and proposed actions of one kind, on demand, newest first; `waiting_on`
+    is what others owe."""
+    today, tz = _today(request)
+
+    def work() -> ActionPage:
+        db.audit().append(actor=actor.name, purpose="view", op="action.list")
+        views = actions.by_kind(
+            db.conn(Store.HOLDINGS), kind, today, before=before, limit=limit + 1, tz=tz
+        )
+        page = views[:limit]
+        return ActionPage(
+            actions=_action_outs(db, page),
+            next_before=page[-1].id if len(views) > limit else None,
+        )
+
+    return await db.run(work)
+
+
+@router.get("/actions/{action_id}", response_model=ActionOut, responses=_errors(404))
+async def get_action(
+    request: Request, action_id: Annotated[str, Path(max_length=64)], db: Db, actor: Owner
+) -> ActionOut:
+    today, tz = _today(request)
+
+    def work() -> ActionOut:
+        view = actions.get(db.conn(Store.HOLDINGS), action_id, today, tz=tz)
+        if view is None:
+            raise not_found()
+        db.audit().append(actor=actor.name, purpose="view", op="action.read", item_id=view.item_id)
+        return _one(db, view)
+
+    return await db.run(work)
+
+
+@router.post(
+    "/actions/{action_id}/decision",
+    response_model=ActionOut,
+    responses=_errors(403, 404, 409, 422),
+)
+async def post_decision(
+    request: Request,
+    action_id: Annotated[str, Path(max_length=64)],
+    body: DecisionIn,
+    db: Db,
+    actor: Owner,
+) -> ActionOut:
+    """FR-7.9, FR-18.2, FR-18.6, FR-18.18: one owner decision, if the action still holds
+    `version` (Review Focus 2: a stale one is refused, never merged). One `change` row and one
+    audit line `action.<op>`, purpose owner, no content."""
+    today, tz = _today(request)
+    d = actions.Decision(**body.model_dump())
+
+    def work() -> ActionOut:
+        view = actions.decide(
+            db.conn(Store.HOLDINGS), db.audit(), action_id, d, actor, today, tz=tz
+        )
+        return _one(db, view)
+
+    try:
+        return await db.run(work)
+    except actions.ActionNotFound:
+        raise not_found() from None
+    except actions.StaleDecision:
+        raise ApiError(
+            409,
+            "stale_decision",
+            "This action changed since you saw it. Nothing was changed: look at it again.",
+        ) from None
+    except actions.BadDecision as e:
+        raise ApiError(422, "invalid_decision", f"Nothing was changed: {e}.") from None
+
+
+def _month(today: date) -> tuple[date, date]:
+    first = today.replace(day=1)
+    following = (first + timedelta(days=32)).replace(day=1)
+    return first, following - timedelta(days=1)
+
+
+@router.get("/calendar", response_model=CalendarOut, responses=_errors(422))
+async def get_calendar(
+    request: Request,
+    db: Db,
+    actor: Owner,
+    start: Annotated[date | None, Query(alias="from")] = None,
+    end: Annotated[date | None, Query(alias="to")] = None,
+) -> CalendarOut:
+    """The dated actions per local day, first to last inclusive, at most 62 days; this month by
+    default. Just know included; withheld and closed left out; each day says whether it holds
+    something late. Undated actions are named as a place, never counted (FR-20.12)."""
+    today, tz = _today(request)
+    default_first, default_last = _month(today)
+    first, last = start or default_first, end or default_last
+    if last < first:
+        raise ApiError(422, "invalid_request", "The period ends before it starts.")
+    if (last - first).days + 1 > CALENDAR_MAX_DAYS:
+        raise ApiError(
+            422, "invalid_request", f"Ask for at most {CALENDAR_MAX_DAYS} days at a time."
+        )
+
+    def work() -> CalendarOut:
+        db.audit().append(actor=actor.name, purpose="view", op="action.list")
+        cal = actions.calendar(db.conn(Store.HOLDINGS), first, last, today, tz=tz)
+        return CalendarOut(
+            first=cal.first,
+            last=cal.last,
+            today=cal.today,
+            days=[
+                CalendarDay(date=d.date, late=d.late, actions=_action_outs(db, d.actions))
+                for d in cal.days
+            ],
+            undated=actions.UNDATED if cal.undated else None,
+        )
+
+    return await db.run(work)
+
+
+@router.get("/settings/reminder", response_model=ReminderSettings, responses=_errors())
+async def get_reminder_settings(db: Db, actor: Owner) -> ReminderSettings:
+    r = await db.run(lambda: reminder.load(db.conn(Store.OPS)))
+    return ReminderSettings(on=r.on, time=r.time)
+
+
+@router.put("/settings/reminder", response_model=ReminderSettings, responses=_errors(403, 422))
+async def put_reminder_settings(body: ReminderSettings, db: Db, actor: Owner) -> ReminderSettings:
+    """NFR-8.6: the daily reminder on or off, and its local time. Only these two are settings."""
+
+    def work() -> ReminderSettings:
+        ops = db.conn(Store.OPS)
+        db.audit().append(actor=actor.name, purpose="owner", op="settings.change")
+        reminder.save(ops, reminder.Reminder(on=body.on, time=body.time))
+        r = reminder.load(ops)
+        return ReminderSettings(on=r.on, time=r.time)
+
+    return await db.run(work)

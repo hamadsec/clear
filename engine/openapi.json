@@ -1,6 +1,278 @@
 {
   "components": {
     "schemas": {
+      "ActionOut": {
+        "properties": {
+          "consequence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consequence"
+          },
+          "deferred_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deferred To"
+          },
+          "derived": {
+            "description": "true for a quote from a reading: Clear's, not the owner's",
+            "title": "Derived",
+            "type": "boolean"
+          },
+          "due_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends On"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "item": {
+            "$ref": "#/components/schemas/ItemOut"
+          },
+          "kind": {
+            "enum": [
+              "must_do",
+              "good_for_me",
+              "decide",
+              "errand",
+              "waiting_on",
+              "just_know"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "kind_words": {
+            "description": "the kind in words, e.g. \"Must do\" (FR-20.18)",
+            "title": "Kind Words",
+            "type": "string"
+          },
+          "late": {
+            "title": "Late",
+            "type": "boolean"
+          },
+          "next_action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Action"
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "other_party": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Other Party"
+          },
+          "promoted": {
+            "enum": [
+              "by the date someone else set",
+              "by you",
+              "not yet"
+            ],
+            "title": "Promoted",
+            "type": "string"
+          },
+          "quote": {
+            "description": "cut from the item as it is now, at read time",
+            "title": "Quote",
+            "type": "string"
+          },
+          "quote_source": {
+            "enum": [
+              "original",
+              "reading"
+            ],
+            "title": "Quote Source",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "the owner's reason for a drop or a rejection",
+            "title": "Reason"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Waiting on: the local day the item was captured (FR-18.13); else null",
+            "title": "Since"
+          },
+          "state": {
+            "enum": [
+              "proposed",
+              "open",
+              "waiting_gate",
+              "wish",
+              "closed",
+              "left"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "description": "the owner's next action, else the proposed one, else the quote",
+            "title": "Title",
+            "type": "string"
+          },
+          "title_proposed": {
+            "description": "true: show it as \"Proposed by Clear\" (FR-7.9)",
+            "title": "Title Proposed",
+            "type": "boolean"
+          },
+          "trigger": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger"
+          },
+          "trigger_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger On"
+          },
+          "under_way": {
+            "title": "Under Way",
+            "type": "boolean"
+          },
+          "version": {
+            "description": "send it back with a decision; a stale one is refused",
+            "title": "Version",
+            "type": "integer"
+          },
+          "why": {
+            "description": "the rule in words and the words it matched (FR-20.6)",
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "item",
+          "kind",
+          "kind_words",
+          "title",
+          "title_proposed",
+          "next_action",
+          "trigger",
+          "trigger_on",
+          "due_on",
+          "ends_on",
+          "deferred_to",
+          "consequence",
+          "other_party",
+          "since",
+          "options",
+          "state",
+          "late",
+          "under_way",
+          "quote",
+          "quote_source",
+          "derived",
+          "why",
+          "promoted",
+          "reason",
+          "version"
+        ],
+        "title": "ActionOut",
+        "type": "object"
+      },
+      "ActionPage": {
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/ActionOut"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Before"
+          }
+        },
+        "required": [
+          "actions",
+          "next_before"
+        ],
+        "title": "ActionPage",
+        "type": "object"
+      },
       "AskIn": {
         "additionalProperties": false,
         "properties": {
@@ -81,6 +353,77 @@
           "quotes"
         ],
         "title": "AskOut",
+        "type": "object"
+      },
+      "CalendarDay": {
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/ActionOut"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "late": {
+            "title": "Late",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "date",
+          "late",
+          "actions"
+        ],
+        "title": "CalendarDay",
+        "type": "object"
+      },
+      "CalendarOut": {
+        "properties": {
+          "days": {
+            "description": "only the days with something; no counts",
+            "items": {
+              "$ref": "#/components/schemas/CalendarDay"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "first": {
+            "title": "First",
+            "type": "string"
+          },
+          "last": {
+            "title": "Last",
+            "type": "string"
+          },
+          "today": {
+            "title": "Today",
+            "type": "string"
+          },
+          "undated": {
+            "anyOf": [
+              {
+                "const": "Actions with no date are on Today and in Actions, not here.",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Undated"
+          }
+        },
+        "required": [
+          "first",
+          "last",
+          "today",
+          "days",
+          "undated"
+        ],
+        "title": "CalendarOut",
         "type": "object"
       },
       "CaptureOut": {
@@ -244,6 +587,111 @@
           "by_op"
         ],
         "title": "ChangeSummary",
+        "type": "object"
+      },
+      "DecisionIn": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "one of the six kinds, with kind",
+            "title": "Kind"
+          },
+          "next_action": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Action"
+          },
+          "op": {
+            "enum": [
+              "accept",
+              "replace",
+              "reject",
+              "done",
+              "drop",
+              "defer",
+              "kind",
+              "start_now"
+            ],
+            "title": "Op",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "needed with drop (FR-18.6)",
+            "title": "Reason"
+          },
+          "trigger": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger"
+          },
+          "trigger_on": {
+            "anyOf": [
+              {
+                "maxLength": 10,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "YYYY-MM-DD, with replace",
+            "title": "Trigger On"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "maxLength": 10,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "YYYY-MM-DD after today, with defer",
+            "title": "Until"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "op",
+          "version"
+        ],
+        "title": "DecisionIn",
         "type": "object"
       },
       "EntityList": {
@@ -2113,6 +2561,27 @@
         "title": "Reinterpreting",
         "type": "object"
       },
+      "ReminderSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "on": {
+            "title": "On",
+            "type": "boolean"
+          },
+          "time": {
+            "description": "HH:MM, local",
+            "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
+            "title": "Time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "on",
+          "time"
+        ],
+        "title": "ReminderSettings",
+        "type": "object"
+      },
       "Reverted": {
         "properties": {
           "artifacts_removed": {
@@ -2445,6 +2914,15 @@
       },
       "Status": {
         "properties": {
+          "actions": {
+            "description": "whether every changed item has been through the action gate",
+            "enum": [
+              "up to date",
+              "catching up"
+            ],
+            "title": "Actions",
+            "type": "string"
+          },
           "help_contacts": {
             "enum": [
               "ok",
@@ -2490,6 +2968,11 @@
               }
             ]
           },
+          "reminders": {
+            "description": "\"on at HH:MM\", \"off\", \"no push key\" or \"no phone has turned them on\"",
+            "title": "Reminders",
+            "type": "string"
+          },
           "search": {
             "description": "A plain sentence: \"words and meaning\", \"words only: \u2026\" (why meaning search is paused), \"catching up\" (recent changes are not all searchable yet) or \"meaning entries waiting for your yes\"",
             "title": "Search",
@@ -2510,7 +2993,9 @@
           "interrupted_import",
           "help_contacts",
           "interpretation",
-          "search"
+          "search",
+          "actions",
+          "reminders"
         ],
         "title": "Status",
         "type": "object"
@@ -2580,6 +3065,35 @@
         "title": "SummaryOut",
         "type": "object"
       },
+      "TodayOut": {
+        "properties": {
+          "actions": {
+            "description": "at most four: late first (oldest due), then due soonest, then proposals",
+            "items": {
+              "$ref": "#/components/schemas/ActionOut"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "line": {
+            "description": "FR-20.10: \"Next: <title> by <day in words>.\" or, with nothing due, \"Nothing is due in the next three days.\" (FR-20.36)",
+            "title": "Line",
+            "type": "string"
+          },
+          "more": {
+            "description": "true: offer \"Work through the rest one at a time\"; never a number",
+            "title": "More",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "line",
+          "actions",
+          "more"
+        ],
+        "title": "TodayOut",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -2629,6 +3143,305 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/v1/actions": {
+      "get": {
+        "description": "FR-7.2: the open and proposed actions of one kind, on demand, newest first; `waiting_on`\nis what others owe.",
+        "operationId": "get_actions_v1_actions_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "must_do",
+                "good_for_me",
+                "decide",
+                "errand",
+                "waiting_on",
+                "just_know"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Get Actions"
+      }
+    },
+    "/v1/actions/next": {
+      "get": {
+        "description": "FR-7.8, FR-20.9: the one to go through after `after`: late, then due, then proposals, then\nthe rest. One at a time; 204 when nothing else is left.",
+        "operationId": "get_next_action_v1_actions_next_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "204": {
+            "description": "Nothing else to go through"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Next Action"
+      }
+    },
+    "/v1/actions/{action_id}": {
+      "get": {
+        "operationId": "get_action_v1_actions__action_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "title": "Action Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Action"
+      }
+    },
+    "/v1/actions/{action_id}/decision": {
+      "post": {
+        "description": "FR-7.9, FR-18.2, FR-18.6, FR-18.18: one owner decision, if the action still holds\n`version` (Review Focus 2: a stale one is refused, never merged). One `change` row and one\naudit line `action.<op>`, purpose owner, no content.",
+        "operationId": "post_decision_v1_actions__action_id__decision_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "title": "Action Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Post Decision"
+      }
+    },
     "/v1/ask": {
       "post": {
         "description": "Quotes from the owner's own items that answer the question (FR-6.1, FR-6.2), or a plain\nsentence why there are none. The worker picks passages; the api cuts them from base. No\nconnection is held while the worker works (Review Focus 3).",
@@ -2725,6 +3538,81 @@
           }
         },
         "summary": "Post Ask Summary"
+      }
+    },
+    "/v1/calendar": {
+      "get": {
+        "description": "The dated actions per local day, first to last inclusive, at most 62 days; this month by\ndefault. Just know included; withheld and closed left out; each day says whether it holds\nsomething late. Undated actions are named as a place, never counted (FR-20.12).",
+        "operationId": "get_calendar_v1_calendar_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Get Calendar"
       }
     },
     "/v1/captures": {
@@ -4348,6 +5236,91 @@
         "summary": "Put Interpret Settings"
       }
     },
+    "/v1/settings/reminder": {
+      "get": {
+        "operationId": "get_reminder_settings_v1_settings_reminder_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          }
+        },
+        "summary": "Get Reminder Settings"
+      },
+      "put": {
+        "description": "NFR-8.6: the daily reminder on or off, and its local time. Only these two are settings.",
+        "operationId": "put_reminder_settings_v1_settings_reminder_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReminderSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Put Reminder Settings"
+      }
+    },
     "/v1/status": {
       "get": {
         "operationId": "get_status_v1_status_get",
@@ -4374,6 +5347,35 @@
           }
         },
         "summary": "Get Status"
+      }
+    },
+    "/v1/today": {
+      "get": {
+        "description": "FR-7.4, FR-20.8, FR-20.10: what is late, due within the notice days, deferred to today or\nstarting today, then proposals while there is room; at most four, and whether there are\nmore, never how many.",
+        "operationId": "get_today_v1_today_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TodayOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          }
+        },
+        "summary": "Get Today"
       }
     }
   }

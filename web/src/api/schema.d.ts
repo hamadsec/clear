@@ -4,6 +4,87 @@
  */
 
 export interface paths {
+    "/v1/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Actions
+         * @description FR-7.2: the open and proposed actions of one kind, on demand, newest first; `waiting_on`
+         *     is what others owe.
+         */
+        get: operations["get_actions_v1_actions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/actions/next": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Next Action
+         * @description FR-7.8, FR-20.9: the one to go through after `after`: late, then due, then proposals, then
+         *     the rest. One at a time; 204 when nothing else is left.
+         */
+        get: operations["get_next_action_v1_actions_next_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/actions/{action_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Action */
+        get: operations["get_action_v1_actions__action_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/actions/{action_id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Decision
+         * @description FR-7.9, FR-18.2, FR-18.6, FR-18.18: one owner decision, if the action still holds
+         *     `version` (Review Focus 2: a stale one is refused, never merged). One `change` row and one
+         *     audit line `action.<op>`, purpose owner, no content.
+         */
+        post: operations["post_decision_v1_actions__action_id__decision_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/ask": {
         parameters: {
             query?: never;
@@ -41,6 +122,28 @@ export interface paths {
          *     every number, link and quoted phrase in it is in a quote it cites; never stored.
          */
         post: operations["post_ask_summary_v1_ask_summary_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/calendar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Calendar
+         * @description The dated actions per local day, first to last inclusive, at most 62 days; this month by
+         *     default. Just know included; withheld and closed left out; each day says whether it holds
+         *     something late. Undated actions are named as a place, never counted (FR-20.12).
+         */
+        get: operations["get_calendar_v1_calendar_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -470,6 +573,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/settings/reminder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Reminder Settings */
+        get: operations["get_reminder_settings_v1_settings_reminder_get"];
+        /**
+         * Put Reminder Settings
+         * @description NFR-8.6: the daily reminder on or off, and its local time. Only these two are settings.
+         */
+        put: operations["put_reminder_settings_v1_settings_reminder_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/status": {
         parameters: {
             query?: never;
@@ -487,10 +611,132 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/today": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Today
+         * @description FR-7.4, FR-20.8, FR-20.10: what is late, due within the notice days, deferred to today or
+         *     starting today, then proposals while there is room; at most four, and whether there are
+         *     more, never how many.
+         */
+        get: operations["get_today_v1_today_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ActionOut */
+        ActionOut: {
+            /** Consequence */
+            consequence: string | null;
+            /** Deferred To */
+            deferred_to: string | null;
+            /**
+             * Derived
+             * @description true for a quote from a reading: Clear's, not the owner's
+             */
+            derived: boolean;
+            /** Due On */
+            due_on: string | null;
+            /** Ends On */
+            ends_on: string | null;
+            /** Id */
+            id: string;
+            item: components["schemas"]["ItemOut"];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "must_do" | "good_for_me" | "decide" | "errand" | "waiting_on" | "just_know";
+            /**
+             * Kind Words
+             * @description the kind in words, e.g. "Must do" (FR-20.18)
+             */
+            kind_words: string;
+            /** Late */
+            late: boolean;
+            /** Next Action */
+            next_action: string | null;
+            /** Options */
+            options: string[];
+            /** Other Party */
+            other_party: string | null;
+            /**
+             * Promoted
+             * @enum {string}
+             */
+            promoted: "by the date someone else set" | "by you" | "not yet";
+            /**
+             * Quote
+             * @description cut from the item as it is now, at read time
+             */
+            quote: string;
+            /**
+             * Quote Source
+             * @enum {string}
+             */
+            quote_source: "original" | "reading";
+            /**
+             * Reason
+             * @description the owner's reason for a drop or a rejection
+             */
+            reason: string | null;
+            /**
+             * Since
+             * @description Waiting on: the local day the item was captured (FR-18.13); else null
+             */
+            since: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "proposed" | "open" | "waiting_gate" | "wish" | "closed" | "left";
+            /**
+             * Title
+             * @description the owner's next action, else the proposed one, else the quote
+             */
+            title: string;
+            /**
+             * Title Proposed
+             * @description true: show it as "Proposed by Clear" (FR-7.9)
+             */
+            title_proposed: boolean;
+            /** Trigger */
+            trigger: string | null;
+            /** Trigger On */
+            trigger_on: string | null;
+            /** Under Way */
+            under_way: boolean;
+            /**
+             * Version
+             * @description send it back with a decision; a stale one is refused
+             */
+            version: number;
+            /**
+             * Why
+             * @description the rule in words and the words it matched (FR-20.6)
+             */
+            why: string;
+        };
+        /** ActionPage */
+        ActionPage: {
+            /** Actions */
+            actions: components["schemas"]["ActionOut"][];
+            /** Next Before */
+            next_before: string | null;
+        };
         /** AskIn */
         AskIn: {
             /**
@@ -520,6 +766,31 @@ export interface components {
              * @description a plain sentence, e.g. "Clear holds nothing that answers this."; null for a plain answer
              */
             reason: string | null;
+        };
+        /** CalendarDay */
+        CalendarDay: {
+            /** Actions */
+            actions: components["schemas"]["ActionOut"][];
+            /** Date */
+            date: string;
+            /** Late */
+            late: boolean;
+        };
+        /** CalendarOut */
+        CalendarOut: {
+            /**
+             * Days
+             * @description only the days with something; no counts
+             */
+            days: components["schemas"]["CalendarDay"][];
+            /** First */
+            first: string;
+            /** Last */
+            last: string;
+            /** Today */
+            today: string;
+            /** Undated */
+            undated: "Actions with no date are on Today and in Actions, not here." | null;
         };
         /** CaptureOut */
         CaptureOut: {
@@ -582,6 +853,40 @@ export interface components {
              * @description judgement / (code + judgement); null: none
              */
             judgement_share: number | null;
+        };
+        /** DecisionIn */
+        DecisionIn: {
+            /**
+             * Kind
+             * @description one of the six kinds, with kind
+             */
+            kind?: string | null;
+            /** Next Action */
+            next_action?: string | null;
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "accept" | "replace" | "reject" | "done" | "drop" | "defer" | "kind" | "start_now";
+            /**
+             * Reason
+             * @description needed with drop (FR-18.6)
+             */
+            reason?: string | null;
+            /** Trigger */
+            trigger?: string | null;
+            /**
+             * Trigger On
+             * @description YYYY-MM-DD, with replace
+             */
+            trigger_on?: string | null;
+            /**
+             * Until
+             * @description YYYY-MM-DD after today, with defer
+             */
+            until?: string | null;
+            /** Version */
+            version: number;
         };
         /** EntityList */
         EntityList: {
@@ -1292,6 +1597,16 @@ export interface components {
              */
             state: "waiting";
         };
+        /** ReminderSettings */
+        ReminderSettings: {
+            /** On */
+            on: boolean;
+            /**
+             * Time
+             * @description HH:MM, local
+             */
+            time: string;
+        };
         /** Reverted */
         Reverted: {
             /** Artifacts Removed */
@@ -1423,6 +1738,12 @@ export interface components {
         /** Status */
         Status: {
             /**
+             * Actions
+             * @description whether every changed item has been through the action gate
+             * @enum {string}
+             */
+            actions: "up to date" | "catching up";
+            /**
              * Help Contacts
              * @enum {string}
              */
@@ -1436,6 +1757,11 @@ export interface components {
             interrupted_import: string | null;
             last_backup: components["schemas"]["LastRun"] | null;
             last_restore_drill: components["schemas"]["LastRun"] | null;
+            /**
+             * Reminders
+             * @description "on at HH:MM", "off", "no push key" or "no phone has turned them on"
+             */
+            reminders: string;
             /**
              * Search
              * @description A plain sentence: "words and meaning", "words only: …" (why meaning search is paused), "catching up" (recent changes are not all searchable yet) or "meaning entries waiting for your yes"
@@ -1467,6 +1793,24 @@ export interface components {
              */
             written_by: "AI";
         };
+        /** TodayOut */
+        TodayOut: {
+            /**
+             * Actions
+             * @description at most four: late first (oldest due), then due soonest, then proposals
+             */
+            actions: components["schemas"]["ActionOut"][];
+            /**
+             * Line
+             * @description FR-20.10: "Next: <title> by <day in words>." or, with nothing due, "Nothing is due in the next three days." (FR-20.36)
+             */
+            line: string;
+            /**
+             * More
+             * @description true: offer "Work through the rest one at a time"; never a number
+             */
+            more: boolean;
+        };
         /** ValidationError */
         ValidationError: {
             /** Context */
@@ -1489,6 +1833,215 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    get_actions_v1_actions_get: {
+        parameters: {
+            query: {
+                kind: "must_do" | "good_for_me" | "decide" | "errand" | "waiting_on" | "just_know";
+                before?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionPage"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_next_action_v1_actions_next_get: {
+        parameters: {
+            query?: {
+                after?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionOut"];
+                };
+            };
+            /** @description Nothing else to go through */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_action_v1_actions__action_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionOut"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_decision_v1_actions__action_id__decision_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecisionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionOut"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     post_ask_v1_ask_post: {
         parameters: {
             query?: never;
@@ -1551,6 +2104,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SummaryOut"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_calendar_v1_calendar_get: {
+        parameters: {
+            query?: {
+                from?: string | null;
+                to?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarOut"];
                 };
             };
             /** @description Unauthorized */
@@ -2841,6 +3435,86 @@ export interface operations {
             };
         };
     };
+    get_reminder_settings_v1_settings_reminder_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReminderSettings"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    put_reminder_settings_v1_settings_reminder_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReminderSettings"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReminderSettings"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     get_status_v1_status_get: {
         parameters: {
             query?: never;
@@ -2857,6 +3531,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Status"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_today_v1_today_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TodayOut"];
                 };
             };
             /** @description Unauthorized */

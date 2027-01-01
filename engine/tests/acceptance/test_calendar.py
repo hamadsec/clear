@@ -62,7 +62,7 @@ def test_calendar_is_in_the_configured_zone_and_defaults_to_this_month(
     seed.at(date(2027, 1, 31), hour=23)  # 23:00 UTC: already 1 February in Helsinki
     app = client.app
     app.state.cfg = replace(app.state.cfg, timezone="Europe/Helsinki")  # type: ignore[attr-defined]
-    cal = month(client, **{})
+    cal = client.get("/v1/calendar").json()
     assert (cal["first"], cal["last"], cal["today"]) == ("2027-02-01", "2027-02-28", "2027-02-01")
     assert [d["date"] for d in cal["days"]] == ["2027-02-03"]
     assert client.get("/v1/today").json()["actions"][0]["due_on"] == "2027-02-03"
