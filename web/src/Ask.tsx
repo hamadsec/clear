@@ -9,10 +9,12 @@ import { absoluteDate } from "./dates";
 import { rowTitle } from "./items-state";
 import { MatchList } from "./Matches";
 import { href } from "./routes";
+import { useZone } from "./zone";
 
 type S = components["schemas"];
 
 function Quotes({ quotes, now }: { quotes: S["Quote"][]; now: Date }) {
+  const zone = useZone();
   return (
     <ul className="quotes">
       {quotes.map((q) => (
@@ -24,7 +26,7 @@ function Quotes({ quotes, now }: { quotes: S["Quote"][]; now: Date }) {
             <a href={href({ page: "item", id: q.item.id })} dir="auto">
               {rowTitle(q.item)}
             </a>
-            , {absoluteDate(q.item.captured_at, now)}
+            , {absoluteDate(q.item.captured_at, now, zone)}
           </p>
         </li>
       ))}

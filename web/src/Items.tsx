@@ -7,6 +7,7 @@ import { absoluteDate } from "./dates";
 import { formWord, hiddenLine, KIND_LABELS, NOTHING_YET, rowTitle, searchStatus } from "./items-state";
 import { MatchList } from "./Matches";
 import { href, KINDS, type Kind } from "./routes";
+import { useZone } from "./zone";
 
 type S = components["schemas"];
 
@@ -27,6 +28,7 @@ export default function Items({
   const [loadingMore, setLoadingMore] = useState(false);
   const [words, setWords] = useState(q ?? "");
   const now = new Date();
+  const zone = useZone();
   // The latest request wins: an older answer arriving late is dropped.
   const asked = useRef(0);
 
@@ -158,7 +160,7 @@ export default function Items({
                     </span>
                   )}
                   <span className="meta">
-                    {formWord(item)} · {absoluteDate(item.captured_at, now)}
+                    {formWord(item)} · {absoluteDate(item.captured_at, now, zone)}
                     {item.layer === "locked" && <span className="locked-mark"> · Locked</span>}
                   </span>
                 </a>

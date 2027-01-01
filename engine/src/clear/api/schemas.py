@@ -39,6 +39,8 @@ class Health(BaseModel):
 class Meta(BaseModel):
     contract: str
     engine: str
+    # The IANA zone from clear.toml: the page shows every date in it (FR-20.16, review M7).
+    timezone: str
 
 
 class SignIn(BaseModel):

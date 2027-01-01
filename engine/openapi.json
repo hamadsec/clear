@@ -1572,11 +1572,16 @@
           "engine": {
             "title": "Engine",
             "type": "string"
+          },
+          "timezone": {
+            "title": "Timezone",
+            "type": "string"
           }
         },
         "required": [
           "contract",
-          "engine"
+          "engine",
+          "timezone"
         ],
         "title": "Meta",
         "type": "object"

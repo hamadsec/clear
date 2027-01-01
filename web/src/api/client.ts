@@ -88,6 +88,16 @@ export async function waitingHelp(): Promise<Help | null> {
   }
 }
 
+/** The time zone every date is shown in (clear.toml, via /v1/meta); null when unknown. */
+export async function timeZone(): Promise<string | null> {
+  try {
+    const { data } = await api.GET("/v1/meta");
+    return data?.timezone ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** Continue was pressed: the route has been shown. If this fails it shows again next time. */
 export async function helpSeen(): Promise<void> {
   try {

@@ -39,6 +39,10 @@ from clear.search.words import INDEXED_LAYERS, search_index
 KNN_K = 100
 FUSE_K = 60
 WIDEN_BELOW = 5
+# One deadline per request (review M6): the server sets it at time.monotonic() plus this, five
+# seconds inside the api's ASK_TIMEOUT_S (30, search/client.py). Once it has passed, the
+# second-tier `choose` is not sent, so the worker stops spending after the api has given up.
+ASK_SOFT_DEADLINE_S = 25
 ALL_LAYERS: frozenset[str] = frozenset(INDEXED_LAYERS)
 
 # Exact copy (FR-6.3, Review Focus 5, Architecture 6.6).
@@ -46,6 +50,7 @@ NOTHING = "Clear holds nothing that answers this."
 CATCHING_UP = "Search is still catching up; try again in a few minutes"
 CHANGED = "a quote changed since the answer; ask again"
 WITHHELD = "The summary was withheld because it contained something the quotes do not support."
+TOO_SLOW = "Ask took too long; try again"
 NO_LAYER = "Ask is off: no layer may be sent to a model (see the interpretation settings)"
 MODEL_CHANGED_ASK = (
     "Found by words only: the meaning entries were made by another embedding model; "
@@ -192,6 +197,7 @@ def _ask(
     scope: Scope,
     layers: frozenset[str],
     tally: _Tally,
+    deadline: float,
 ) -> AskResult:
     if not layers:
         return AskResult("unavailable", NO_LAYER, None, ())
@@ -207,6 +213,8 @@ def _ask(
     answered: list[int] = []
     sent: set[int] = set()
     for tier, live_only in (("working", True), ("all", False)):
+        if tier == "all" and time.monotonic() >= deadline:
+            return AskResult("unavailable", TOO_SLOW, tally.tier, ())
         candidates, excerpts = _excerpts(
             holdings, index, question, qvec, layers, scope, live_only=live_only, leave_out=sent
         )
@@ -294,12 +302,17 @@ def ask(
     s: InterpretSettings,
     question: str,
     scope: Scope,
+    *,
+    deadline: float,
 ) -> AskResult:
-    """Passage ids that answer the question, working set first; see the module's docstring."""
+    """Passage ids that answer the question, working set first; see the module's docstring.
+
+    `deadline` is a `time.monotonic()` value: past it, the second tier is skipped and the
+    answer is `unavailable` (TOO_SLOW)."""
     started, calls_before = time.monotonic(), _last_call(ops)
     layers = frozenset(scope.layers) & frozenset(s.layers) & ALL_LAYERS
     tally = _Tally()
-    result = _ask(holdings, index, or_, s, question, scope, layers, tally)
+    result = _ask(holdings, index, or_, s, question, scope, layers, tally, deadline)
     _record(
         ops,
         kind="ask",

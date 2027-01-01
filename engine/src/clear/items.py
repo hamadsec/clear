@@ -50,16 +50,28 @@ _SELECT = (
 
 _COUNT = "SELECT count(*) FROM item i"
 
-# The kinds the "My items" page filters by (Phase 4 Task 4). Fixed in code: each is one SQL
-# condition on the item row. An imported photo is both a photo and imported.
+# The kinds the "My items" page filters by (Phase 4 Task 4). Fixed in code, in one map (review
+# M12): each kind is one SQL condition on the item row, for the list, and the same condition in
+# Python, for search, which filters items it has already read. An imported photo is both a
+# photo and imported. test_one_kind_map_serves_items_and_search checks the two agree.
 Kind = Literal["note", "photo", "voice", "document", "imported"]
-KINDS: dict[Kind, str] = {
-    "note": "i.form = 'text' AND i.import_batch_id IS NULL",
-    "photo": "i.form = 'image'",
-    "voice": "i.form = 'audio'",
-    "document": "i.form IN ('document', 'file')",
-    "imported": "i.import_batch_id IS NOT NULL",
+_KIND_RULES: dict[Kind, tuple[str, Callable[[Item], bool]]] = {
+    "note": (
+        "i.form = 'text' AND i.import_batch_id IS NULL",
+        lambda i: i.form == "text" and i.import_batch_id is None,
+    ),
+    "photo": ("i.form = 'image'", lambda i: i.form == "image"),
+    "voice": ("i.form = 'audio'", lambda i: i.form == "audio"),
+    "document": ("i.form IN ('document', 'file')", lambda i: i.form in ("document", "file")),
+    "imported": ("i.import_batch_id IS NOT NULL", lambda i: i.import_batch_id is not None),
 }
+KINDS: dict[Kind, str] = {kind: sql for kind, (sql, _) in _KIND_RULES.items()}
+
+
+def kinds_of(item: Item) -> frozenset[Kind]:
+    """Every kind the item is, by the same rules as KINDS."""
+    return frozenset(kind for kind, (_, test) in _KIND_RULES.items() if test(item))
+
 
 # Stray files older than this are swept: a capture or import still writing is never so old.
 SWEEP_AGE = timedelta(hours=1)

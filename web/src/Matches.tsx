@@ -3,6 +3,7 @@ import type { components } from "./api/schema";
 import { absoluteDate } from "./dates";
 import { formWord, marked, rowTitle } from "./items-state";
 import { href } from "./routes";
+import { useZone } from "./zone";
 
 type Match = components["schemas"]["SearchMatch"];
 
@@ -21,6 +22,7 @@ const SOURCE: Record<Match["source"], string | null> = {
 };
 
 export function MatchList({ matches, now }: { matches: Match[]; now: Date }) {
+  const zone = useZone();
   return (
     <ul className="rows">
       {matches.map((m, i) => (
@@ -33,7 +35,7 @@ export function MatchList({ matches, now }: { matches: Match[]; now: Date }) {
               <Marked text={m.excerpt} spans={m.highlights} />
             </span>
             <span className="meta">
-              {formWord(m.item)} · {absoluteDate(m.item.captured_at, now)}
+              {formWord(m.item)} · {absoluteDate(m.item.captured_at, now, zone)}
               {m.item.layer === "locked" && <span className="locked-mark"> · Locked</span>}
               {SOURCE[m.source] && <span className="derived"> · {SOURCE[m.source]}</span>}
             </span>

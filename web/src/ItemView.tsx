@@ -9,6 +9,7 @@ import { cpToUnit, parseReading } from "./format";
 import { Content, Formatted, type Mark } from "./Formatted";
 import { FactsFound, OriginalExactly } from "./ItemParts";
 import { formWord, layerWords, originWords, readingLabel, rowTitle } from "./items-state";
+import { useZone } from "./zone";
 
 type S = components["schemas"];
 
@@ -38,6 +39,7 @@ export default function ItemView({ id, onSignIn }: { id: string; onSignIn: () =>
   const [readProblem, setReadProblem] = useState("");
   const [chosen, setChosen] = useState<string | null>(null);
   const now = new Date();
+  const zone = useZone();
 
   useEffect(() => {
     let live = true;
@@ -104,7 +106,7 @@ export default function ItemView({ id, onSignIn }: { id: string; onSignIn: () =>
         {rowTitle(item)}
       </h1>
       <p className="meta">
-        {formWord(item)} · {absoluteDate(item.captured_at, now)} · {originWords(item.origin)} ·{" "}
+        {formWord(item)} · {absoluteDate(item.captured_at, now, zone)} · {originWords(item.origin)} ·{" "}
         {layerWords(item.layer)}
       </p>
       <section aria-labelledby="found-heading" className="found">
@@ -145,7 +147,7 @@ export default function ItemView({ id, onSignIn }: { id: string; onSignIn: () =>
           readings={readings.map((r) => ({ id: r.id, text: r.text, label: readingLabel(r.kind, r.model) }))}
           mark={fact ? { readingId: fact.reading_id, span: [fact.span_start, fact.span_end] } : null}
         >
-          <p className="meta">Recorded by Clear {absoluteDate(item.recorded_at, now)}.</p>
+          <p className="meta">Recorded by Clear {absoluteDate(item.recorded_at, now, zone)}.</p>
         </OriginalExactly>
       )}
     </article>

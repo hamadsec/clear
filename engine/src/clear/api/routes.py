@@ -116,7 +116,7 @@ from clear.interpret.apply import current_facts, revert_proposal
 from clear.interpret.queue import queue_failed, queue_held, reinterpret, try_waiting_now
 from clear.interpret.settings import InterpretSettings, load_settings, save_settings
 from clear.interpret.spend import month_spent
-from clear.items import Item, ItemStore, Kind
+from clear.items import Item, ItemStore, Kind, kinds_of
 from clear.layers import Actor
 from clear.runs import last_run, runs_on_day, status
 from clear.search import entities
@@ -267,8 +267,8 @@ async def health(db: Db) -> Health:
 
 
 @router.get("/meta", response_model=Meta)
-async def meta() -> Meta:
-    return Meta(contract=CONTRACT, engine=__version__)
+async def meta(request: Request) -> Meta:
+    return Meta(contract=CONTRACT, engine=__version__, timezone=_cfg(request).timezone)
 
 
 @router.post(
@@ -980,16 +980,8 @@ def _period(start: date | None, end: date | None, tz: str) -> tuple[str | None, 
     )
 
 
-def _kinds(item: Item) -> set[str]:
-    kinds = {"text": "note", "image": "photo", "audio": "voice", "document": "document"}
-    out = {kinds.get(item.form, "document")}
-    if item.import_batch_id is not None:
-        out = {"imported"} | (out - {"note"})
-    return out
-
-
 def _shown(item: Item, kind: str | None, since: str | None, until: str | None) -> bool:
-    if kind is not None and kind not in _kinds(item):
+    if kind is not None and kind not in kinds_of(item):
         return False
     if since is not None and item.captured_at < since:
         return False

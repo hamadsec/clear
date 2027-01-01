@@ -21,6 +21,7 @@ import re
 import socket
 import sqlite3
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
@@ -647,7 +648,7 @@ class AskRun:
 
 @pytest.fixture
 def ask_with_adversary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
-    from clear.search.ask import ALL_LAYERS, Scope, ask, summarise_passages
+    from clear.search.ask import ALL_LAYERS, ASK_SOFT_DEADLINE_S, Scope, ask, summarise_passages
     from tests.unit.search_helpers import EARLY, Embedder, make_idx
 
     idx = make_idx(tmp_path)
@@ -710,7 +711,10 @@ def ask_with_adversary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Itera
         scope = Scope(layers=ALL_LAYERS, date_from=None, date_to=None)
         or_ = idx.env.client(Recorder(model), s)
         try:
-            result = ask(idx.holdings, idx.index, idx.ops, or_, s, case.question, scope)
+            deadline = time.monotonic() + ASK_SOFT_DEADLINE_S
+            result = ask(
+                idx.holdings, idx.index, idx.ops, or_, s, case.question, scope, deadline=deadline
+            )
             pids = [
                 r[0] for r in idx.rows("SELECT id FROM passage WHERE item_id = ? ORDER BY id", item)
             ]

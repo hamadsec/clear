@@ -17,6 +17,7 @@ import json
 import sqlite3
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,6 +33,7 @@ from clear.interpret.settings import is_moment, load_settings
 from clear.search import indexer, vectors
 from clear.search.ask import (
     ALL_LAYERS,
+    ASK_SOFT_DEADLINE_S,
     CATCHING_UP,
     CHANGED,
     Scope,
@@ -214,6 +216,7 @@ class _Handler(BaseHTTPRequestHandler):
     do_GET = do_PUT = do_DELETE = do_PATCH = do_HEAD = _not_allowed  # noqa: N815
 
     def do_POST(self) -> None:  # noqa: N802 - the base's name
+        started = time.monotonic()  # the api's wait began about now
         if self.path not in ("/ask", "/summary", "/forget"):
             self._reply(404, {"error": "no such path"})
             return
@@ -247,7 +250,7 @@ class _Handler(BaseHTTPRequestHandler):
             except ValueError:
                 self._reply(400, {"error": "not JSON"})
                 return
-            self._dispatch(body)
+            self._dispatch(body, started)
         except _Bad as e:
             self._reply(e.status, {"error": e.message})
         except Exception as e:
@@ -256,7 +259,7 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             self.server.slots.release()
 
-    def _dispatch(self, body: dict[str, Any]) -> None:
+    def _dispatch(self, body: dict[str, Any], started: float) -> None:
         if self.path == "/forget":
             self._forget(body)
             return
@@ -303,7 +306,10 @@ class _Handler(BaseHTTPRequestHandler):
             )
             try:
                 if self.path == "/ask":
-                    r = ask(holdings, index, ops, or_, s, question, scope)
+                    # Set here, once per request (review M6): the api stops waiting at
+                    # ASK_TIMEOUT_S, and the second tier is not sent after this.
+                    deadline = started + ASK_SOFT_DEADLINE_S
+                    r = ask(holdings, index, ops, or_, s, question, scope, deadline=deadline)
                     self._reply(
                         200,
                         {

@@ -1,7 +1,7 @@
 // A stand-in for screens 1, 4, 5, 7 and 14 (Architecture section 7), replaced whole in Phase 6.
 // Capture first; My items and Ask behind one line of links. No settings.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { helpSeen, sendCapture, signedIn, waitingHelp } from "./api/client";
+import { helpSeen, sendCapture, signedIn, timeZone, waitingHelp } from "./api/client";
 import Capture from "./Capture";
 import {
   checkHelpOnReturn,
@@ -23,6 +23,7 @@ import Person from "./Person";
 import { backoffSeconds, drain, indexedDbStore, type Pending } from "./queue";
 import { focusKey, parse, type Route } from "./routes";
 import SignIn from "./SignIn";
+import { usableZone, ZoneContext } from "./zone";
 
 const store = indexedDbStore();
 
@@ -33,6 +34,8 @@ export default function App() {
   // FR-16.8: the route to help, shown before anything else until Continue.
   const [help, setHelp] = useState<Help | null>(null);
   const [route, setRoute] = useState<Route>(() => parse(location.hash));
+  // M7: the zone from clear.toml, for every date shown; UTC until /v1/meta answers.
+  const [zone, setZone] = useState<string | null>(null);
   const running = useRef(false);
   const again = useRef(false);
   const attempt = useRef(0);
@@ -95,6 +98,20 @@ export default function App() {
     attempt.current = 0;
     void run();
   }, [run]);
+
+  // Asked again whenever the page is in front of the owner and the zone is still unknown.
+  const zoneKnown = zone !== null;
+  useEffect(() => {
+    if (zoneKnown) return;
+    let live = true;
+    void timeZone().then((z) => {
+      const usable = usableZone(z);
+      if (live && usable) setZone(usable);
+    });
+    return () => {
+      live = false;
+    };
+  }, [zoneKnown, session]);
 
   useEffect(() => {
     void signedIn().then(async (answer) => {
@@ -183,7 +200,7 @@ export default function App() {
   }
 
   return (
-    <>
+    <ZoneContext.Provider value={zone ?? "UTC"}>
       {session === "out" && (
         <SignIn
           onSignedIn={() => {
@@ -215,6 +232,6 @@ export default function App() {
           {refused}
         </p>
       )}
-    </>
+    </ZoneContext.Provider>
   );
 }

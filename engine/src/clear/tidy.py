@@ -94,7 +94,8 @@ def clean_line(line: str) -> str:
     s = re.sub(r"<br\s*/?>", " ", s, flags=re.I)
     for p, r in _INLINE:
         s = p.sub(r, s)
-    return _SPACE.sub(" ", html.unescape(s)).strip()
+    # Again after decoding: "&#x202e;" is an override once unescaped (review R2).
+    return _SPACE.sub(" ", _CONTROL.sub("", html.unescape(s))).strip()
 
 
 def _meaningful(s: str) -> bool:

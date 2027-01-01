@@ -1076,6 +1076,8 @@ export interface components {
             contract: string;
             /** Engine */
             engine: string;
+            /** Timezone */
+            timezone: string;
         };
         /** OpCount */
         OpCount: {

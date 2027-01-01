@@ -446,5 +446,5 @@ def test_one_kind_map_serves_items_and_search(store: ItemStore) -> None:
         reached |= kinds
     assert reached == set(KINDS)
     for kind in KINDS:
-        listed = {i.id for i in store.list(before=None, limit=100, kind=kind)}  # type: ignore[arg-type]
+        listed = {i.id for i in store.list(before=None, limit=100, kind=kind)}
         assert listed == {i.id for i in made if kind in kinds_of(i)}, kind

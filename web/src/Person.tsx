@@ -6,6 +6,7 @@ import type { components } from "./api/schema";
 import { absoluteDate } from "./dates";
 import { FOUND_BY_CLEAR, formWord, mentionsLine, rowTitle } from "./items-state";
 import { href } from "./routes";
+import { useZone } from "./zone";
 
 type S = components["schemas"];
 
@@ -13,6 +14,7 @@ export default function Person({ id, onSignIn }: { id: number; onSignIn: () => v
   const [view, setView] = useState<S["EntityView"] | null>(null);
   const [problem, setProblem] = useState("");
   const now = new Date();
+  const zone = useZone();
 
   useEffect(() => {
     let live = true;
@@ -60,7 +62,7 @@ export default function Person({ id, onSignIn }: { id: number; onSignIn: () => v
                 {rowTitle(m.item)}
               </span>
               <span className="meta">
-                {absoluteDate(m.happened_at, now)} · {formWord(m.item)}
+                {absoluteDate(m.happened_at, now, zone)} · {formWord(m.item)}
               </span>
             </a>
           </li>
