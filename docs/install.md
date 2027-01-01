@@ -75,6 +75,12 @@ Commands are for a terminal (PowerShell, Terminal or a Linux shell). Use any fol
 
    To add a key later, paste it alone on one line into the file with a text editor and run `docker compose restart worker`. Never share these files or put them in a backup folder.
 
+   **Make the push key file.** From 0.5.0 the worker also needs `secrets/push_key.pem`, the key that signs the daily phone reminder. Make the file before the first start. If it is missing, Docker does not stop: on Docker Desktop it makes an empty **folder** of that name instead, and reminders cannot be turned on until that folder is replaced by a file (see "If `push_key.pem` became a folder" below). An empty file means reminders are off; you can make the real key later (see "Actions and reminders").
+
+   Windows PowerShell: `New-Item secrets\push_key.pem -ItemType File`
+
+   macOS and Linux: `touch secrets/push_key.pem`
+
 5. **Start Clear:**
 
    ```
@@ -358,6 +364,140 @@ empties the index, and the worker builds it again from your items. Words come ba
 - **meaning entries waiting for your yes**: words are searchable, but the items you had before the upgrade have no search entries by meaning yet. Run `index estimate --held`, then `index queue --held`, as above.
 - **words only: …**: search by meaning is paused, with the reason. For example, there is no key, the limit is reached, or the entries were made by another model.
 
+## Actions and reminders
+
+From version 0.5.0 Clear notices what your items ask of you: a bill to pay, a reply you are waiting for, a choice to make. It shows these as actions in **Today** and the **Calendar**. If you turn it on, it can also send one short reminder a day to your phone. Actions need reading switched on (see "Let Clear read what it holds"): the `derive` model proposes the next step and its dates, and Clear's own code decides the rest.
+
+### The six kinds
+
+Every action has one of six kinds. Code picks the kind, never a model, by trying these rules in this order. The first rule that fits decides:
+
+1. **It waits for something to happen first.** It is not due yet, and it waits. When you press **Start now**, the rules below give its kind.
+2. **Just know**: a date with nothing for you to do.
+3. **Waiting on**: someone else owes the next move.
+4. **Decide**: a choice to make.
+5. **Must do**: a due date and a consequence.
+6. **Errand**: a short errand.
+7. **Good for me**: your own step with a day to start.
+8. **A wish**: your own wish with no day to start. It is not put in Today. It stays visible on its item.
+9. **Nothing else fits**: a dated step becomes a Must do, shown with "the item does not say" as its consequence. An undated one becomes an Errand, the kind that keeps asking.
+
+Each action says which rule put it there, under **Why**.
+
+### What enters on its own, and what waits
+
+Only one sort of action enters Today on its own: a **Must do** or **Just know** whose date someone else set, such as a bill's due date or an appointment. Four more conditions must hold:
+
+- Clear read that date as a date in the same item.
+- The item shows no sign of trying to give Clear instructions.
+- The date was not already past when Clear first saw it.
+- The item is neither locked nor flagged with a sign of risk.
+
+Everything else is marked **Proposed by Clear** and waits for you to accept it. Locked items never produce an action. Items with a sign of risk are kept out of Today, the Calendar and every reminder.
+
+### Today, Calendar and Reminders
+
+Open your Clear address on your phone and tap **Today**.
+
+- **Today** shows at most four actions. Each has its kind, one date line ("Due Monday 4 January 2027", "Late since …", "Waiting since …") and "Proposed by Clear" where that applies. When nothing is due in the next three days, Today says so and stops there.
+- **Go through them one at a time** shows one action at a time, with the words it came from and a link to its item. An action shows at most four buttons:
+  - a proposal: **Accept**, **Change**, **Later** and **Not for me**;
+  - an open action: **Done**, **Drop**, **Later** and **Change kind**;
+  - an action waiting for something to happen first: **Start now** and **Not for me**.
+
+  **Skip for now** moves on without deciding.
+- **Calendar** (linked from Today) shows a month. A day with something on it is tinted, and a late day says "Late". Tap a day to list its actions.
+- **Reminders** (linked from Today) has the daily reminder's on/off switch and its time, 08:00 unless you change it. The time zone comes from `clear.toml`.
+
+Clear shows no counts, badges or streaks anywhere.
+
+### Turn on the daily phone reminder
+
+1. **Make the push key**, once. It signs each reminder, so your phone's push service knows the reminder comes from your Clear. The command never shows the key on screen: it writes the key straight into the key file.
+
+   Windows PowerShell (do not use `>` here: PowerShell 5.1 would save the key in a format the worker cannot read):
+
+   ```
+   docker compose run --rm --no-deps -T worker push new-key | Set-Content -Encoding ascii secrets\push_key.pem
+   ```
+
+   macOS and Linux:
+
+   ```
+   docker compose run --rm --no-deps -T worker push new-key > secrets/push_key.pem
+   ```
+
+   Then start the worker again, so it reads the new key:
+
+   ```
+   docker compose up -d --force-recreate worker
+   ```
+
+   An empty `push_key.pem` means reminders are off. To pause them, switch them off on the Reminders page instead. If you ever make a new key, turn reminders on again on each phone.
+
+2. **Add Clear to your phone's home screen.** On an iPhone or iPad you need iOS or iPadOS 16.4 or later. Open your Clear address in **Safari**, tap Share, then **Add to Home Screen**. Apple allows reminders only from the home-screen app, not from a Safari tab.
+
+3. **Turn reminders on from the home-screen app.** Open Clear from its home-screen icon, go to **Today**, then **Reminders**. Tap **Turn on phone reminders on this device** and allow notifications. Tap **Send a test** to check that one arrives. A test does not count as the day's reminder.
+
+4. **Switch the daily reminder on** on the same page, and set its time.
+
+`GET /v1/status` at your Clear address gives the reminder's state in words: `off`, `no push key`, `no phone has turned them on`, `the phone refused the last reminder`, or `on at 08:00`.
+
+#### If `push_key.pem` became a folder
+
+If Clear was started before the file existed, Docker Desktop made an empty folder named `push_key.pem`, and the worker's log says "Reminders are off: the push key file cannot be read (IsADirectoryError)". Replace the folder with a file, then start the worker again:
+
+Windows PowerShell:
+
+```
+Remove-Item secrets\push_key.pem
+New-Item secrets\push_key.pem -ItemType File
+docker compose up -d --force-recreate worker
+```
+
+macOS and Linux:
+
+```
+rmdir secrets/push_key.pem && touch secrets/push_key.pem
+docker compose up -d --force-recreate worker
+```
+
+Then make the key as in step 1, if you want reminders.
+
+### What is sent, and where
+
+- **At most one reminder a day**, and only when something falls within the next three days that no reminder has named yet. On other days nothing is sent. If Clear was not running at the time, the reminder is still sent within four hours. Later than that, it is skipped, not sent late.
+- **The reminder is one plain line written by Clear's code**, such as "Something in Clear is dated for Monday 4 January 2027." It never holds a word from your items, and it never holds a count.
+- **It goes only to your phone's push service**: Apple's for an iPhone, or Google's, Mozilla's or Microsoft's for other browsers. Clear sends to no other address. The line is encrypted with your phone's own keys, so the push service passes it on without being able to read it. The push service sees that a message came, when it came and how big it was. It also sees the contact address in `clear.toml` (`[push] contact`), which is this project's page unless you change it.
+- The worker holds the push key. The api never has it and has no route to the internet.
+
+### Proposals for the items you already had
+
+After an upgrade to 0.5.0, Clear proposes actions only for items it reads from now on. To have the items you already had looked at too:
+
+```
+docker compose exec worker python -m clear interpret estimate --actions
+docker compose exec api python -m clear interpret queue --actions
+```
+
+The first command counts the items that hold a promise or a date and gives a cost range, deliberately high. It sends nothing. Each item is read again from its text or its readings: no photo, recording or scan is sent again. The range does not count the new search entries by meaning for the facts that change. Those cost a fraction of a cent at the embedding model's price. The second command queues those items, and the worker reads them in its next rounds, within your monthly limit.
+
+### See and steer the actions
+
+These commands are the same in Windows PowerShell and in a macOS or Linux shell. Run them in your install folder.
+
+```
+docker compose exec worker python -m clear actions status
+```
+
+says whether the actions are **up to date** or **catching up** (Clear has items it has not yet checked for actions), and when the worker last checked.
+
+```
+docker compose exec worker python -m clear actions recheck
+```
+
+checks every action again now, against what its items say today. The worker does this by itself once a day, so you need it only if something looks out of date.
+
 ## Upgrade
 
 1. Make a backup first:
@@ -370,6 +510,7 @@ empties the index, and the worker builds it again from your items. Words come ba
 3. Download the new version's `compose.yaml` from its [release page](https://github.com/hamadsec/clear/releases) over your old one. Keep your `.env` and `clear.toml`.
 4. **From 0.2.0 to 0.3.0 or later:** make the two AI key files before you start, or Clear will not start. In Windows PowerShell: `New-Item secrets\openrouter_key.txt, secrets\openrouter_key_2.txt -ItemType File`. In macOS or Linux: `touch secrets/openrouter_key.txt secrets/openrouter_key_2.txt`. Leave them empty for now if you like; see "Let Clear read what it holds". From 0.3.0 the worker also has a network of its own with a route to the internet, for OpenRouter; nothing else changes on your side.
    **From 0.3.x to 0.4.0:** the new `compose.yaml` adds a private network, `askline`, that joins only the api and the worker. The api uses it to pass your questions to the worker. It also gives the api the search index's volume, which the api only reads. Both come with the file, so there is nothing to do on your side. After the upgrade Clear says search is "catching up" while it indexes what you have. Words become searchable first. Meaning search waits for your yes (see "Find things: search and Ask").
+   **From 0.4.x to 0.5.0:** make the push key file before you start. If it is missing, Docker Desktop makes an empty folder of that name in its place and starts Clear with reminders off (see "If `push_key.pem` became a folder"). An empty file is fine: it means reminders are off until you turn them on (see "Actions and reminders"). In Windows PowerShell: `New-Item secrets\push_key.pem -ItemType File`. In macOS or Linux: `touch secrets/push_key.pem`. If the file is already there, leave it as it is. After the upgrade, Clear proposes actions only for the items it reads from then on; see "Proposals for the items you already had".
 5. Then:
 
    ```
