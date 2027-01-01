@@ -15,7 +15,7 @@ x-hardened: &hardened
 
 x-engine: &engine
   <<: *hardened
-  image: ghcr.io/hamadsec/clear-engine:${CLEAR_VERSION:-0.4.7}
+  image: ghcr.io/hamadsec/clear-engine:${CLEAR_VERSION:-0.4.8}
   build:
     context: .
     dockerfile: engine/Dockerfile
@@ -38,11 +38,11 @@ x-after-api: &after-api
 services:
   web:
     <<: *hardened
-    image: ghcr.io/hamadsec/clear-web:${CLEAR_VERSION:-0.4.7}
+    image: ghcr.io/hamadsec/clear-web:${CLEAR_VERSION:-0.4.8}
     build:
       context: ./web
       args:
-        CLEAR_VERSION: ${CLEAR_VERSION:-0.4.7}
+        CLEAR_VERSION: ${CLEAR_VERSION:-0.4.8}
     # Caddy's XDG data and config folders (autosave, instance id), owned by the web user so
     # its start log has no mkdir permission lines; nothing in them is kept.
     tmpfs:
