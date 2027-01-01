@@ -279,6 +279,8 @@ def test_estimate_and_queue_actions_send_nothing_and_stand_alone(
     out = capsys.readouterr().out
     assert out.startswith("1 item with a promise or a date, to have their next actions proposed")
     assert "no photo, recording or scan is sent again" in out and "Nothing was sent." in out
+    # Review M18: the new facts' meaning entries are made again too, and that is said.
+    assert "Not counted: new meaning entries in the search index" in out
     assert len(transport.requests) == sent
     assert cli.main(["interpret", "estimate", "--actions", "--failed"]) == 2
     assert cli.main(["interpret", "queue", "--actions", "--all"]) == 2
