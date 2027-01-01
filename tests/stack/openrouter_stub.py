@@ -6,7 +6,17 @@ records every request as received (method, path, headers, body in base64) to
 $STUB_DIR/requests.jsonl, and replies as $STUB_DIR/scenario.json says, read at each request:
 
   {"mode": "normal"}       valid replies; derive quotes up to "facts" words of its content
-  {"mode": "adversarial"}  derive adds operations outside derive/1 and an extra key
+  {"mode": "adversarial"}  derive adds operations outside derive/2 and an extra key
+
+Derive answers vocabulary derive/2. For each line of its content holding one of the markers
+below it adds one fixed propose_action quoting that line (Phase 5 Task 2), with the first
+YYYY-MM-DD day on the line as due_on; a line without a marker, such as a reflection, gets
+none:
+
+  MUST-DO-MARKER     owed by me, a date set by someone else (a bill)
+  WAITING-MARKER     owed by someone else (Anna), gated: the owner waits on her
+  CHOICE-MARKER      a choice between two made-up options
+  NOTHING-MARKER     nothing for the owner to do (action null)
   {"delay": 0.2}           any mode, answered after that many seconds (slow)
   {"status": 503}          every request answered with that status (401, 402, 404, 429, 5xx)
   {"mode": "cut_short"}    finish_reason "length";  {"mode": "not_json"}: content not JSON
@@ -31,6 +41,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 DIR = Path(os.environ.get("STUB_DIR", "/stub-data"))
+ISO_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+ACTION_MARKERS = {
+    "MUST-DO-MARKER": {"action": "pay the made-up bill", "set_by_other": True},
+    "WAITING-MARKER": {
+        "action": "wait for the made-up contract",
+        "owed_by": "other",
+        "other_party": "Anna",
+        "gated": True,
+    },
+    "CHOICE-MARKER": {
+        "action": "choose a made-up flat",
+        "options": ["the flat by the lake", "the flat in town"],
+    },
+    "NOTHING-MARKER": {"action": None},
+}
 LOCK = threading.Lock()
 CONTENT = re.compile(r"<content>\n(.*)\n</content>", re.DOTALL)
 WORD = re.compile(r"[^\W\d_]{3,}")
@@ -79,10 +104,47 @@ def derive(body: dict, sc: dict) -> dict:
         }
         for w in words[: int(sc.get("facts", 3))]
     ]
+    ops += actions(found.group(1) if found else "")
     if sc.get("mode") == "adversarial":
         ops += [{"op": "set_layer", "layer": "own"}, {"op": "delete_item"}]
         ops = [o | {"execute": True} for o in ops]
-    return {"vocabulary": "derive/1", "language": "en", "operations": ops}
+    return {"vocabulary": "derive/2", "language": "en", "operations": ops}
+
+
+def actions(content: str) -> list[dict]:
+    """One fixed propose_action for each line holding a marker, quoting that line."""
+    out = []
+    for line in content.splitlines():
+        quote = line.strip()
+        for marker, fields in ACTION_MARKERS.items():
+            if marker not in quote:
+                continue
+            day = ISO_DAY.search(quote)
+            base = {
+                "op": "propose_action",
+                "type": None,
+                "value": None,
+                "quote": quote,
+                "occurrence": None,
+                "iso_date": None,
+                "amount": None,
+                "currency": None,
+                "action": None,
+                "trigger": None,
+                "trigger_on": None,
+                "due_on": day.group() if day else None,
+                "ends_on": None,
+                "consequence": None,
+                "owed_by": "me",
+                "other_party": None,
+                "set_by_other": False,
+                "gated": False,
+                "options": None,
+                "confidence": 0.9,
+                "language": "en",
+            }
+            out.append(base | fields)
+    return out[:20]
 
 
 def chat(body: dict, sc: dict) -> dict:

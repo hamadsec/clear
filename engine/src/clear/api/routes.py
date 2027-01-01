@@ -113,7 +113,13 @@ from clear.imports.revert import (
 )
 from clear.interpret import overview
 from clear.interpret.apply import current_facts, revert_proposal
-from clear.interpret.queue import queue_failed, queue_held, reinterpret, try_waiting_now
+from clear.interpret.queue import (
+    queue_failed,
+    queue_for_actions,
+    queue_held,
+    reinterpret,
+    try_waiting_now,
+)
 from clear.interpret.settings import InterpretSettings, load_settings, save_settings
 from clear.interpret.spend import month_spent
 from clear.items import Item, ItemStore, Kind, kinds_of
@@ -818,19 +824,24 @@ async def delete_proposal(proposal_id: str, db: Db, actor: Owner) -> ProposalRev
 @router.post("/interpretation/queue", response_model=Queued, responses=_errors(403, 422))
 async def post_queue(body: QueueIn, db: Db, actor: Owner) -> Queued:
     """Owner decision D4: the held backlog is read only when queued, all or by import batch.
-    `failed` (0.3.5) queues the items that failed or were rejected, to be read again."""
-    if [body.all, body.batch_id is not None, body.failed].count(True) != 1:
+    `failed` (0.3.5) queues the items that failed or were rejected, to be read again.
+    `actions` (Phase 5, D1) queues the items with a promise or a date to be derived again from
+    what they hold, so their next actions are proposed; nothing is read again."""
+    if [body.all, body.batch_id is not None, body.failed, body.actions].count(True) != 1:
         raise ApiError(
             422,
             "invalid_request",
             'Queue exactly one of: every held item ({"all": true}), one import batch '
-            '("batch_id"), or the failed and rejected items ({"failed": true}).',
+            '("batch_id"), the failed and rejected items ({"failed": true}), or the items '
+            'whose next actions are not proposed yet ({"actions": true}).',
         )
 
     def work() -> int:
         db.audit().append(actor=actor.name, purpose="owner", op="interpret.queue")
         if body.failed:
             return queue_failed(db.conn(Store.HOLDINGS), load_settings(db.conn(Store.OPS)))
+        if body.actions:
+            return queue_for_actions(db.conn(Store.HOLDINGS), load_settings(db.conn(Store.OPS)))
         return queue_held(db.conn(Store.HOLDINGS), batch_id=body.batch_id, all_held=body.all)
 
     return Queued(queued=await db.run(work))

@@ -320,9 +320,7 @@ def test_fr_16_1_reflection_yields_no_action(run: Run) -> None:
 def test_current_action_proposals_hide_superseded_and_pending(db: Db) -> None:
     item = db.item(NOTE2)
     _, first = db.apply(item, p2(act(BILL, action="first")), source=NOTE2)
-    _, second = db.apply(
-        item, p2(act(BILL, action="second")), source=NOTE2, supersede_before=True
-    )
+    _, second = db.apply(item, p2(act(BILL, action="second")), source=NOTE2, supersede_before=True)
     assert [a["action"] for a in actions(db, item)] == ["second"]
     assert db.count("proposed_action", item) == 2  # the superseded one kept for a revert
     # A rejected proposal leaves none.
@@ -357,36 +355,27 @@ def test_revert_removes_its_proposed_actions(db: Db) -> None:
     assert [x["action"] for x in actions(db, item)] == ["new"]
     assert revert_proposal(db.conn, db.audit, b, actor="owner")
     assert [x["action"] for x in actions(db, item)] == ["old"]
-    assert db.conn.execute(
-        "SELECT count(*) FROM proposed_action WHERE proposal_id = ?", (b,)
-    ).fetchone()[0] == 0
+    assert (
+        db.conn.execute(
+            "SELECT count(*) FROM proposed_action WHERE proposal_id = ?", (b,)
+        ).fetchone()[0]
+        == 0
+    )
     assert a != b
 
 
 # --- existing items (D1) ---------------------------------------------------------------------
 
 
-def _derive2_for(marker: str) -> Any:
-    """Derive answers derive/2 (with the known facts) for a text holding `marker`, else the
-    default derive/1 reply."""
-
-    def derive(body: dict[str, Any]) -> httpx.Response:
-        text = user_text(body)
-        if marker not in text:
-            return chat_reply(
-                {
-                    "vocabulary": "derive/1",
-                    "language": "fi",
-                    "operations": [wire_fact(**k) for k in KNOWN if k["quote"] in text],
-                }
-            )
-        return chat_reply(proposal2(*(wire_fact(**k) for k in KNOWN if k["quote"] in text)))
-
-    return derive
+def _as_before_phase_5(run: Run, *items: str) -> None:
+    """The items' proposals as an install before Phase 5 holds them: asked in derive/1."""
+    for item in items:
+        run.holdings.execute(
+            "UPDATE proposal SET vocabulary = 'derive/1' WHERE item_id = ?", (item,)
+        )
 
 
 def test_queue_for_actions_picks_commitments_and_dates_only(run: Run) -> None:
-    run.fake.on["derive"] = _derive2_for("Lauri")
     promise = run.add("I will call the plumber.")
     dated = run.add("Dentist on 3.1.2027.")
     person = run.add("Aino Virtanen visited.")
@@ -396,6 +385,7 @@ def test_queue_for_actions_picks_commitments_and_dates_only(run: Run) -> None:
     external = run.add("I will call the plumber from the external note.", layer="external")
     locked = run.add("I will call the plumber, locked.", layer="locked")
     run.drain()
+    _as_before_phase_5(run, promise, dated, person, risky, failed, external)  # not `newer`
     with write_tx(run.holdings):
         flag_word_list(run.holdings, risky)
         run.holdings.execute(
@@ -421,6 +411,7 @@ def test_queue_for_actions_reuses_readings_and_reads_nothing_again(run: Run) -> 
     photo = run.image()
     note = run.add("I will call the plumber.")
     run.drain()
+    _as_before_phase_5(run, photo, note)
     reads = len(run.sent("read"))
     derives = len(run.sent("derive"))
     readings = [r["id"] for r in current_readings(run.holdings, photo)]
@@ -459,8 +450,9 @@ def test_queue_for_actions_reuses_readings_and_reads_nothing_again(run: Run) -> 
 def test_estimate_actions_sends_nothing(run: Run) -> None:
     photo = run.image()
     note = run.add("I will call the plumber.")
-    run.add("Aino Virtanen visited.")  # no promise, no date: not counted
+    person = run.add("Aino Virtanen visited.")  # no promise, no date: not counted
     run.drain()
+    _as_before_phase_5(run, photo, note, person)
     sent = len(run.rec.requests)
     e = est.estimate(run.holdings, run.artifacts, run.ops, actions=True)
     assert (e.items, e.calls, e.images, e.audio_bytes) == (2, 2, 0, 0)

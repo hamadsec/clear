@@ -1,8 +1,11 @@
 """What a model point may say back, and the JSON schema sent with each call.
 
-The derive vocabulary 'derive/1' is enumerable, versioned and closed (CON-5.10): three
-operations, nothing else. Every model forbids extra keys and coerces nothing (strict), so a
-reply is either exactly in the vocabulary or refused whole (CON-5.4).
+The derive vocabulary is enumerable, versioned and closed (CON-5.10). 'derive/2' (Phase 5) is
+'derive/1' plus one operation, `propose_action`: four operations, nothing else. What is sent
+is 'derive/2'; a reply or a stored proposal saying 'derive/1' is still read, without
+`propose_action`. Every model forbids extra keys and coerces nothing (strict), so a reply is
+either exactly in the vocabulary or refused whole (CON-5.4), except that an operation whose own
+field breaks its rule is left out alone (CON-5.11 as amended).
 
 What is sent to the provider is a flat schema, the shape Phase 0 proved in strict mode
 (pre-flight F16): no `$ref`, no `anyOf`, every property required (null where unused), no range
@@ -16,7 +19,8 @@ from typing import Annotated, Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictInt
 
-VOCABULARY = "derive/1"
+VOCABULARY = "derive/2"  # what is sent; "derive/1" still accepted when reading stored proposals
+ACCEPTED_VOCABULARIES = ("derive/1", "derive/2")
 LANGUAGE = r"^[a-z]{2,3}$"  # ISO 639 code, lower case
 READING_TEXT_MAX = 200_000  # characters in one reading
 
@@ -51,8 +55,44 @@ class FlagRisk(BaseModel):
     quote: str = Field(max_length=600)
 
 
-Operation = Annotated[AddFact | FlagInstructionAttempt | FlagRisk, Field(discriminator="op")]
-OP_NAMES: tuple[str, ...] = ("add_fact", "flag_instruction_attempt", "flag_risk")
+ACTION_MAX = 200
+TRIGGER_MAX = 200
+CONSEQUENCE_MAX = 300
+OTHER_PARTY_MAX = 120
+OPTION_MAX = 80
+MAX_ACTIONS_PER_PROPOSAL = 20
+
+
+class ProposeAction(BaseModel):
+    """derive/2: the next physical step of one promise or task in the content, anchored to the
+    words it comes from. Dates are checked, and kept only when backed, by code
+    (`apply.check`); nothing here is a kind, a priority or a number shown to the owner."""
+
+    model_config = _CLOSED
+    op: Literal["propose_action"]
+    quote: str = Field(min_length=1, max_length=600)
+    occurrence: int = Field(default=1, ge=1, le=50)
+    action: str | None = Field(default=None, max_length=ACTION_MAX)
+    trigger: str | None = Field(default=None, max_length=TRIGGER_MAX)
+    trigger_on: str | None = None
+    due_on: str | None = None
+    ends_on: str | None = None
+    consequence: str | None = Field(default=None, max_length=CONSEQUENCE_MAX)
+    owed_by: Literal["me", "other"]
+    other_party: str | None = Field(default=None, max_length=OTHER_PARTY_MAX)
+    set_by_other: bool
+    gated: bool
+    options: list[Annotated[str, Field(max_length=OPTION_MAX)]] | None = Field(
+        default=None, min_length=2, max_length=5
+    )
+    confidence: float = Field(ge=0, le=1)
+    language: str = Field(pattern=LANGUAGE)
+
+
+Operation = Annotated[
+    AddFact | FlagInstructionAttempt | FlagRisk | ProposeAction, Field(discriminator="op")
+]
+OP_NAMES: tuple[str, ...] = ("add_fact", "flag_instruction_attempt", "flag_risk", "propose_action")
 
 
 # An add_fact whose own field breaks one of these rules is left out alone (0.3.2); any other
@@ -66,22 +106,38 @@ OWN_FIELDS: tuple[str, ...] = (
     "confidence",
     "language",
 )
+# The same for a propose_action (Phase 5): a bad one drops the action alone. `owed_by`,
+# `set_by_other` and `gated` are not among them: without them an action means nothing.
+OWN_FIELDS_ACTION: tuple[str, ...] = (
+    "action",
+    "trigger",
+    "trigger_on",
+    "due_on",
+    "ends_on",
+    "consequence",
+    "other_party",
+    "options",
+    "confidence",
+    "language",
+)
 
 
 @dataclass(frozen=True)
 class Unfit:
-    """An add_fact left out because its own field `field` broke its rule. Its quote is still
-    looked for in the content, so a hostile reply cannot escape the quote check this way."""
+    """An add_fact or propose_action left out because its own field `field` broke its rule.
+    Its quote is still looked for in the content, so a hostile reply cannot escape the quote
+    check this way."""
 
     position: int  # from 0, in the reply's operations
     quote: str
     occurrence: int
     field: str
+    op: Literal["add_fact", "propose_action"] = "add_fact"
 
 
 class DeriveProposal(BaseModel):
     model_config = _CLOSED
-    vocabulary: Literal["derive/1"]
+    vocabulary: Literal["derive/1", "derive/2"]
     language: str = Field(pattern=LANGUAGE)
     operations: list[Operation] = Field(max_length=200)
     # Never part of a reply: set only by `points.parse_proposal`.
@@ -89,7 +145,7 @@ class DeriveProposal(BaseModel):
 
     @property
     def unfit(self) -> tuple[Unfit, ...]:
-        """The add_facts left out for their own fields, in reply order."""
+        """The operations left out for their own fields, in reply order."""
         return self._unfit
 
 
@@ -191,7 +247,7 @@ def strict_json_schema(model: type[BaseModel]) -> dict[str, Any]:
 class _WireOperation(BaseModel):
     """One derive operation as sent on the wire: every field of every op, null where unused."""
 
-    op: Literal["add_fact", "flag_instruction_attempt", "flag_risk"]
+    op: Literal["add_fact", "flag_instruction_attempt", "flag_risk", "propose_action"]
     type: FactType | None
     value: str | None
     quote: str
@@ -199,12 +255,23 @@ class _WireOperation(BaseModel):
     iso_date: str | None
     amount: str | None
     currency: str | None
+    action: str | None
+    trigger: str | None
+    trigger_on: str | None
+    due_on: str | None
+    ends_on: str | None
+    consequence: str | None
+    owed_by: Literal["me", "other"] | None
+    other_party: str | None
+    set_by_other: bool | None
+    gated: bool | None
+    options: list[str] | None
     confidence: float | None
     language: str | None
 
 
 class _WireProposal(BaseModel):
-    vocabulary: Literal["derive/1"]
+    vocabulary: Literal["derive/2"]
     language: str
     operations: list[_WireOperation]
 
@@ -215,9 +282,11 @@ def derive_wire_schema() -> dict[str, Any]:
 
 def from_wire(data: dict[str, Any]) -> dict[str, Any]:
     """The reply ready to validate into `DeriveProposal`: the null fields of each operation
-    dropped, and on the two flags every fact field dropped whatever its value (a flag is never
-    refused because the model filled in a confidence or a language). A key that is not in the
-    wire schema at all stays, and is refused as an extra key."""
+    dropped; on the two flags every other op's field dropped whatever its value (a flag is never
+    refused because the model filled in a confidence or a language); on an add_fact every
+    action-only field, and on a propose_action every fact-only field, likewise (a fact is never
+    refused for `gated: false`). Nothing dropped is ever used. A key that is not in the wire
+    schema at all stays, and is refused as an extra key."""
     ops = data.get("operations")
     if not isinstance(ops, list):
         return data
@@ -225,17 +294,25 @@ def from_wire(data: dict[str, Any]) -> dict[str, Any]:
     return data | {"operations": cleaned}
 
 
-_FACT_ONLY = frozenset(_WireOperation.model_fields) - {"op", "quote"}
-_FLAGS = frozenset({"flag_instruction_attempt", "flag_risk"})
+_WIRE = frozenset(_WireOperation.model_fields)
+_NOT_OURS: dict[object, frozenset[str]] = {
+    "flag_instruction_attempt": _WIRE - {"op", "quote"},
+    "flag_risk": _WIRE - {"op", "quote"},
+    "add_fact": _WIRE - set(AddFact.model_fields),
+    "propose_action": _WIRE - set(ProposeAction.model_fields),
+}
 
 
 def _clean(op: dict[str, Any]) -> dict[str, Any]:
-    is_flag = op.get("op") in _FLAGS
-    return {k: v for k, v in op.items() if v is not None and not (is_flag and k in _FACT_ONLY)}
+    other = _NOT_OURS.get(op.get("op"), frozenset())
+    return {k: v for k, v in op.items() if v is not None and k not in other}
 
 
 # Every name a validation error's location may hold; anything else (a key the model made up)
 # is shown as a fixed phrase, so no reply text reaches a reason.
 KNOWN_NAMES: frozenset[str] = frozenset(
-    set(DeriveProposal.model_fields) | set(AddFact.model_fields) | set(OP_NAMES)
+    set(DeriveProposal.model_fields)
+    | set(AddFact.model_fields)
+    | set(ProposeAction.model_fields)
+    | set(OP_NAMES)
 )

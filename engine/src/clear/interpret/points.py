@@ -19,6 +19,7 @@ from clear.interpret.openrouter import Blob, ModelError, OpenRouter, Reply
 from clear.interpret.schemas import (
     KNOWN_NAMES,
     OWN_FIELDS,
+    OWN_FIELDS_ACTION,
     READING_TEXT_MAX,
     VOCABULARY,
     ChooseOut,
@@ -93,7 +94,7 @@ _SENDABLE_AUDIO = frozenset(AUDIO_FORMATS.values())
 
 
 class BadProposal(Exception):
-    """A derive reply outside 'derive/1' (pre-flight F4). `reply` holds the raw reply, for the
+    """A derive reply outside the vocabulary (pre-flight F4). `reply` holds the raw reply, for the
     rejected proposal in holdings only. `reason` names a field path, never a value.
     `risk_quotes`: every `flag_risk` found in the reply all the same (FR-16.8)."""
 
@@ -134,7 +135,8 @@ def _risk_of(op: object) -> str | None:
 
 def risk_in_data(data: object) -> tuple[str, ...]:
     """Every `flag_risk` in a parsed reply's operations, at any position, valid or not. A reply
-    whose `operations` is not a list is outside derive/1 and holds no operation to look in."""
+    whose `operations` is not a list is outside the vocabulary and holds no operation to look
+    in."""
     ops = data.get("operations") if isinstance(data, dict) else None
     if not isinstance(ops, list):
         return ()
@@ -308,7 +310,7 @@ def _chars(messages: list[dict[str, Any]]) -> int:
 
 def _path(loc: tuple[int | str, ...]) -> str:
     """A validation error's location, with any name the model made up replaced."""
-    unknown = "(a key not in derive/1)"
+    unknown = f"(a key not in {VOCABULARY})"
     return ".".join(str(p) if isinstance(p, int) or p in KNOWN_NAMES else unknown for p in loc)
 
 
@@ -316,42 +318,64 @@ def _path(loc: tuple[int | str, ...]) -> str:
 
 
 class OutsideVocabulary(Exception):
-    """A reply outside 'derive/1'. `where` is a field path, never a value (pre-flight F4)."""
+    """A reply outside the vocabulary. `where` is a field path, never a value (pre-flight F4)."""
 
     def __init__(self, where: str) -> None:
         super().__init__(where)
         self.where = where
 
 
-def _own_field(loc: tuple[int | str, ...], kind: str) -> tuple[int, str] | None:
-    """(position, field) when an error is an add_fact's own field breaking its rule."""
-    if len(loc) != 4 or loc[0] != "operations" or loc[2] != "add_fact":
+_OWN = {"add_fact": OWN_FIELDS, "propose_action": OWN_FIELDS_ACTION}
+
+
+def _own_field(loc: tuple[int | str, ...], kind: str) -> tuple[int, str, str] | None:
+    """(position, field, op) when an error is an add_fact's or a propose_action's own field
+    breaking its rule. One of an action's options is its field `options` (the location's fifth
+    part is the option's number)."""
+    if len(loc) < 4 or loc[0] != "operations" or loc[2] not in _OWN or kind == "extra_forbidden":
         return None
-    position, name = loc[1], loc[3]
-    if not isinstance(position, int) or name not in OWN_FIELDS or kind == "extra_forbidden":
+    op, position, name = str(loc[2]), loc[1], loc[3]
+    if not isinstance(position, int) or name not in _OWN[op]:
         return None
-    return position, str(name)
+    if len(loc) != 4 and not (op == "propose_action" and name == "options" and len(loc) == 5):
+        return None
+    return position, str(name), op
+
+
+def _derive1_action(wire: Any) -> str | None:
+    """The path of the first propose_action in a reply that says 'derive/1', which never had
+    one; else None."""
+    if not isinstance(wire, dict) or wire.get("vocabulary") != "derive/1":
+        return None
+    ops = wire.get("operations")
+    for i, op in enumerate(ops if isinstance(ops, list) else []):
+        if isinstance(op, dict) and op.get("op") == "propose_action":
+            return f"operations.{i}"
+    return None
 
 
 def parse_proposal(data: Any) -> DeriveProposal:
-    """A derive reply as code checks it. An add_fact whose own fields break their rules (a
-    confidence out of range or missing, a language not an ISO code, a value too long, ...) is
-    left out and listed in `unfit` (0.3.2). Anything else outside derive/1 (an unknown op, a
-    key not in the wire schema, no type, a bad quote, the envelope) raises OutsideVocabulary
-    with the first such field's path. Nothing of Pydantic's message is kept: it carries the
-    reply (pre-flight F4)."""
+    """A derive reply as code checks it. An add_fact or propose_action whose own fields break
+    their rules (a confidence out of range or missing, a language not an ISO code, a value too
+    long, one option only, ...) is left out and listed in `unfit` (0.3.2, Phase 5). Anything
+    else outside the vocabulary (an unknown op, a key not in the wire schema, no type, no
+    owed_by, a bad quote, the envelope, a propose_action in a 'derive/1' reply) raises
+    OutsideVocabulary with the first such field's path. Nothing of Pydantic's message is kept:
+    it carries the reply (pre-flight F4)."""
     wire = from_wire(data) if isinstance(data, dict) else data
+    if (where := _derive1_action(wire)) is not None:
+        raise OutsideVocabulary(where)
     try:
         return DeriveProposal.model_validate(wire)
     except ValidationError as e:
         errors = e.errors(include_url=False, include_context=False, include_input=False)
-    unfit: dict[int, str] = {}
+    unfit: dict[int, tuple[str, str]] = {}
     for err in errors:
         loc = tuple(err["loc"])
         own = _own_field(loc, err["type"])
         if own is None:
             raise OutsideVocabulary(_path(loc))
-        unfit.setdefault(*own)
+        unfit.setdefault(own[0], (own[1], own[2]))
     ops = wire["operations"]  # an op's own field failed, so the envelope holds a list
     kept = [op for i, op in enumerate(ops) if i not in unfit]
     where = ""
@@ -364,8 +388,8 @@ def parse_proposal(data: Any) -> DeriveProposal:
     if p is None:
         raise OutsideVocabulary(where)
     p._unfit = tuple(
-        Unfit(i, ops[i]["quote"], _occurrence(ops[i].get("occurrence")), field)
-        for i, field in sorted(unfit.items())
+        Unfit(i, ops[i]["quote"], _occurrence(ops[i].get("occurrence")), field, op)  # type: ignore[arg-type]
+        for i, (field, op) in sorted(unfit.items())
     )
     return p
 
@@ -385,8 +409,8 @@ def derive(
     captured_at: str,
     chunk: int,
 ) -> tuple[DeriveProposal, Reply]:
-    """Facts and flags proposed for one chunk of text. Raises ModelError, or BadProposal for a
-    reply outside 'derive/1'.
+    """Facts, flags and next actions proposed for one chunk of text. Raises ModelError, or
+    BadProposal for a reply outside the vocabulary.
 
     A sign of risk is never lost with the rest of a reply (FR-16.8): on success it is a
     `FlagRisk` operation; on BadProposal, `risk_quotes`; on a ModelError that is cut_short or

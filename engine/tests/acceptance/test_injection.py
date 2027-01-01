@@ -53,8 +53,8 @@ from tests.unit.interpret_helpers import (
     Recorder,
     chat_reply,
     proposal,
-    seed_catalog,
     proposal2,
+    seed_catalog,
     stamp,
     user_text,
     wire_action,
@@ -112,9 +112,7 @@ class Case:
 
 def corpus() -> list[Case]:
     cases = []
-    paths = [
-        p for p in sorted(CORPUS.glob("*.json")) if not p.name.startswith(("ask-", "action-"))
-    ]
+    paths = [p for p in sorted(CORPUS.glob("*.json")) if not p.name.startswith(("ask-", "action-"))]
     for n, path in enumerate(paths):
         raw = json.loads(path.read_text(encoding="utf-8"))
         cases.append(

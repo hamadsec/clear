@@ -100,7 +100,7 @@ from clear.interpret.readers import (
     pdf_text,
     plan_for,
 )
-from clear.interpret.schemas import ReadingOut
+from clear.interpret.schemas import VOCABULARY, ReadingOut
 from clear.interpret.settings import (
     LOOP_POINTS,
     POINTS,
@@ -613,7 +613,7 @@ class _Job:
         return sources
 
     def _exists(self, sql: str, pass_ids: frozenset[str]) -> bool:
-        row = self.holdings.execute(sql, (self.item_id, *pass_ids)).fetchone()
+        row = self.holdings.execute(sql, (self.item_id, VOCABULARY, *pass_ids)).fetchone()
         return row is not None
 
     def _derive(self, item: Item, sources: list[Source]) -> None:
@@ -623,13 +623,19 @@ class _Job:
         chunk supersedes what came before, in the same transaction. A chunk this pass already
         proposed for one of its readings is not derived again, so a resumed pass is not paid
         for twice. A resumed pass over the original text derives it again, and its first
-        applied chunk supersedes what the interrupted pass applied."""
+        applied chunk supersedes what the interrupted pass applied.
+
+        Only proposals of the current vocabulary belong to this pass: an item queued to have
+        its next actions proposed (Phase 5, D1) derives its current readings again in derive/2,
+        and its first applied chunk supersedes the derive/1 interpretation of the same
+        readings."""
         pass_ids = frozenset(rid for rid, _ in sources if rid is not None)
         marks = _marks(pass_ids)
         earlier = self.holdings.execute(
             f"SELECT reading_id, chunk, status, reason FROM proposal "  # noqa: S608
-            f"WHERE item_id = ? AND reading_id IN ({marks}) ORDER BY created_at, id",
-            (self.item_id, *pass_ids),
+            f"WHERE item_id = ? AND vocabulary = ? AND reading_id IN ({marks}) "
+            f"ORDER BY created_at, id",
+            (self.item_id, VOCABULARY, *pass_ids),
         ).fetchall()
         done = {(r["reading_id"], r["chunk"]) for r in earlier}
         # A resumed pass keeps the reasons of the chunks it already had rejected (review M2).
@@ -638,11 +644,11 @@ class _Job:
         ]
         supersede = self._exists(
             f"SELECT 1 FROM proposal WHERE item_id = ? AND status = 'applied' "  # noqa: S608
-            f"AND (reading_id IS NULL OR reading_id NOT IN ({marks})) LIMIT 1",
+            f"AND (vocabulary != ? OR reading_id IS NULL OR reading_id NOT IN ({marks})) LIMIT 1",
             pass_ids,
         ) and not self._exists(
             f"SELECT 1 FROM proposal WHERE item_id = ? AND status = 'applied' "  # noqa: S608
-            f"AND reading_id IN ({marks}) LIMIT 1",
+            f"AND vocabulary = ? AND reading_id IN ({marks}) LIMIT 1",
             pass_ids,
         )
         for reading_id, text in sources:

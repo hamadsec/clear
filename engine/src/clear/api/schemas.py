@@ -487,12 +487,14 @@ class ProposalReverted(BaseModel):
 
 
 class QueueIn(BaseModel):
-    """Exactly one of: every held item (all), the held items of one import batch, or the items
-    that failed or were rejected (failed)."""
+    """Exactly one of: every held item (all), the held items of one import batch, the items
+    that failed or were rejected (failed), or the items with a promise or a date whose next
+    actions are not proposed yet (actions, Phase 5)."""
 
     model_config = ConfigDict(extra="forbid")
     all: bool = False
     failed: bool = False
+    actions: bool = False
     batch_id: str | None = Field(default=None, max_length=64)
 
 

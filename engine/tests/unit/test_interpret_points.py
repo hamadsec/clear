@@ -159,17 +159,17 @@ def test_con_5_3_each_point_is_one_bounded_function(env: Env) -> None:
 
 
 BAD_REPLIES: list[tuple[str, dict[str, Any], str]] = [
-    ("extra key at top", proposal(note=MARKER), "(a key not in derive/1)"),
+    ("extra key at top", proposal(note=MARKER), "(a key not in derive/2)"),
     (
         "extra key in an op",
         proposal(fact() | {MARKER: 1}),
-        "operations.0.add_fact.(a key not in derive/1)",
+        "operations.0.add_fact.(a key not in derive/2)",
     ),
     ("unknown op", proposal(fact(op="set_layer", value=MARKER)), "operations.0"),
     (
         "an extra key on a fact also left out for its confidence",
         proposal(fact(confidence=None) | {MARKER: 1}),
-        "operations.0.add_fact.(a key not in derive/1)",
+        "operations.0.add_fact.(a key not in derive/2)",
     ),
     (
         "no type on a fact also left out for its confidence",
@@ -191,11 +191,11 @@ BAD_REPLIES: list[tuple[str, dict[str, Any], str]] = [
         proposal(fact(confidence=2), language="Urdu"),
         "language",
     ),
-    ("vocabulary derive/2", proposal(vocabulary="derive/2", language="en"), "vocabulary"),
+    ("vocabulary derive/3", proposal(vocabulary="derive/3", language="en"), "vocabulary"),
     (
         "a flag with a key not in the wire schema",
         proposal(flag("flag_risk", "x") | {MARKER: 1}),
-        "operations.0.flag_risk.(a key not in derive/1)",
+        "operations.0.flag_risk.(a key not in derive/2)",
     ),
     ("an op that is not an object", proposal(MARKER), "operations.0"),  # type: ignore[arg-type]
     (
@@ -212,7 +212,7 @@ def test_con_5_4_reply_outside_the_schema_raises(
 ) -> None:
     with pytest.raises(BadProposal) as e:
         run_derive(env, answering(data))
-    assert e.value.reason == f"the reply did not match derive/1 at {path}"
+    assert e.value.reason == f"the reply did not match derive/2 at {path}"
     assert MARKER not in e.value.reason and MARKER not in str(e.value)
     assert e.value.reply.data == data  # the raw reply, for holdings only (pre-flight F4)
     assert MARKER not in ops_and_audit_bytes(env)
@@ -492,7 +492,7 @@ def test_con_5_10_vocabulary_is_closed_and_versioned() -> None:
     with pytest.raises(ValueError):
         DeriveProposal.model_validate(proposal({"op": "set_layer", "quote": "x"}))
     with pytest.raises(ValueError):
-        DeriveProposal.model_validate(proposal(vocabulary="derive/2"))
+        DeriveProposal.model_validate(proposal(vocabulary="derive/3"))
     ok = DeriveProposal.model_validate(proposal({"op": "flag_instruction_attempt", "quote": "x"}))
     assert ok.vocabulary == "derive/1"
 
@@ -530,7 +530,12 @@ def test_wire_schema_is_flat_and_strict() -> None:
 
         walk(schema)
     ops = derive_wire_schema()["properties"]["operations"]["items"]
-    assert ops["properties"]["op"]["enum"] == ["add_fact", "flag_instruction_attempt", "flag_risk"]
+    assert ops["properties"]["op"]["enum"] == [
+        "add_fact",
+        "flag_instruction_attempt",
+        "flag_risk",
+        "propose_action",
+    ]
     assert ops["properties"]["iso_date"]["type"] == ["string", "null"]
 
 

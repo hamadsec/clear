@@ -263,6 +263,31 @@ def test_estimate_and_queue_failed_say_what_they_left_out(
     assert transport.requests == []
 
 
+def test_estimate_and_queue_actions_send_nothing_and_stand_alone(
+    cfg: Config, transport: Recorder, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Phase 5, D1: the items with a promise or a date, derived again from what they hold."""
+    item = _capture(cfg)
+    _worker_cycle(cfg, transport)
+    holdings = _open(cfg, Store.HOLDINGS)
+    try:  # as an install before Phase 5 holds it: asked in derive/1
+        holdings.execute("UPDATE proposal SET vocabulary = 'derive/1' WHERE item_id = ?", (item,))
+    finally:
+        holdings.close()
+    sent = len(transport.requests)
+    assert cli.main(["interpret", "estimate", "--actions"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("1 item with a promise or a date, to have their next actions proposed")
+    assert "no photo, recording or scan is sent again" in out and "Nothing was sent." in out
+    assert len(transport.requests) == sent
+    assert cli.main(["interpret", "estimate", "--actions", "--failed"]) == 2
+    assert cli.main(["interpret", "queue", "--actions", "--all"]) == 2
+    capsys.readouterr()
+    assert cli.main(["interpret", "queue", "--actions"]) == 0
+    assert "Queued 1 item with a promise or a date" in capsys.readouterr().out
+    assert len(transport.requests) == sent
+
+
 def test_queue_and_show(
     cfg: Config, transport: Recorder, capsys: pytest.CaptureFixture[str]
 ) -> None:

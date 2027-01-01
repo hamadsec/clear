@@ -201,7 +201,8 @@ def test_fr_19_11_dr_2_fact_records_model_and_time(db: Db) -> None:
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z", row["derived_at"])
     assert row["proposal_id"] == pid
     p = db.conn.execute("SELECT * FROM proposal WHERE id = ?", (pid,)).fetchone()
-    assert (p["model"], p["provider"], p["vocabulary"]) == (MODEL, "MadeUpHost", "derive/1")
+    # The vocabulary asked in (derive/2), even for a reply that names derive/1 (Phase 5).
+    assert (p["model"], p["provider"], p["vocabulary"]) == (MODEL, "MadeUpHost", "derive/2")
 
 
 def test_con_5_11_one_bad_operation_rejects_the_whole_proposal(db: Db) -> None:

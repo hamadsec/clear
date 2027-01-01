@@ -8,8 +8,15 @@ alone and counted in the proposal's reason (0.3.1), and if no fact is left the p
 rejected (0.3.2). Every rule that guards against
 injected text (a quote not found, the same fact twice, too many operations; and, before this,
 anything outside the vocabulary) still rejects the whole proposal. Nothing is repaired.
-`apply_proposal` then writes facts, flags and change rows in one `write_tx`, for one visible,
-unlocked item only.
+`apply_proposal` then writes facts, flags, proposed actions and change rows in one `write_tx`,
+for one visible, unlocked item only.
+
+A `propose_action` (derive/2, Phase 5) is checked as a fact is: its quote found exactly, or the
+whole proposal rejected; a date that is no real day, or more than 5 years from the capture time,
+an `ends_on` without or before its `due_on`, or a blank option leaves that action out alone.
+A date is then kept only when a current date fact of the item (this proposal's included) holds
+that day, or the action's own quote gives it (plan addition 2); otherwise it is stored as NULL
+and the action kept undated. No action is stored for an item with a risk flag (FR-16.8).
 
 A sign of risk is never lost (FR-16.8): a `flag_risk` raises the item's risk flag even when a
 rule rejects its proposal; `record_bad_proposal` and `record_risk` do the same for a reply
@@ -35,11 +42,13 @@ from clear.interpret.openrouter import Reply
 from clear.interpret.points import BadProposal, risk_in_data
 from clear.interpret.prompts import DERIVE_TAG, fence_escapes
 from clear.interpret.schemas import (
+    MAX_ACTIONS_PER_PROPOSAL,
     VOCABULARY,
     AddFact,
     DeriveProposal,
     FlagInstructionAttempt,
     FlagRisk,
+    ProposeAction,
 )
 from clear.items import _VISIBLE  # the one rule for which items readers may see
 
@@ -54,7 +63,8 @@ UNDONE = "interpretation undone by the owner"
 # "stale": the item's state changed since the worker's pass last read it (the owner asked for
 # it again, or undid it): nothing of the proposal is written but a sign of risk.
 Outcome = Literal["applied", "rejected", "superseded", "reverted", "item_gone", "stale"]
-Op = AddFact | FlagInstructionAttempt | FlagRisk
+Op = AddFact | FlagInstructionAttempt | FlagRisk | ProposeAction
+DATE_SPAN_YEARS = 5  # an action's trigger_on, due_on and ends_on: at most this far from capture
 
 
 @dataclass(frozen=True)
@@ -62,6 +72,7 @@ class Located:
     op: Op  # an add_fact carries the values that will be stored (code's parse beats the model)
     start: int  # absolute in the item's text (original or reading)
     end: int
+    words: str = ""  # the source's own words at the span, as found
 
 
 @dataclass(frozen=True)
@@ -89,22 +100,28 @@ class Checked:
 
     located: list[Located]
     dropped: tuple[str, ...] = ()
+    actions_dropped: int = 0  # how many of `dropped` are actions (the rest are facts)
 
     @property
     def reason(self) -> str | None:
-        """The facts left out, in plain words, for the proposal's reason; None if none was."""
+        """What was left out, in plain words, for the proposal's reason; None if nothing was."""
         if not self.dropped:
             return None
-        n = len(self.dropped)
+        n, a = len(self.dropped), self.actions_dropped
+        f = n - a
+        facts = f"{f} fact{'s' if f != 1 else ''}"
+        actions = f"{a} action{'s' if a != 1 else ''}"
+        what = facts if not a else actions if not f else f"{facts} and {actions}"
         if n == 1:
-            return f"1 fact was left out because it broke a rule ({self.dropped[0]})"
-        return f"{n} facts were left out because they broke a rule (the first: {self.dropped[0]})"
+            return f"{what} was left out because it broke a rule ({self.dropped[0]})"
+        return f"{what} were left out because they broke a rule (the first: {self.dropped[0]})"
 
     @property
     def nothing_left(self) -> bool:
-        """Facts were left out and none survived: the model tried and failed, which is not the
-        same as an honest empty list (0.3.2, review I-2)."""
-        return bool(self.dropped) and not any(isinstance(loc.op, AddFact) for loc in self.located)
+        """Facts or actions were left out and none survived: the model tried and failed, which
+        is not the same as an honest empty list (0.3.2, review I-2)."""
+        kept = (AddFact, ProposeAction)
+        return bool(self.dropped) and not any(isinstance(loc.op, kept) for loc in self.located)
 
 
 def _now() -> str:
@@ -378,6 +395,19 @@ _OWN_FIELD_RULES = {
     "language": "a fact's language is missing or not an ISO 639 code",
 }
 
+_OWN_FIELD_RULES_ACTION = {
+    "action": "an action's action is not text or is longer than 200 characters",
+    "trigger": "an action's trigger is not text or is longer than 200 characters",
+    "trigger_on": "an action's trigger_on is not text",
+    "due_on": "an action's due_on is not text",
+    "ends_on": "an action's ends_on is not text",
+    "consequence": "an action's consequence is not text or is longer than 300 characters",
+    "other_party": "an action's other_party is not text or is longer than 120 characters",
+    "options": "an action's options are not 2 to 5 short texts",
+    "confidence": "an action's confidence is missing or not a number from 0 to 1",
+    "language": "an action's language is missing or not an ISO 639 code",
+}
+
 _AMOUNT = re.compile(r"-?[0-9]{1,12}(\.[0-9]{1,4})?")
 _CURRENCY_CODE = re.compile(r"[A-Z]{3}")
 
@@ -423,21 +453,123 @@ def _fact(op: AddFact, words: str) -> AddFact:
     return op.model_copy(update=update) if update else op
 
 
-def check(p: DeriveProposal, *, source: str, offset: int) -> Checked:
+def _years_from(day: date, years: int) -> date:
+    try:
+        return day.replace(year=day.year + years)
+    except ValueError:  # 29 February, in a year without one
+        return day.replace(year=day.year + years, day=28)
+
+
+def _captured_day(captured_at: str | None) -> date | None:
+    try:
+        return date.fromisoformat((captured_at or "")[:10])
+    except ValueError:
+        return None
+
+
+_DATE_FIELDS = ("trigger_on", "due_on", "ends_on")
+
+
+def _action(op: ProposeAction, captured: date | None) -> ProposeAction:
+    """The action's own rules (Phase 5): each date a real day within DATE_SPAN_YEARS of the
+    capture day, stored in ASCII; ends_on only with a due_on, and not before it; no blank option.
+    Raises _BadValue on a rule broken. Whether a date is backed is decided at write time."""
+    update: dict[str, str] = {}
+    for name in _DATE_FIELDS:
+        raw = getattr(op, name)
+        if raw is None:
+            continue
+        iso = _iso_or_none(raw)
+        if iso is None:
+            raise _BadValue(f"an action's {name} is not a real day")
+        if captured is not None and not (
+            _years_from(captured, -DATE_SPAN_YEARS)
+            <= date.fromisoformat(iso)
+            <= _years_from(captured, DATE_SPAN_YEARS)
+        ):
+            raise _BadValue(
+                f"an action's {name} is more than {DATE_SPAN_YEARS} years from the capture time"
+            )
+        if iso != raw:
+            update[name] = iso
+    due, ends = update.get("due_on", op.due_on), update.get("ends_on", op.ends_on)
+    if ends is not None and due is None:
+        raise _BadValue("an action's ends_on needs a due_on")
+    if ends is not None and due is not None and ends < due:
+        raise _BadValue("an action's ends_on is before its due_on")
+    if op.options is not None and any(not o.strip() for o in op.options):
+        raise _BadValue(_OWN_FIELD_RULES_ACTION["options"])
+    return op.model_copy(update=update) if update else op
+
+
+# A date of a known form inside a longer quote ('eräpäivä 15.1.2027'), not inside a longer
+# number. `_parse_date` then reads each one whole, as it reads a date fact's quote.
+_DATES_IN = (
+    re.compile(r"(?<![0-9.])[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{4}(?![0-9])"),
+    re.compile(r"(?<![0-9-])[0-9]{4}-[0-9]{2}-[0-9]{2}(?![0-9-])"),
+    re.compile(r"(?<![0-9])[0-9]{1,2}\.? [^\W\d_]+ [0-9]{4}(?![0-9])"),
+    re.compile(r"(?<![0-9.])[0-9]{1,2}\.[0-9]{1,2}\.(?![0-9])"),
+)
+
+
+def _days_in(words: str, op: ProposeAction, captured: date | None) -> set[str]:
+    """Every day the quote's own words give. A day and month alone ('15.1.') take the year of
+    one of the action's own dates, only if that year is the capture year or the next."""
+    text = _ascii_digits(words) or ""
+    years = {captured.year, captured.year + 1} if captured is not None else set()
+    hints = [d for d in (getattr(op, f) for f in _DATE_FIELDS) if d and int(d[:4]) in years]
+    days: set[str] = set()
+    for form in _DATES_IN:
+        for m in form.finditer(text):
+            for hint in (None, *hints):
+                matched, day = _parse_date(m.group(), hint)
+                if matched and day is not None:
+                    days.add(day)
+    return days
+
+
+def _backed(
+    op: ProposeAction, words: str, fact_days: set[str], captured: date | None
+) -> ProposeAction:
+    """The action with each date kept only when a current date fact holds that day or its own
+    quote gives it (plan addition 2); otherwise NULL, the action kept undated. An ends_on left
+    without its due_on goes too."""
+    known = fact_days | _days_in(words, op, captured)
+    update: dict[str, str | None] = {
+        name: None
+        for name in _DATE_FIELDS
+        if getattr(op, name) is not None and getattr(op, name) not in known
+    }
+    if update.get("due_on", op.due_on) is None and op.ends_on is not None:
+        update["ends_on"] = None
+    return op.model_copy(update=update) if update else op
+
+
+def check(
+    p: DeriveProposal, *, source: str, offset: int, captured_at: str | None = None
+) -> Checked:
     """Every operation located and checked (CON-5.11). A fact whose value breaks its type's
-    rule, or that the parse left out for one of its own fields (`p.unfit`), is left out and
-    named in `dropped`, numbered by its place in the reply; any other broken rule, including a
-    left-out fact's quote not found, raises Rejected for the whole proposal. `source` is the
-    text exactly as the model was given it; `offset` is where it begins in the item's text, so
-    the spans returned are absolute. The shape is Pydantic's."""
+    rule, an action whose own field breaks its rule, or either left out by the parse for one of
+    its own fields (`p.unfit`), is left out and named in `dropped`, numbered by its place in
+    the reply; any other broken rule, including a left-out operation's quote not found, raises
+    Rejected for the whole proposal. `source` is the text exactly as the model was given it;
+    `offset` is where it begins in the item's text, so the spans returned are absolute.
+    `captured_at`: the item's capture time, for the span of an action's dates (None: not
+    checked). The shape is Pydantic's."""
     unfit = {u.position: u for u in p.unfit}
     total = len(p.operations) + len(unfit)
     if total > MAX_OPERATIONS:
         raise Rejected(f"more than {MAX_OPERATIONS} operations")
+    proposed = sum(isinstance(op, ProposeAction) for op in p.operations)
+    proposed += sum(u.op == "propose_action" for u in unfit.values())
+    if proposed > MAX_ACTIONS_PER_PROPOSAL:
+        raise Rejected(f"more than {MAX_ACTIONS_PER_PROPOSAL} actions")
+    captured = _captured_day(captured_at)
     finder = _Finder(source)  # once: up to 200 quotes are looked for in it
     out: list[Located] = []
     dropped: list[str] = []
-    seen: set[tuple[str, str, int, int]] = set()
+    actions_dropped = 0
+    seen: set[tuple[str, str | None, int, int]] = set()
     kept = iter(p.operations)
     for n in range(1, total + 1):
         if (u := unfit.get(n - 1)) is not None:
@@ -446,11 +578,14 @@ def check(p: DeriveProposal, *, source: str, offset: int) -> Checked:
                 finder.find(u.quote, u.occurrence)
             except Rejected as e:
                 raise Rejected(f"operation {n}: {e.reason}") from None
-            dropped.append(f"operation {n}: {_OWN_FIELD_RULES[u.field]}")
+            is_action = u.op == "propose_action"
+            rules = _OWN_FIELD_RULES_ACTION if is_action else _OWN_FIELD_RULES
+            dropped.append(f"operation {n}: {rules[u.field]}")
+            actions_dropped += is_action
             continue
         op = next(kept)
         try:
-            occurrence = op.occurrence if isinstance(op, AddFact) else 1
+            occurrence = op.occurrence if isinstance(op, (AddFact, ProposeAction)) else 1
             start, end = finder.find(op.quote, occurrence)
             if isinstance(op, AddFact):
                 try:
@@ -458,14 +593,25 @@ def check(p: DeriveProposal, *, source: str, offset: int) -> Checked:
                 except _BadValue as e:
                     dropped.append(f"operation {n}: {e.reason}")
                     continue
-                key = (op.type, op.value, start, end)
+                key: tuple[str, str | None, int, int] = (op.type, op.value, start, end)
                 if key in seen:
                     raise Rejected("the same fact is proposed twice")
                 seen.add(key)
+            elif isinstance(op, ProposeAction):
+                try:
+                    op = _action(op, captured)
+                except _BadValue as e:
+                    dropped.append(f"operation {n}: {e.reason}")
+                    actions_dropped += 1
+                    continue
+                key = ("propose_action", op.action, start, end)
+                if key in seen:
+                    raise Rejected("the same action is proposed twice")
+                seen.add(key)
         except Rejected as e:
             raise Rejected(f"operation {n}: {e.reason}") from None
-        out.append(Located(op, offset + start, offset + end))
-    return Checked(out, tuple(dropped))
+        out.append(Located(op, offset + start, offset + end, source[start:end]))
+    return Checked(out, tuple(dropped), actions_dropped)
 
 
 # --- writing ---------------------------------------------------------------------------------
@@ -558,6 +704,9 @@ def _insert_proposal(
     reason: str | None,
     language: str | None,
 ) -> None:
+    """One proposal row. Its vocabulary is the one the point was asked in (VOCABULARY), not the
+    one the reply names: a pass, and the items whose next actions are still to be proposed, are
+    judged by what was asked (a derive/1 answer to a derive/2 request simply proposes none)."""
     conn.execute(
         "INSERT INTO proposal (id, item_id, vocabulary, chunk, reading_id, model, provider, "
         "created_at, status, reason, language, body) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -612,14 +761,18 @@ def apply_proposal(
       replace the earlier interpretation; an honest empty list is still applied (0.3.2).
     - Otherwise "applied": if `supersede_before`, the item's earlier interpretation is first
       superseded (pre-flight F8), keeping `keep_reading_ids` and this proposal's reading; then
-      each fact with a `change` row (judgement, this proposal), and each flag.
+      each fact with a `change` row (judgement, this proposal), each flag, and then each
+      proposed action with its dates kept only where backed (none if the item now has a risk
+      flag, FR-16.8).
     - The item's state no longer at `state_version` (the owner reinterpreted or reverted while
       the call was out): "stale", and nothing is written but a `flag_risk`'s risk flag.
 
     The audit line is appended first, as an attempt, outside the holdings transaction."""
     audit.append(actor=AUDIT_ACTOR, purpose=PURPOSE, op="interpret.apply", item_id=item_id)
+    row = conn.execute("SELECT captured_at FROM item WHERE id = ?", (item_id,)).fetchone()
+    captured_at = None if row is None else str(row["captured_at"])
     try:
-        checked = check(p, source=source, offset=offset)
+        checked = check(p, source=source, offset=offset, captured_at=captured_at)
         located, reason, dropped = checked.located, None, checked.reason
         if checked.nothing_left:  # rejected: the earlier interpretation stays (0.3.2)
             located, reason, dropped = [], checked.reason, None
@@ -667,7 +820,7 @@ def apply_proposal(
             chunk=chunk,
             reply=reply,
             status="applied",
-            reason=dropped,  # the facts left out for a bad value, in plain words, or None
+            reason=dropped,  # what was left out for a bad value, in plain words, or None
             language=p.language,
         )
         now = _now()
@@ -679,6 +832,8 @@ def apply_proposal(
             if isinstance(op, FlagInstructionAttempt):
                 _flag(conn, item_id, "instruction_attempt", proposal_id)
                 continue
+            if isinstance(op, ProposeAction):
+                continue  # after every fact: a date is backed by this proposal's facts too
             conn.execute(
                 "INSERT INTO fact (id, item_id, proposal_id, reading_id, type, value, iso_date, "
                 "amount, currency, span_start, span_end, confidence, language, model, "
@@ -709,7 +864,82 @@ def apply_proposal(
                 mechanism="judgement",
                 proposal_id=proposal_id,
             )
+        _insert_actions(
+            conn,
+            item_id=item_id,
+            proposal_id=proposal_id,
+            reading_id=reading_id,
+            located=located,
+            model=reply.model,
+            captured_at=captured_at,
+            now=now,
+        )
     return "applied"
+
+
+def _risk_flagged(conn: sqlite3.Connection, item_id: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM item_flag WHERE item_id = ? AND kind = 'risk' LIMIT 1", (item_id,)
+    ).fetchone()
+    return row is not None
+
+
+def _insert_actions(
+    conn: sqlite3.Connection,
+    *,
+    item_id: str,
+    proposal_id: str,
+    reading_id: str | None,
+    located: list[Located],
+    model: str,
+    captured_at: str | None,
+    now: str,
+) -> None:
+    """The proposal's actions, inside apply's transaction, after its facts and flags. None for
+    an item with a risk flag (FR-16.8), whatever raised it. Each date is kept only when a
+    current date fact of the item (this proposal's now among them) or the action's own quote
+    holds that day (plan addition 2). No change row: an action proposed changes nothing the
+    owner sees until the gate (Task 3) decides on it."""
+    actions = [loc for loc in located if isinstance(loc.op, ProposeAction)]
+    if not actions or _risk_flagged(conn, item_id):
+        return
+    fact_days = {
+        str(f["iso_date"])
+        for f in current_facts(conn, item_id)
+        if f["type"] == "date" and f["iso_date"]
+    }
+    captured = _captured_day(captured_at)
+    for loc in actions:
+        op = _backed(cast(ProposeAction, loc.op), loc.words, fact_days, captured)
+        conn.execute(
+            "INSERT INTO proposed_action (id, item_id, proposal_id, reading_id, span_start, "
+            "span_end, action, trigger, trigger_on, due_on, ends_on, consequence, owed_by, "
+            "other_party, set_by_other, gated, options, confidence, language, model, derived_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                str(uuid.uuid7()),
+                item_id,
+                proposal_id,
+                reading_id,
+                loc.start,
+                loc.end,
+                op.action,
+                op.trigger,
+                op.trigger_on,
+                op.due_on,
+                op.ends_on,
+                op.consequence,
+                op.owed_by,
+                op.other_party,
+                int(op.set_by_other),
+                int(op.gated),
+                None if op.options is None else json.dumps(op.options, ensure_ascii=False),
+                op.confidence,
+                op.language,
+                model,
+                now,
+            ),
+        )
 
 
 def record_bad_proposal(
@@ -870,6 +1100,30 @@ def current_facts(conn: sqlite3.Connection, item_id: str) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+def current_action_proposals(conn: sqlite3.Connection, item_id: str) -> list[sqlite3.Row]:
+    """The item's proposed actions as the gate reads them: those of its applied proposals only,
+    in the order of their spans. Superseded ones are kept for a revert and hidden here; none
+    for an item whose import is pending or being reverted. No other module reads
+    `proposed_action`."""
+    return conn.execute(
+        "SELECT a.* FROM proposed_action a JOIN proposal p ON p.id = a.proposal_id "  # noqa: S608
+        "JOIN item i ON i.id = a.item_id WHERE a.item_id = ? AND p.status = 'applied' "
+        f"AND {_VISIBLE} ORDER BY a.span_start, a.id",
+        (item_id,),
+    ).fetchall()
+
+
+def items_with_commitment_or_date(conn: sqlite3.Connection) -> set[str]:
+    """The visible items with a current commitment or date fact: those whose next actions
+    could be proposed (Phase 5, D1). Read only."""
+    rows = conn.execute(
+        "SELECT DISTINCT f.item_id FROM fact f JOIN proposal p ON p.id = f.proposal_id "  # noqa: S608
+        "JOIN item i ON i.id = f.item_id WHERE p.status = 'applied' "
+        f"AND f.type IN ('commitment', 'date') AND {_VISIBLE}"
+    ).fetchall()
+    return {str(r[0]) for r in rows}
+
+
 def current_readings(conn: sqlite3.Connection, item_id: str) -> list[sqlite3.Row]:
     """The item's readings not superseded, oldest first; none for an item whose import is
     pending or being reverted. No other module reads `reading`."""
@@ -977,8 +1231,8 @@ def revert_proposal(
 ) -> Undone | None:
     """Undo one applied proposal as a unit (CON-5.13), returning the item to what came before.
 
-    - Its facts go and it becomes 'reverted' ("reverted by the owner"), with a `change` row
-      by code naming it.
+    - Its facts and proposed actions go and it becomes 'reverted' ("reverted by the owner"),
+      with a `change` row by code naming it.
     - If it superseded an earlier interpretation, the rest of its pass goes with it (see
       `_unit`), and what it superseded is restored: those proposals are 'applied' again and
       their readings current, with an `interpret.restore` change row. Readings only the
@@ -1010,6 +1264,7 @@ def revert_proposal(
         removed = 0
         for pid in unit:
             removed += conn.execute("DELETE FROM fact WHERE proposal_id = ?", (pid,)).rowcount
+            conn.execute("DELETE FROM proposed_action WHERE proposal_id = ?", (pid,))
             conn.execute(
                 "UPDATE proposal SET status = 'reverted', reason = ? WHERE id = ?", (REVERTED, pid)
             )

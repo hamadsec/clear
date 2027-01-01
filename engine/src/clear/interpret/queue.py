@@ -14,8 +14,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from clear.db import write_tx
-from clear.interpret.apply import current_readings
+from clear.interpret.apply import current_readings, items_with_commitment_or_date
 from clear.interpret.points import TOO_LONG
+from clear.interpret.schemas import VOCABULARY
 from clear.interpret.settings import READABLE_LAYERS, InterpretSettings
 from clear.items import _VISIBLE  # the one rule for which items readers may see
 
@@ -247,3 +248,43 @@ def try_waiting_now(holdings: sqlite3.Connection) -> int:
             "WHERE status = 'waiting' AND wait_for_settings = 1 AND next_try_at IS NOT NULL",
             (stamp(datetime.now(UTC)),),
         ).rowcount
+
+
+def select_for_actions(holdings: sqlite3.Connection, s: InterpretSettings) -> tuple[str, ...]:
+    """The items whose next actions could be proposed now (Phase 5, D1), newest first: visible,
+    of a permitted layer, never 'locked', with no risk flag (FR-16.8), interpreted ('done'),
+    with a current commitment or date fact, and no applied proposal of the current vocabulary
+    (derive/2) yet. Read only."""
+    layers = _layers(s)
+    if not layers:
+        return ()
+    rows = holdings.execute(
+        "SELECT i.id FROM item i JOIN interpret_state st ON st.item_id = i.id "  # noqa: S608
+        f"WHERE {_VISIBLE} AND i.layer IN ({_marks(layers)}) AND i.layer != 'locked' "
+        "AND st.status = 'done' "
+        "AND NOT EXISTS (SELECT 1 FROM item_flag f WHERE f.item_id = i.id AND f.kind = 'risk') "
+        "AND NOT EXISTS (SELECT 1 FROM proposal p WHERE p.item_id = i.id "
+        "AND p.status = 'applied' AND p.vocabulary = ?) "
+        "ORDER BY i.recorded_at DESC, i.id DESC",
+        (*layers, VOCABULARY),
+    ).fetchall()
+    promised = items_with_commitment_or_date(holdings)
+    return tuple(str(r[0]) for r in rows if str(r[0]) in promised)
+
+
+def queue_for_actions(holdings: sqlite3.Connection, s: InterpretSettings) -> int:
+    """Queue the items `select_for_actions` picks to be derived again from what they already
+    hold: waiting, step 'derive' (pre-flight F8: their current readings are reused, so no photo,
+    recording or scan is sent again), no attempts. Their interpretation is superseded only when
+    the new proposal applies, and their facts are derived again with it. Spends nothing."""
+    now = stamp(datetime.now(UTC))
+    with write_tx(holdings):
+        ids = select_for_actions(holdings, s)
+        for item_id in ids:
+            holdings.execute(
+                "UPDATE interpret_state SET status = 'waiting', step = 'derive', attempts = 0, "
+                "next_try_at = NULL, reason = NULL, wait_for_settings = 0, "
+                "version = version + 1, updated_at = ? WHERE item_id = ?",
+                (now, item_id),
+            )
+    return len(ids)

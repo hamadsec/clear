@@ -1877,8 +1877,13 @@
       },
       "QueueIn": {
         "additionalProperties": false,
-        "description": "Exactly one of: every held item (all), the held items of one import batch, or the items\nthat failed or were rejected (failed).",
+        "description": "Exactly one of: every held item (all), the held items of one import batch, the items\nthat failed or were rejected (failed), or the items with a promise or a date whose next\nactions are not proposed yet (actions, Phase 5).",
         "properties": {
+          "actions": {
+            "default": false,
+            "title": "Actions",
+            "type": "boolean"
+          },
           "all": {
             "default": false,
             "title": "All",
@@ -3376,7 +3381,7 @@
     },
     "/v1/interpretation/queue": {
       "post": {
-        "description": "Owner decision D4: the held backlog is read only when queued, all or by import batch.\n`failed` (0.3.5) queues the items that failed or were rejected, to be read again.",
+        "description": "Owner decision D4: the held backlog is read only when queued, all or by import batch.\n`failed` (0.3.5) queues the items that failed or were rejected, to be read again.\n`actions` (Phase 5, D1) queues the items with a promise or a date to be derived again from\nwhat they hold, so their next actions are proposed; nothing is read again.",
         "operationId": "post_queue_v1_interpretation_queue_post",
         "requestBody": {
           "content": {

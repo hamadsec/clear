@@ -177,6 +177,7 @@ def test_fr_21_13_rebuild_keeps_every_item_and_original(
         "0004_supersede",
         "0005_state_version",
         "0006_locked_words",
+        "0007_actions",
     ]
     assert _rows(c, _PHASE_1_ITEMS) == items
     assert _rows(c, "select * from original order by item_id") == originals
@@ -275,6 +276,7 @@ def test_fr_21_13_0003_keeps_every_item(tmp_path: Path, monkeypatch: pytest.Monk
         "0004_supersede",
         "0005_state_version",
         "0006_locked_words",
+        "0007_actions",
     ]
     assert _counts(c) == before
     assert _rows(c, "select * from item order by id") == items
@@ -342,9 +344,10 @@ def test_every_key_a_delete_follows_is_indexed(tmp_path: Path, store: Store) -> 
 
 def test_interpretation_tables_exist_in_locked_too(tmp_path: Path) -> None:
     c = open_db(tmp_path / "locked" / "locked.db")
-    assert migrate(c, Store.LOCKED)[-1] == "0006_locked_words"
+    assert migrate(c, Store.LOCKED)[-1] == "0007_actions"
     tables = {r[0] for r in c.execute("select name from sqlite_master where type = 'table'")}
     assert {"proposal", "reading", "fact", "item_flag", "interpret_state"} <= tables
+    assert "proposed_action" in tables  # one schema; filled only in holdings
 
 
 def _model_call(c: sqlite3.Connection, *, point: str = "derive", outcome: str = "ok") -> None:

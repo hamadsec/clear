@@ -8,6 +8,10 @@ nothing and writes nothing: this module has no client, and it opens no transacti
 PDFs and Word files are read by code in the capped child (`pdf_text`, `docx_read`), as the
 worker would. A reading's text is not known before it is made, so each reading is priced as
 followed by the derive chunks of the most text it can return.
+
+`--actions` (Phase 5, D1) prices the items `queue_for_actions` would queue: each is derived
+again from what it already holds, its text or its current readings, so only derive calls are
+priced; nothing is read again.
 """
 
 import sqlite3
@@ -16,6 +20,7 @@ from typing import Literal
 
 from clear.artifacts import ArtifactStore
 from clear.interpret import prompts
+from clear.interpret.apply import current_readings
 from clear.interpret.catalog import allowed
 from clear.interpret.points import (
     DERIVE_MAX_TOKENS,
@@ -25,7 +30,7 @@ from clear.interpret.points import (
     chunks,
     scan_max_tokens,
 )
-from clear.interpret.queue import select_failed
+from clear.interpret.queue import select_failed, select_for_actions
 from clear.interpret.readers import NotReadable, docx_read, pdf_text, plan_for
 from clear.interpret.settings import READABLE_LAYERS, InterpretSettings, Point, load_settings
 from clear.interpret.spend import CHARS_PER_TOKEN, estimate_usd
@@ -152,7 +157,11 @@ def _failed_items(holdings: sqlite3.Connection, s: InterpretSettings, e: Estimat
     in `e`. Read only."""
     chosen = select_failed(holdings, s)
     e.left_out_too_long = len(chosen.skipped_at_largest_budget)
-    ids = chosen.item_ids
+    return _items(holdings, chosen.item_ids)
+
+
+def _items(holdings: sqlite3.Connection, ids: tuple[str, ...]) -> list[Item]:
+    """The items of `ids`, newest first. Read only."""
     items: list[Item] = []
     for start in range(0, len(ids), 500):
         part = ids[start : start + 500]
@@ -171,32 +180,66 @@ def estimate(
     held: bool = False,
     batch_id: str | None = None,
     failed: bool = False,
+    actions: bool = False,
 ) -> Estimate:
-    """Count and price the waiting items, the held ones (of one import batch, if given), or the
-    failed and rejected ones `queue_failed` would queue: exactly one of the three."""
+    """Count and price the waiting items, the held ones (of one import batch, if given), the
+    failed and rejected ones `queue_failed` would queue, or the ones `queue_for_actions` would
+    queue: exactly one of held / failed / actions / none (the waiting items)."""
     if failed and (held or batch_id is not None):
         raise ValueError("failed items are estimated on their own: not with held or a batch")
+    if actions and (held or failed or batch_id is not None):
+        raise ValueError("actions are estimated on their own: not with held, failed or a batch")
     if batch_id is not None and not held:
         raise ValueError("a batch is estimated among the held items: give --held with it")
     s = load_settings(ops)
     e = Estimate()
     price = _Pricer(ops, s, e)
-    chosen = (
-        _failed_items(holdings, s, e)
-        if failed
-        else _selected(holdings, s, held=held, batch_id=batch_id)
-    )
+    if actions:
+        chosen = _items(holdings, select_for_actions(holdings, s))
+    elif failed:
+        chosen = _failed_items(holdings, s, e)
+    else:
+        chosen = _selected(holdings, s, held=held, batch_id=batch_id)
     for item in chosen:
         plan, _ = plan_for(item)
         e.items += 1
         e.by_plan[plan] = e.by_plan.get(plan, 0) + 1
         try:
-            _one(item, plan, artifacts, e, price)
+            if actions:
+                _again(holdings, item, plan, artifacts, e, price)
+            else:
+                _one(item, plan, artifacts, e, price)
         except NotReadable:
             e.not_readable += 1
     e.usd_low = e.usd_high * LOW_SHARE
     e.unpriced = tuple(price.unpriced)
     return e
+
+
+def _again(
+    holdings: sqlite3.Connection,
+    item: Item,
+    plan: str,
+    artifacts: ArtifactStore,
+    e: Estimate,
+    price: _Pricer,
+) -> None:
+    """One item derived again as step 'derive' does it (`loop._Job._this_pass`): a note's own
+    text, or the newest current reading of each kind. An item with no current reading would be
+    read again, and is priced so."""
+    if plan == "derive_text":
+        _one(item, plan, artifacts, e, price)
+        return
+    newest: dict[str, sqlite3.Row] = {}
+    for r in current_readings(holdings, item.id):
+        newest[str(r["kind"])] = r
+    if not newest:
+        _one(item, plan, artifacts, e, price)
+        return
+    for r in sorted(newest.values(), key=lambda r: (r["created_at"], r["id"])):
+        text = str(r["text"])
+        e.characters += len(text)
+        price.derive(text, item.captured_at)
 
 
 def _one(item: Item, plan: str, artifacts: ArtifactStore, e: Estimate, price: _Pricer) -> None:
