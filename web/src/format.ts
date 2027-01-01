@@ -304,10 +304,12 @@ function aligns(l: Line): Align[] {
   });
 }
 
-/** A row as wide as the header (GFM): a missing cell is empty, an extra one is left out. */
-function fit(row: Inline[][], width: number): Inline[][] {
-  const out = row.slice(0, width);
-  while (out.length < width) out.push([]);
+/** A row padded with empty cells to `width`. Never cut: GFM drops a cell past the header's
+ * width, but Clear shows every word it holds (FR-20.3), so the table is as wide as its widest
+ * row. Also used for CSV rows. */
+export function pad<T>(row: T[], width: number, empty: () => T): T[] {
+  const out = [...row];
+  while (out.length < width) out.push(empty());
   return out;
 }
 
@@ -388,15 +390,18 @@ function blocks(lines: Line[]): Block[] {
       continue;
     }
     if (isTableStart(lines, i)) {
-      const head = cells(l);
       const sep = aligns(lines[i + 1]);
-      const align = head.map((_, n) => sep[n] ?? null);
-      const rows: Inline[][][] = [];
+      const raw: Inline[][][] = [];
+      let head = cells(l);
       i += 2;
       while (i < lines.length && !blank(lines[i]) && lines[i].s.includes("|")) {
-        rows.push(fit(cells(lines[i]), head.length));
+        raw.push(cells(lines[i]));
         i += 1;
       }
+      const width = Math.max(head.length, ...raw.map((r) => r.length));
+      head = pad(head, width, () => []);
+      const align = head.map((_, n) => sep[n] ?? null);
+      const rows = raw.map((r) => pad(r, width, () => []));
       out.push({ t: "table", head, align, rows });
       continue;
     }

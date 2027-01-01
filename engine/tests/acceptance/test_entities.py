@@ -130,7 +130,10 @@ def test_fr_6_3_while_search_catches_up_an_empty_list_says_so(
 
 
 def test_odd_requests_are_refused_plainly(client: TestClient, worker_stub: WorkerStub) -> None:
+    item = worker_stub.note("Made-up: Kalle Mäntylä.")
+    add_fact(worker_stub, item, "person", "Kalle Mäntylä")
     worker_stub.index()
+    assert [e["name"] for e in entities(client)] == ["Kalle Mäntylä"]
     assert client.get("/v1/entities", params={"kind": "thing"}).status_code == 422
     assert client.get("/v1/entities", params={"q": "x" * 201}).status_code == 422
     assert client.get("/v1/entities", params={"limit": 0}).status_code == 422

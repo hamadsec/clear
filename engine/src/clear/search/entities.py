@@ -264,6 +264,8 @@ def list_entities(
             return []
         wanted = kind
     needle = entity_key(q) if q else ""
+    if q and not needle:
+        return []  # only punctuation or spaces typed: no name holds that, never "everyone"
     out = [g.out() for g in _groups(index, holdings, kind=wanted)]
     if needle:
         out = [e for e in out if needle in entity_key(e.name)]

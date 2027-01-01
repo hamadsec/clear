@@ -111,16 +111,18 @@ test("tables", () => {
   leavesMatchSource(b, src);
 });
 
-test("tables: ragged rows take the header's width, columns keep their alignment", () => {
+test("tables: the widest row sets the width, nothing is cut (FR-20.3), columns keep their alignment", () => {
   const src = "Made-up intro line\n| Item | Made-up note | Sum |\n|:--|:-:|--:|\n| pen |\n| cup | a \\| b | 3 | extra |";
   const b = parseNote(src);
   // A table may follow a paragraph line with no blank line between (GFM).
   expect(b.map((x) => x.t)).toEqual(["para", "table"]);
   const t = b[1] as Extract<Block, { t: "table" }>;
-  expect(t.align).toEqual(["left", "center", "right"]);
+  // A cell past the header's width is kept: the header gains an empty cell for it.
+  expect(t.head.map(words)).toEqual(["Item", "Made-up note", "Sum", ""]);
+  expect(t.align).toEqual(["left", "center", "right", null]);
   expect(t.rows.map((r) => r.map(words))).toEqual([
-    ["pen", "", ""],
-    ["cup", "a | b", "3"],
+    ["pen", "", "", ""],
+    ["cup", "a | b", "3", "extra"],
   ]);
   leavesMatchSource(b, src);
 });

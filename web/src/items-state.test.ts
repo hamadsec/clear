@@ -168,7 +168,7 @@ test("people and places: routes, a page change moves focus, a bad id or kind is 
   expect(href({ page: "person", id: 7 })).toBe("#/people/7");
   expect(parse("#/people?kind=place&q=kotka")).toEqual({ page: "people", kind: "place", q: "kotka" });
   expect(parse("#/people?kind=thing&q=")).toEqual({ page: "people" });
-  for (const bad of ["#/people/0", "#/people/-1", "#/people/abc", "#/people/1.5", "#/people/1/x", "#/people/99999999999999999999"]) {
+  for (const bad of ["#/people/0", "#/people/-1", "#/people/abc", "#/people/1.5", "#/people/1/x", "#/people/99999999999999999999", "#/people/9007199254740993"]) {
     expect(parse(bad)).toEqual({ page: "capture" });
   }
   expect(focusKey({ page: "person", id: 1 })).not.toBe(focusKey({ page: "person", id: 2 }));

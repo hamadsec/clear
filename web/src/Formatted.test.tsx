@@ -184,3 +184,14 @@ test("a person or place links to its page, found by Clear; other facts link nowh
   // A link is never inside the fact's button.
   expect(out).not.toMatch(/<button[^>]*>(?:(?!<\/button>).)*<a /s);
 });
+
+test("a row wider than the header keeps its cells, under an empty column header", () => {
+  const out = html("| Day | Made-up task |\n|---|---|\n| Mon | call | ring back after 5 |");
+  expect(out).toContain("ring back after 5");
+  expect(out).toMatch(/<th scope="col" dir="auto"><\/th><\/tr>/);
+  const csv = renderToStaticMarkup(<Content text={"a,b\n1,2,3"} mediaType="text/csv" mark={null} />);
+  expect(csv).toContain(">3</td>");
+  expect(csv).toMatch(/<th scope="col" dir="auto"><\/th><\/tr>/);
+  const short = renderToStaticMarkup(<Content text={"a,b,c\n1"} mediaType="text/csv" mark={null} />);
+  expect(short.match(/<td/g)?.length).toBe(3);
+});

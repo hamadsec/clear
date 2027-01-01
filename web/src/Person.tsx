@@ -35,7 +35,10 @@ export default function Person({ id, onSignIn }: { id: number; onSignIn: () => v
         <h1 id="person-heading">{problem ? "Not here" : "Loading…"}</h1>
         {problem && (
           <p className="status" role="status">
-            {problem} <a href={href({ page: "people" })}>All people and places</a>
+            {problem}{" "}
+            <a className="fact-link" href={href({ page: "people" })}>
+              All people and places
+            </a>
           </p>
         )}
       </section>
@@ -64,7 +67,9 @@ export default function Person({ id, onSignIn }: { id: number; onSignIn: () => v
         ))}
       </ol>
       <p>
-        <a href={href({ page: "people" })}>All people and places</a>
+        <a className="fact-link" href={href({ page: "people" })}>
+          All people and places
+        </a>
       </p>
     </section>
   );

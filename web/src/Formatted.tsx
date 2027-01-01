@@ -1,7 +1,7 @@
 // The tidy view (release 0.4.3): the parsed tree rendered as React elements and text only.
 // Item text is untrusted. Nothing here sets inner HTML; a tag in the text is shown as text.
 import { type CSSProperties, type ReactNode } from "react";
-import { contentKind, parseCsv, parseNote, type Align, type Block, type Inline } from "./format";
+import { contentKind, pad, parseCsv, parseNote, type Align, type Block, type Inline } from "./format";
 
 /** A [start, end) range in UTF-16 units of the source text, to be marked. */
 export type Mark = readonly [number, number] | null;
@@ -256,8 +256,12 @@ const CSV_ROWS = 200;
 function External({ text, csv, mark }: { text: string; csv: boolean; mark: Mark }) {
   const rows = csv ? parseCsv(text) : null;
   if (rows && rows.length > 0) {
-    const [head, ...body] = rows;
-    const shown = body.slice(0, CSV_ROWS);
+    const [first, ...body] = rows;
+    const shownRaw = body.slice(0, CSV_ROWS);
+    // As wide as the widest row shown: a cell past the header's width is never cut (FR-20.3).
+    const width = Math.max(first.length, ...shownRaw.map((r) => r.length));
+    const head = pad(first, width, () => "");
+    const shown = shownRaw.map((r) => pad(r, width, () => ""));
     return (
       <div className="tidy">
         <TableBox>

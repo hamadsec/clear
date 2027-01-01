@@ -45,7 +45,8 @@ export function parse(hash: string): Route {
     if (q) r.q = q;
     return r;
   }
-  const person = /^\/people\/([1-9][0-9]{0,15})$/.exec(path);
+  // At most 15 digits: every such id is a safe integer in JavaScript, never rounded.
+  const person = /^\/people\/([1-9][0-9]{0,14})$/.exec(path);
   if (person) return { page: "person", id: Number(person[1]) };
   const item = /^\/items\/([^/]+)$/.exec(path);
   if (item) {
