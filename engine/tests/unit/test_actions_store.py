@@ -247,3 +247,32 @@ def test_waiting_on_since_is_the_local_day_of_the_capture(g: G) -> None:
     helsinki = store.get(g.conn, a, TODAY, tz="Europe/Helsinki")
     assert utc is not None and helsinki is not None
     assert (utc.since, helsinki.since) == ("2026-12-01", "2026-12-02")
+
+
+# --- phase review fix wave: M1, M5 ------------------------------------------------------------
+
+
+def test_review_m1_today_with_only_proposals_does_not_say_nothing_is_due(g: G) -> None:
+    g.note(
+        PASSPORT,
+        act("Renew the passport by 1.3.2027", action="renew it", due_on="2027-03-01",
+            consequence="the trip is off"),
+    )  # fmt: skip
+    g.cycle()
+    today = store.today_view(g.conn, TODAY, notice_days=3)
+    assert [v.state for v in today.actions] == ["proposed"]
+    assert today.line == "Clear has something for you to look at."
+
+
+def test_review_m5_a_passed_deferral_puts_the_action_back_on_its_due_day(g: G) -> None:
+    item = g.note(
+        PASSPORT,
+        act("Renew the passport by 1.3.2027", action="renew it", due_on="2027-03-01",
+            consequence="the trip is off"),
+    )  # fmt: skip
+    g.cycle()
+    g.decide(g.one(item)["id"], "defer", until="2027-01-10")
+    while_deferred = store.calendar(g.conn, date(2027, 1, 1), date(2027, 3, 31), TODAY)
+    assert [d.date for d in while_deferred.days] == ["2027-01-10"]
+    later = store.calendar(g.conn, date(2027, 1, 1), date(2027, 3, 31), date(2027, 1, 12))
+    assert [d.date for d in later.days] == ["2027-03-01"]

@@ -263,7 +263,7 @@ def test_review_focus_1_missed_time_is_skipped_not_sent_late(
     assert run(g, key, stub, now=five_hours_late + timedelta(hours=1)) is None
     assert stub.calls == 0
     (n,) = notices(g.ops)
-    assert n["reason"] == "the reminder time passed while Clear was stopped"
+    assert n["reason"] == "the reminder time had passed"
     # Within the catch-up window it is still sent, the next day.
     tomorrow = AT_EIGHT + timedelta(days=1, hours=3)
     assert run(g, key, stub, now=tomorrow) == "sent"
@@ -487,3 +487,55 @@ def test_test_message_is_sent_on_request_only(
     assert got.payload["title"] == "Clear" and got.payload["url"] == "/#/today"
     assert "topic" not in got.headers
     assert [(n["kind"], n["outcome"]) for n in notices(g.ops)] == [("test", "sent")]
+
+
+# --- phase review fix wave: M10, M15 ----------------------------------------------------------
+
+
+def test_review_m10_a_passed_time_is_skipped_with_a_true_reason(
+    g: G, key: ec.EllipticCurvePrivateKey, stub: PushStub
+) -> None:
+    on(g.ops, "01:00")  # turned on, while running, for a time more than 4 h ago
+    dated(g, TODAY + timedelta(days=1))
+    g.cycle()
+    assert run(g, key, stub, now=AT_EIGHT) == "skipped"
+    (n,) = notices(g.ops)
+    assert n["reason"] == "the reminder time had passed"
+
+
+HELSINKI = replace(CFG, timezone="Europe/Helsinki")
+
+
+def test_review_m15_spring_forward_gap_sends_once_after_the_jump(
+    g: G, key: ec.EllipticCurvePrivateKey, stub: PushStub
+) -> None:
+    """2027-03-28 in Helsinki: 03:00 EET jumps to 04:00 EEST, so 03:30 never happens."""
+    on(g.ops, "03:30")
+    day = date(2027, 3, 28)
+    before = datetime(2027, 3, 28, 0, 59, tzinfo=UTC)  # 02:59 EET
+    after = datetime(2027, 3, 28, 1, 0, 30, tzinfo=UTC)  # 04:00:30 EEST
+    dated(g, day + timedelta(days=1))
+    g.cycle(now=before, tz="Europe/Helsinki")
+    assert run(g, key, stub, now=before, cfg=HELSINKI) is None
+    assert run(g, key, stub, now=after, cfg=HELSINKI) == "sent"
+    assert run(g, key, stub, now=after + timedelta(hours=1), cfg=HELSINKI) is None
+    (n,) = notices(g.ops)
+    assert n["local_day"] == "2027-03-28"
+
+
+def test_review_m15_autumn_repeated_hour_sends_once(
+    g: G, key: ec.EllipticCurvePrivateKey, stub: PushStub
+) -> None:
+    """2027-10-31 in Helsinki: 04:00 EEST goes back to 03:00 EET, so 03:30 happens twice."""
+    on(g.ops, "03:30")
+    day = date(2027, 10, 31)
+    first = datetime(2027, 10, 31, 0, 30, 30, tzinfo=UTC)  # 03:30:30 EEST
+    second = datetime(2027, 10, 31, 1, 30, 30, tzinfo=UTC)  # 03:30:30 EET, the hour again
+    dated(g, day + timedelta(days=1))
+    g.cycle(now=first, tz="Europe/Helsinki")
+    assert run(g, key, stub, now=first - timedelta(minutes=1), cfg=HELSINKI) is None
+    assert run(g, key, stub, now=first, cfg=HELSINKI) == "sent"
+    assert run(g, key, stub, now=second, cfg=HELSINKI) is None
+    assert stub.calls == 1
+    (n,) = notices(g.ops)
+    assert n["local_day"] == "2027-10-31"

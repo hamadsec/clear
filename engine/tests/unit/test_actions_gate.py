@@ -9,6 +9,7 @@ import sqlite3
 import threading
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -552,3 +553,118 @@ def test_cli_actions_status_and_recheck(cfg: Config, capsys: pytest.CaptureFixtu
         holdings.close()
         ops.close()
         audit.conn.close()
+
+
+# --- phase review fix wave: I1, I2, I3, M4 ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("op", "extra"), [("done", {}), ("drop", {"reason": "made-up"}), ("reject", {})]
+)
+def test_review_focus_2_duplicate_of_a_done_action_stays_done(
+    g: G, op: str, extra: dict[str, str]
+) -> None:
+    """Review I1: the owner closes the main action; the other item holding the same obligation
+    stays its source and never gets an action of its own back."""
+    first = g.note(BILL, *bill_ops())
+    second = g.note("Muistutus: " + BILL, *bill_ops())
+    g.cycle()
+    main = g.one(first)["id"]
+    g.decide(main, op, **extra)
+    g.cycle()
+    gate.recheck_all(g.conn, g.ops, g.db.audit, NOW, "UTC")
+    assert g.actions(second) == []
+    sources = g.conn.execute("SELECT action_id, item_id FROM action_source").fetchall()
+    assert [(s["action_id"], s["item_id"]) for s in sources] == [(main, second)]
+    assert store.today_view(g.conn, TODAY, notice_days=30).actions == []
+    assert store.next_to_work(g.conn, TODAY, None) is None
+
+
+def _notified(g: G, action_id: str) -> None:
+    with write_tx(g.conn):
+        g.conn.execute("UPDATE action SET notified_on = '2027-01-04' WHERE id = ?", (action_id,))
+
+
+@pytest.mark.parametrize(
+    "new_quote",
+    [
+        "eräpäivä 15.1.2027, muistutusmaksu 5 €",  # overlaps the old words
+        "muistutusmaksu 5 €",  # other words, the same due day
+    ],
+)
+def test_review_focus_2_rederivation_with_other_words_keeps_the_decision(
+    g: G, new_quote: str
+) -> None:
+    """Review I2: a reinterpretation that quotes the same obligation in other words takes over
+    the old row: the owner's outcome, kind, step and notified day carry over, no new row."""
+    done = g.note(BILL, *bill_ops())
+    replaced = g.note(PASSPORT, act(
+        "Renew the passport by 1.3.2027", action="renew the passport", due_on="2027-03-01",
+        consequence="the trip is off",
+    ))  # fmt: skip
+    g.cycle()
+    a, b = g.one(done), g.one(replaced)
+    _notified(g, a["id"])
+    g.decide(a["id"], "kind", kind="errand")
+    g.decide(a["id"], "done")
+    g.decide(b["id"], "replace", next_action="book a photo booth", trigger="on Friday")
+    before = dict(g.one(done)), dict(g.one(replaced))
+    g.derive(done, BILL, date_fact("15.1.2027", "2027-01-15"), act(
+        new_quote, action="maksa lasku", due_on="2027-01-15", consequence="muistutusmaksu 5 €",
+        set_by_other=True, language="fi",
+    ), again=True)  # fmt: skip
+    g.derive(replaced, PASSPORT, act(
+        "passport by 1.3.2027, or the trip is off", action="renew it", due_on="2027-03-01",
+        consequence="the trip is off",
+    ), again=True)  # fmt: skip
+    g.cycle()
+    gate.recheck_all(g.conn, g.ops, g.db.audit, NOW, "UTC")
+    owner = (
+        "id", "state", "outcome", "kind_override", "next_action", "trigger", "next_state",
+        "notified_on", "promoted_by", "closed_at", "reason",
+    )  # fmt: skip
+    for item, old in zip((done, replaced), before, strict=True):
+        new = g.one(item)
+        assert {c: new[c] for c in owner} == {c: old[c] for c in owner}
+        assert new["key"] != old["key"] and new["proposed_action_id"] != old["proposed_action_id"]
+    assert "action.leave" not in g.changes(done)
+    assert store.today_view(g.conn, date(2027, 1, 13), notice_days=3).actions == []
+
+
+def test_fr_18_3_a_past_deadline_enters_as_a_proposal_not_late(g: G) -> None:
+    """Review I3: an old bill (its due day already past when the gate first sees it) waits for
+    the owner as a proposal; it is never Late and does not fill Today."""
+    old = g.note(
+        "Lasku, eräpäivä 20.12.2026, muistutusmaksu 5 €.",
+        date_fact("20.12.2026", "2026-12-20"),
+        act("Lasku, eräpäivä 20.12.2026", action="maksa vanha lasku", due_on="2026-12-20",
+            consequence="muistutusmaksu 5 €", set_by_other=True, language="fi"),
+    )  # fmt: skip
+    report = g.cycle()
+    a = g.one(old)
+    assert (a["state"], a["promoted_by"]) == ("proposed", None)
+    assert report.late == 0 and not store.is_late(a, TODAY)
+    assert store.today_view(g.conn, TODAY, notice_days=3).actions == []
+    # Seen on its day, it enters on its own, and stays open and late once the day has passed.
+    timely = g.note(BILL, *bill_ops())
+    g.cycle(now=datetime(2027, 1, 14, 9, 0, tzinfo=UTC))
+    gate.recheck_all(g.conn, g.ops, g.db.audit, NOW.replace(day=20), "UTC")
+    b = g.one(timely)
+    assert (b["state"], b["promoted_by"]) == ("open", "external_rule")
+    assert store.is_late(b, date(2027, 1, 20))
+
+
+def test_review_m4_an_accepted_external_action_returns_open(g: G) -> None:
+    item = g.note(BILL, *bill_ops())
+    g.cycle()
+    a = g.one(item)
+    g.decide(a["id"], "accept")
+    pid = g.conn.execute(
+        "SELECT id FROM proposal WHERE item_id = ? AND status = 'applied'", (item,)
+    ).fetchone()[0]
+    g.revert(pid)
+    g.cycle()
+    assert g.one(item)["state"] == "left"
+    g.derive(item, BILL, *bill_ops(), again=True)
+    g.cycle()
+    assert (g.one(item)["state"], g.one(item)["next_state"]) == ("open", "accepted")

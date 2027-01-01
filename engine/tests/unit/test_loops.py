@@ -297,3 +297,15 @@ def test_the_worker_indexes_a_new_note_after_interpreting_it(cfg: Config, tmp_pa
     finally:
         holdings.close()
         ops.close()
+
+
+def test_review_m7_a_long_retry_wait_keeps_the_heartbeat() -> None:
+    """A Retry-After wait inside the reminder step beats every step, so the status never
+    shows a working worker as stopped; a stop ends the wait at once."""
+    beats: list[float] = []
+    stop = threading.Event()
+    wait = loops._beating_wait(stop, lambda: beats.append(time.monotonic()), every=0.02)
+    assert wait(0.07) is False
+    assert len(beats) >= 3
+    stop.set()
+    assert wait(10) is True

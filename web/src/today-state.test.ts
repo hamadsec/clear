@@ -127,7 +127,7 @@ test("an action's state in words, never a code", () => {
   expect(stateWords(action({ state: "open" }))).toBe("Open");
   expect(stateWords(action({ state: "closed", reason: "made-up: paid" }))).toBe("Closed. Your reason: made-up: paid");
   expect(stateWords(action({ state: "closed" }))).toBe("Closed");
-  expect(stateWords(action({ state: "waiting_gate" }))).toBe("Waiting until its day comes nearer");
+  expect(stateWords(action({ state: "waiting_gate" }))).toBe("Waiting for something to happen first");
   expect(stateWords(action({ state: "wish" }))).toBe("Kept as a wish");
   expect(stateWords(action({ state: "left" }))).toBe("Left: the words it came from were undone");
 });
