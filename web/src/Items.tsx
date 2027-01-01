@@ -149,6 +149,11 @@ export default function Items({
                   <span className="row-title" dir="auto">
                     {rowTitle(item)}
                   </span>
+                  {item.preview && (
+                    <span className="row-preview" dir="auto">
+                      {item.preview}
+                    </span>
+                  )}
                   <span className="meta">
                     {formWord(item)} · {absoluteDate(item.captured_at, now)}
                     {item.layer === "locked" && <span className="locked-mark"> · Locked</span>}

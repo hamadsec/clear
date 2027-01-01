@@ -1,0 +1,145 @@
+// The tidy view, rendered to markup (release 0.4.3). Item text is untrusted: nothing in it may
+// become live HTML. Every text here is made up.
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, test } from "vitest";
+import type { components } from "./api/schema";
+import { FactsFound, OriginalExactly } from "./ItemParts";
+import { Content, Formatted } from "./Formatted";
+import { parseNote } from "./format";
+
+type Fact = components["schemas"]["FactView"];
+
+const html = (src: string, pictureUrl?: (file: string) => string | null) =>
+  renderToStaticMarkup(<Formatted blocks={parseNote(src)} mark={null} pictureUrl={pictureUrl} />);
+
+test("the formatter renders each element", () => {
+  const out = html(
+    "---\nauthor: Made-up\n---\n# Head\n\nSome **bold** and *it*.\n\n- [x] done\n- [ ] open\n\n1. one\n\n> quoted\n\n`span`\n\n```\nblock\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n---",
+  );
+  for (const tag of ["<h1", "<p", "<strong>bold</strong>", "<em>it</em>", "<ul", "<ol", "<blockquote", "<code>span</code>", "<pre", "<table", "<th", "<td", "<hr"]) {
+    expect(out).toContain(tag);
+  }
+  expect(out).toContain("Details");
+  expect(out).toMatch(/<dt[^>]*>author<\/dt>/);
+  // Checkboxes are shown, never editable.
+  expect(out.match(/type="checkbox"/g)?.length).toBe(2);
+  expect(out).toMatch(/checked=""[^>]*disabled=""|disabled=""[^>]*checked=""/);
+});
+
+test("script, img onerror, javascript: links and raw HTML come out inert as text", () => {
+  const out = html(
+    '<script>alert(1)</script>\n\n<img src=x onerror="alert(1)">\n\n[click](javascript:alert(1)) [ok](https://example.org/a)\n\n<a href="javascript:alert(2)">x</a>',
+  );
+  expect(out).not.toContain("<script");
+  expect(out).not.toContain("<img");
+  expect(out).not.toMatch(/<a [^>]*href="javascript/i);
+  expect(out).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+  expect(out).toContain("&lt;img src=x onerror=");
+  // The unsafe link is text with its URL beside it; the safe one opens safely.
+  expect(out).toContain("click");
+  expect(out).toContain("javascript:alert(1)");
+  expect(out).toMatch(/<a href="https:\/\/example.org\/a" rel="noopener noreferrer" target="_blank">ok<\/a>/);
+  expect(out).toContain("https://example.org/a");
+  expect((out.match(/<a /g) ?? []).length).toBe(1);
+});
+
+test("wiki links are plain text; an embed is a note unless Clear holds the picture", () => {
+  const out = html("see [[Made-up Page]]\n\n![[made-up view.jpg]] ![[absent.png]]", (f) =>
+    f === "made-up view.jpg" ? "/v1/items/abc/original" : null,
+  );
+  expect(out).toContain("Made-up Page");
+  expect(out).not.toContain("[[");
+  expect(out).toContain("picture: absent.png (not in Clear)");
+  expect(out).toMatch(/<img [^>]*src="\/v1\/items\/abc\/original"/);
+});
+
+test("external text is not formatted", () => {
+  const csv = renderToStaticMarkup(
+    <Content text={'a,b\n1,"**2**"'} mediaType="text/csv" mark={null} />,
+  );
+  expect(csv).toContain("<table");
+  expect(csv).toContain("**2**");
+  expect(csv).not.toContain("<strong>");
+  const page = renderToStaticMarkup(
+    <Content text={"<h1>Hi</h1>\n# not a heading"} mediaType="text/html" mark={null} />,
+  );
+  expect(page).toContain("&lt;h1&gt;Hi&lt;/h1&gt;");
+  expect(page).not.toContain("<h1");
+  expect(page).toContain("<pre");
+});
+
+const unescape = (s: string) =>
+  s
+    .replace(/<[^>]*>/g, "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;/g, "'")
+    .replace(/&amp;/g, "&");
+
+test("Show original exactly shows the verbatim text byte-for-byte", () => {
+  const text = "---\na: 1\n---\n# Made-up  **raw**\r\n\t- [ ] <b>x</b> & \"q\" 'y'\n\nمیرا نوٹ 😀\n";
+  const out = renderToStaticMarkup(<OriginalExactly text={text} readings={[]} mark={null} startOpen />);
+  const pre = out.match(/<pre[^>]*class="verbatim"[^>]*>([\s\S]*?)<\/pre>/);
+  expect(pre).not.toBeNull();
+  expect(unescape(pre![1])).toBe(text);
+  const closed = renderToStaticMarkup(<OriginalExactly text={text} readings={[]} mark={null} />);
+  expect(closed).toContain("Show original exactly");
+  expect(closed).not.toContain("<pre");
+});
+
+const fact = (over: Partial<Fact>): Fact =>
+  ({
+    id: "f1",
+    type: "date",
+    value: "1 May 2026",
+    iso_date: "2026-05-01",
+    amount: null,
+    currency: null,
+    span_start: 0,
+    span_end: 1,
+    reading_id: null,
+    proposal_id: "p",
+    confidence: 0.9,
+    ...over,
+  }) as Fact;
+
+test("facts show their quotes, grouped; none is a calm line", () => {
+  const text = "Pay made-up rent on the first of May";
+  const out = renderToStaticMarkup(
+    <FactsFound
+      facts={[
+        fact({ id: "d", type: "date", value: "1 May", span_start: 20, span_end: 36 }),
+        fact({ id: "c", type: "commitment", value: "Pay rent", span_start: 0, span_end: 16, confidence: 0.3 }),
+      ]}
+      text={text}
+      readings={[]}
+      chosen="d"
+      onChoose={() => {}}
+    />,
+  );
+  expect(out).toContain("Dates");
+  expect(out).toContain("Promises and tasks");
+  expect(out).toContain("the first of May");
+  expect(out).toContain("Pay made-up rent");
+  expect(out).toContain("unsure");
+  expect(out).toContain('aria-pressed="true"');
+  const none = renderToStaticMarkup(
+    <FactsFound facts={[]} text={text} readings={[]} chosen={null} onChoose={() => {}} />,
+  );
+  expect(none).toContain("Nothing to note here");
+});
+
+test("a chosen fact's quote is marked in the formatted text", () => {
+  const src = "# Made-up\n\nPay **the rent** today";
+  const at = src.indexOf("the rent");
+  const out = renderToStaticMarkup(<Formatted blocks={parseNote(src)} mark={[at, at + 8]} />);
+  expect(out).toContain("<mark>the rent</mark>");
+});
+
+test("RTL Urdu paragraphs get dir=auto", () => {
+  const out = html("# عنوان\n\nیہ **خیالی** متن ہے\n\n- ایک");
+  expect(out).toMatch(/<h1 dir="auto"/);
+  expect(out).toMatch(/<p dir="auto"/);
+  expect(out).toMatch(/<li dir="auto"/);
+});

@@ -1,33 +1,20 @@
 // One item: a stand-in for screen 5 (Architecture section 7), replaced whole in Phase 6.
-// The original first, verbatim; then what Clear read and picked out, each named as Clear's.
+// Release 0.4.3: the title and one meta line; what Clear found, each fact with its words; the
+// item tidied (a note formatted, external data plain); and the original exactly, on request.
 import { useEffect, useState } from "react";
 import { getInterpretation, getItem, originalUrl } from "./api/client";
 import type { components } from "./api/schema";
 import { absoluteDate } from "./dates";
-import {
-  confidenceLabel,
-  factLabel,
-  formWord,
-  layerWords,
-  originWords,
-  readingLabel,
-  rowTitle,
-} from "./items-state";
-import { Marked } from "./Matches";
+import { cpToUnit, parseReading } from "./format";
+import { Content, Formatted, type Mark } from "./Formatted";
+import { FactsFound, OriginalExactly } from "./ItemParts";
+import { formWord, layerWords, originWords, readingLabel, rowTitle } from "./items-state";
 
 type S = components["schemas"];
 
-const LOCKED = "Locked: never sent to AI";
-
-function Original({ item, span }: { item: S["ItemWithText"]; span: [number, number] | null }) {
-  if (item.text !== null) {
-    // Text, HTML and CSV alike: shown as plain text, never rendered.
-    return (
-      <pre className="verbatim" dir="auto">
-        <Marked text={item.text} spans={span ? [span] : []} />
-      </pre>
-    );
-  }
+/** A photo, a voice note or another file, as it was captured. Text has no media part. */
+function Media({ item }: { item: S["ItemWithText"] }) {
+  if (item.text !== null) return null;
   const src = originalUrl(item.id);
   if (item.form === "image") return <img className="photo" src={src} alt="The photo as it was captured" />;
   if (item.form === "audio") {
@@ -80,10 +67,9 @@ export default function ItemView({ id, onSignIn }: { id: string; onSignIn: () =>
 
   // The tapped fact's words, marked in the original or in its reading.
   const fact = read?.facts.find((f) => f.id === chosen) ?? null;
-  const span: [number, number] | null = fact ? [fact.span_start, fact.span_end] : null;
 
   useEffect(() => {
-    if (chosen) document.querySelector(".verbatim mark, .reading mark")?.scrollIntoView({ block: "nearest" });
+    if (chosen) document.querySelector(".content mark")?.scrollIntoView({ block: "nearest" });
   }, [chosen]);
 
   if (problem) {
@@ -101,76 +87,67 @@ export default function ItemView({ id, onSignIn }: { id: string; onSignIn: () =>
     );
   }
   const locked = item.layer === "locked";
+  const readings = read?.readings ?? [];
+  const pictures = new Map((item.pictures ?? []).map((p) => [p.name.toLowerCase(), p.item_id]));
+  const pictureUrl = (file: string) => {
+    const id = pictures.get(file.toLowerCase());
+    return id ? originalUrl(id) : null;
+  };
+  // The chosen fact's words: in UTF-16 units for the formatted view, code points for verbatim.
+  const markIn = (source: string, readingId: string | null): Mark =>
+    fact && fact.reading_id === readingId
+      ? [cpToUnit(source, fact.span_start), cpToUnit(source, fact.span_end)]
+      : null;
   return (
-    <article aria-labelledby="item-heading">
-      <p className="status" role="status">
-        {locked
-          ? `${LOCKED}. Captured ${absoluteDate(item.captured_at, now)}.`
-          : `${formWord(item)} captured ${absoluteDate(item.captured_at, now)}.`}
-      </p>
+    <article aria-labelledby="item-heading" className="item">
       <h1 id="item-heading" dir="auto">
         {rowTitle(item)}
       </h1>
-      <section aria-label="The original">
-        <Original item={item} span={fact && fact.reading_id === null ? span : null} />
-      </section>
-      {!locked && (
-        <>
-          <section aria-labelledby="read-heading">
-            <h2 id="read-heading">What Clear read</h2>
-            {readProblem && <p>{readProblem}</p>}
-            {read && read.readings.length === 0 && <p>Nothing was read from this item.</p>}
-            {read?.readings.map((r) => (
-              <div key={r.id} className="reading">
-                <p className="derived">{readingLabel(r.kind, r.model)}</p>
-                <pre className="verbatim" dir="auto">
-                  <Marked text={r.text} spans={fact && fact.reading_id === r.id && span ? [span] : []} />
-                </pre>
-              </div>
-            ))}
-          </section>
-          <section aria-labelledby="facts-heading">
-            <h2 id="facts-heading">What Clear picked out</h2>
-            {read && read.facts.length === 0 && <p>Nothing was picked out of this item.</p>}
-            {read && read.facts.length > 0 && (
-              <ul className="facts">
-                {read.facts.map((f) => {
-                  const sure = confidenceLabel(f.confidence);
-                  return (
-                    <li key={f.id}>
-                      <button
-                        type="button"
-                        className={`fact ${sure}`}
-                        aria-pressed={chosen === f.id}
-                        onClick={() => setChosen(chosen === f.id ? null : f.id)}
-                      >
-                        <span>{factLabel(f.type)}: </span>
-                        <span dir="auto">{f.value}</span>
-                        <span> ({sure})</span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-            {read && read.facts.length > 0 && <p className="hint">Tap one to see its words marked above.</p>}
-          </section>
-        </>
-      )}
-      <dl className="about">
-        <dt>Where it came from</dt>
-        <dd dir="auto">{originWords(item.origin)}</dd>
-        {!locked && (
-          <>
-            <dt>Who wrote it</dt>
-            <dd>{layerWords(item.layer)}</dd>
-          </>
+      <p className="meta">
+        {formWord(item)} · {absoluteDate(item.captured_at, now)} · {originWords(item.origin)} ·{" "}
+        {layerWords(item.layer)}
+      </p>
+      <section aria-labelledby="found-heading" className="found">
+        <h2 id="found-heading">What Clear found</h2>
+        {locked && <p className="calm">Clear never reads a locked item, so there is nothing to note here.</p>}
+        {!locked && readProblem && <p>{readProblem}</p>}
+        {!locked && !read && !readProblem && <p className="calm">Loading…</p>}
+        {!locked && read && (
+          <FactsFound
+            facts={read.facts}
+            text={item.text}
+            readings={read.readings}
+            chosen={chosen}
+            onChoose={setChosen}
+          />
         )}
-        <dt>Captured</dt>
-        <dd>{absoluteDate(item.captured_at, now)}</dd>
-        <dt>Recorded by Clear</dt>
-        <dd>{absoluteDate(item.recorded_at, now)}</dd>
-      </dl>
+      </section>
+      <section aria-label="The item" className="content">
+        <Media item={item} />
+        {item.text !== null && (
+          <Content
+            text={item.text}
+            mediaType={item.media_type}
+            mark={markIn(item.text, null)}
+            pictureUrl={pictureUrl}
+          />
+        )}
+        {readings.map((r) => (
+          <div key={r.id} className="reading">
+            <p className="derived">{readingLabel(r.kind, r.model)}</p>
+            <Formatted blocks={parseReading(r.text, r.kind)} mark={markIn(r.text, r.id)} />
+          </div>
+        ))}
+      </section>
+      {(item.text !== null || readings.length > 0) && (
+        <OriginalExactly
+          text={item.text}
+          readings={readings.map((r) => ({ id: r.id, text: r.text, label: readingLabel(r.kind, r.model) }))}
+          mark={fact ? { readingId: fact.reading_id, span: [fact.span_start, fact.span_end] } : null}
+        >
+          <p className="meta">Recorded by Clear {absoluteDate(item.recorded_at, now)}.</p>
+        </OriginalExactly>
+      )}
     </article>
   );
 }

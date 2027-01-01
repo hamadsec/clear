@@ -357,3 +357,235 @@ h2 {
   align-items: center;
   min-height: 44px;
 }
+
+/* --- the tidy view (release 0.4.3): items read as Clear items, the original one tap away --- */
+
+.row-preview {
+  display: block;
+  color: #1a1a1a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+}
+
+.item > .meta {
+  margin: 0 0 0.75rem;
+}
+
+.calm {
+  color: var(--muted);
+}
+
+.fact-group h3 {
+  font-size: 1rem;
+  font-weight: 600;
+  margin: 0.75rem 0 0.4rem;
+}
+
+.facts .fact {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+}
+
+.fact-value {
+  font-weight: 600;
+}
+
+.fact-quote {
+  color: var(--muted);
+  font-style: normal;
+}
+
+.content {
+  margin-top: 1.25rem;
+  border-top: 1px solid var(--line);
+  padding-top: 0.5rem;
+}
+
+.tidy {
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.tidy h1,
+.tidy h2,
+.tidy h3,
+.tidy h4,
+.tidy h5,
+.tidy h6 {
+  font-weight: 600;
+  margin: 1rem 0 0.4rem;
+}
+
+.tidy h1 {
+  font-size: 1.3rem;
+}
+
+.tidy h2 {
+  font-size: 1.15rem;
+}
+
+.tidy h3,
+.tidy h4,
+.tidy h5,
+.tidy h6 {
+  font-size: 1.05rem;
+}
+
+.tidy p {
+  margin: 0.5rem 0;
+}
+
+.tidy ul,
+.tidy ol {
+  margin: 0.4rem 0;
+  padding-inline-start: 1.5rem;
+}
+
+.tidy li {
+  margin: 0.2rem 0;
+}
+
+.tidy li.task {
+  list-style: none;
+  margin-inline-start: -1.5rem;
+}
+
+.tidy li.task > input {
+  width: 1.1rem;
+  height: 1.1rem;
+  margin: 0 0.5rem 0 0;
+  vertical-align: -0.15rem;
+  accent-color: var(--accent);
+}
+
+.tidy blockquote {
+  white-space: normal;
+  padding: 0.25rem 0.75rem;
+}
+
+.callout-label {
+  font-weight: 600;
+}
+
+.tidy code {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.95em;
+  background: #f0ede8;
+  border-radius: 3px;
+  padding: 0 0.2em;
+}
+
+.tidy-code {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.9em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0.5rem 0;
+  padding: 0.75rem;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.tidy-code code {
+  background: none;
+  padding: 0;
+}
+
+.table-wrap {
+  overflow-x: auto;
+  margin: 0.5rem 0;
+}
+
+.tidy table {
+  border-collapse: collapse;
+  font-size: 0.95em;
+}
+
+.tidy th,
+.tidy td {
+  border: 1px solid var(--line);
+  padding: 0.3rem 0.5rem;
+  text-align: start;
+  vertical-align: top;
+}
+
+.tidy th {
+  background: #f0ede8;
+  font-weight: 600;
+}
+
+.tidy hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 1rem 0;
+}
+
+.tidy a {
+  color: var(--accent);
+}
+
+.url,
+.embed-note,
+.details-label {
+  color: var(--muted);
+}
+
+.embed-note {
+  font-style: italic;
+}
+
+.embed-picture {
+  display: block;
+  max-width: min(100%, 20rem);
+  height: auto;
+  border-radius: 6px;
+  margin: 0.4rem 0;
+}
+
+.wiki {
+  border-bottom: 1px dotted var(--muted);
+}
+
+.hl {
+  background: #fdf1c7;
+}
+
+.details {
+  margin: 0.25rem 0 0.75rem;
+  padding: 0.4rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+}
+
+.details-label {
+  margin: 0;
+  font-weight: 600;
+}
+
+.details dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.15rem 1rem;
+  margin: 0.25rem 0 0;
+}
+
+.details dt {
+  color: var(--muted);
+}
+
+.details dd {
+  margin: 0;
+}
+
+.reading {
+  margin-top: 1rem;
+}
+
+.exactly {
+  margin: 1.5rem 0 1rem;
+}
