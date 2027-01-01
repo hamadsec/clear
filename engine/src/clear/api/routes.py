@@ -87,9 +87,10 @@ from clear.auth import (
 from clear.capture import (
     InvalidCapture,
     UnsupportedType,
-    item_title,
+    item_display,
     list_items,
     max_upload_bytes,
+    note_pictures,
     read_item,
     read_original,
     record_capture,
@@ -120,6 +121,7 @@ from clear.search.indexer import CATCHING_UP_WORDS, index_status
 from clear.search.passages import base_version, checked, passage_refs
 from clear.search.words import INDEXED_LAYERS, fold, query_tokens, search_index, search_locked
 from clear.stores import Store, artifact_root, db_path
+from clear.tidy import Display
 
 CONTRACT = "1.0"
 COOKIE = "clear_session"
@@ -186,8 +188,12 @@ class RequestDb:
             self._executor.shutdown(wait=False)
 
 
-def _title(stores: dict[Store, ItemStore], item: Item) -> str | None:
-    return item_title(stores[Store.LOCKED if item.layer == "locked" else Store.HOLDINGS].conn, item)
+def _own(stores: dict[Store, ItemStore], item: Item) -> sqlite3.Connection:
+    return stores[Store.LOCKED if item.layer == "locked" else Store.HOLDINGS].conn
+
+
+def _display(stores: dict[Store, ItemStore], item: Item) -> Display:
+    return item_display(_own(stores, item), item)
 
 
 def _cfg(request: Request) -> Config:
@@ -408,7 +414,7 @@ async def create_capture(request: Request, response: Response, db: Db, actor: Ow
         # Called on the request's worker thread: fetch the next piece from the event loop.
         return asyncio.run_coroutine_threadsafe(next_chunk(), loop).result()
 
-    def work() -> tuple[Item, bool, HelpRouteOut | None, str | None]:
+    def work() -> tuple[Item, bool, HelpRouteOut | None, Display]:
         form = read_capture_form(
             request.headers.get("content-type"), pull, text_cap=max_upload_bytes(cfg)
         )
@@ -430,10 +436,10 @@ async def create_capture(request: Request, response: Response, db: Db, actor: Ow
         route = None
         if shows_help_route(stores, item):
             route = HelpRouteOut.of(help_route(db.conn(Store.OPS)))
-        return item, created, route, _title(stores, item)
+        return item, created, route, _display(stores, item)
 
     try:
-        item, created, route, title = await db.run(work)
+        item, created, route, shown = await db.run(work)
     except InvalidCapture as e:
         raise ApiError(422, "invalid_capture", str(e)) from None
     except UnsupportedType as e:
@@ -453,7 +459,7 @@ async def create_capture(request: Request, response: Response, db: Db, actor: Ow
         raise storage_unavailable() from None
     if not created:
         response.status_code = 200
-    return CaptureOut(**ItemOut.of(item, title).model_dump(), help_route=route)
+    return CaptureOut(**ItemOut.of(item, shown).model_dump(), help_route=route)
 
 
 @router.get("/items", response_model=ItemPage, responses=_errors(422))
@@ -473,7 +479,7 @@ async def get_items(
             stores, db.audit(), actor=actor, before=before, limit=limit, kind=kind
         )
         return ItemPage(
-            items=[ItemOut.of(i, _title(stores, i)) for i in items],
+            items=[ItemOut.of(i, _display(stores, i)) for i in items],
             next_before=next_before,
             hidden=hidden,
         )
@@ -486,7 +492,11 @@ async def get_item(item_id: str, db: Db, actor: Owner) -> ItemWithText:
     def work() -> ItemWithText | None:
         stores = db.item_stores()
         item = read_item(stores, db.audit(), actor=actor, item_id=item_id)
-        return None if item is None else ItemWithText.with_text(item, _title(stores, item))
+        if item is None:
+            return None
+        return ItemWithText.with_text(
+            item, _display(stores, item), note_pictures(_own(stores, item), item)
+        )
 
     got = await db.run(work)
     if got is None:
@@ -1010,7 +1020,7 @@ def _match(
 ) -> SearchMatch:
     excerpt, spans = _excerpt(text, toks)
     return SearchMatch(
-        item=ItemOut.of(item, _title(stores, item)),
+        item=ItemOut.of(item, _display(stores, item)),
         source=cast(Any, source),
         reading_kind=reading_kind,
         derived=source != "original",
@@ -1145,7 +1155,7 @@ def _quotes(db: RequestDb, ids: tuple[int, ...], scope: Scope) -> list[Quote] | 
             return None
         out.append(
             Quote(
-                item=ItemOut.of(got.item, item_title(holdings, got.item)),
+                item=ItemOut.of(got.item, item_display(holdings, got.item)),
                 passage_id=pid,
                 text=got.text,
                 source=cast(Any, ref.source),

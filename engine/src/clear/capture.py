@@ -17,10 +17,11 @@ from clear.audit import AuditLog
 from clear.config import Config
 from clear.help.route import flag_word_list, matches_risk, word_list_flagged
 from clear.interpret.apply import current_readings
-from clear.items import TITLE_CHARS, Item, ItemStore, Kind
+from clear.items import Item, ItemStore, Kind
 from clear.layers import Actor, Form, assign_layer
 from clear.search.words import index_locked_text
 from clear.stores import Store
+from clear.tidy import Display, display
 
 log = logging.getLogger("clear.capture")
 
@@ -285,37 +286,53 @@ def list_items(
     return page, next_before, hidden
 
 
-def _first_line(text: str) -> str | None:
-    for line in text.splitlines():
-        if line.strip():
-            return line.strip()[:TITLE_CHARS]
-    return None
+def _import_name(conn: sqlite3.Connection, item_id: str) -> str | None:
+    row = conn.execute(
+        "SELECT rel_path FROM import_entry WHERE item_id = ? AND outcome = 'imported' "
+        "ORDER BY rowid LIMIT 1",
+        (item_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    name = str(row[0]).rsplit("/", 1)[-1].strip()
+    return name or None
 
 
-def item_title(conn: sqlite3.Connection, item: Item) -> str | None:
-    """What a list row calls the item: the first non-empty line of its text; for a file, the
-    name it was imported under; else the first line of its first current reading. None when
-    there is none of these (the page then names its kind, "Photo"). `conn` is the item's own
-    store."""
-    if item.text is not None:
-        line = _first_line(item.text)
-        if line is not None:
-            return line
-    if item.import_batch_id is not None:
-        row = conn.execute(
-            "SELECT rel_path FROM import_entry WHERE item_id = ? AND outcome = 'imported' "
-            "ORDER BY rowid LIMIT 1",
-            (item.id,),
-        ).fetchone()
-        if row is not None:
-            name = str(row[0]).rsplit("/", 1)[-1].strip()
-            if name:
-                return name[:TITLE_CHARS]
-    for reading in current_readings(conn, item.id):
-        line = _first_line(str(reading["text"]))
-        if line is not None:
-            return line
-    return None
+def item_display(conn: sqlite3.Connection, item: Item) -> Display:
+    """What a list row shows: the tidy title and preview (see `clear.tidy.display`). Computed
+    each time, never stored; a locked item follows the same rule from its own store. `conn` is
+    the item's own store."""
+    name = _import_name(conn, item.id) if item.import_batch_id is not None else None
+    reading: str | None = None
+    if item.text is None:
+        reading = next(
+            (str(r["text"]) for r in current_readings(conn, item.id) if str(r["text"]).strip()),
+            None,
+        )
+    return display(
+        item.text, media_type=item.media_type, form=item.form, file_name=name, reading=reading
+    )
+
+
+def note_pictures(conn: sqlite3.Connection, item: Item) -> list[tuple[str, str]]:
+    """(file name, item id) of each picture this note links to that Clear holds: the import
+    kept the link as an attachment (Phase 2). Sorted by name, each name once."""
+    if item.import_batch_id is None or item.text is None:
+        return []
+    rows = conn.execute(
+        "SELECT e.rel_path, l.to_item FROM item_link l "
+        "JOIN item i ON i.id = l.to_item AND i.form = 'image' "
+        "JOIN import_entry e ON e.outcome = 'imported' "
+        "  AND (e.item_id = l.to_item OR e.same_as_item = l.to_item) "
+        "WHERE l.from_item = ? AND l.kind = 'attachment' ORDER BY e.rowid",
+        (item.id,),
+    ).fetchall()
+    found: dict[str, str] = {}
+    for rel, to in rows:
+        name = str(rel).rsplit("/", 1)[-1].strip()
+        if name and name not in found:
+            found[name] = str(to)
+    return sorted(found.items())
 
 
 @dataclass(frozen=True)

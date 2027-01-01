@@ -220,17 +220,60 @@ def test_item_titles_from_text_file_name_or_reading(
     long = client.post("/v1/captures", data={"text": "\n  \n  " + "a" * 200 + "\nsecond"}).json()
     short = client.post("/v1/captures", data={"text": "  Made-up first line  \nnext"}).json()
     assert short["title"] == "Made-up first line"
-    assert long["title"] == "a" * 80
+    assert short["preview"] == "next"
+    assert long["title"] == "a" * 79 + "…"
     photo = _photo(client, 9)
     doc = worker_stub.document("\nMade-up reading line one\nline two")
     _import_one(cfg, tmp_path, "folder/made-up letter.unknownext", b"\x00\x01 made-up")
-    titles = {i["id"]: i["title"] for i in _listed(client)["items"]}
+    listed = {i["id"]: i for i in _listed(client)["items"]}
+    titles = {k: v["title"] for k, v in listed.items()}
     assert titles[short["id"]] == "Made-up first line"
-    assert titles[long["id"]] == "a" * 80
+    assert titles[long["id"]] == "a" * 79 + "…"
     assert titles[doc] == "Made-up reading line one"
-    assert titles[photo] is None
-    assert "made-up letter.unknownext" in titles.values()
-    assert client.get(f"/v1/items/{doc}").json()["title"] == "Made-up reading line one"
+    assert listed[doc]["preview"] == "line two"
+    assert titles[photo] == "Photo" and listed[photo]["preview"] is None
+    assert "made up letter" in titles.values()
+    one = client.get(f"/v1/items/{doc}").json()
+    assert (one["title"], one["preview"]) == ("Made-up reading line one", "line two")
+
+
+def test_tidy_title_and_preview_from_markdown_with_front_matter(client: TestClient) -> None:
+    text = "---\nauthor: made-up\n---\n# Made-up **Plan**\n\n- [ ] call [[Made-up Person]]\n"
+    got = client.post("/v1/captures", data={"text": text}).json()
+    assert (got["title"], got["preview"]) == ("Made-up Plan", "call Made-up Person")
+    one = client.get(f"/v1/items/{got['id']}").json()
+    assert one["text"] == text  # the original is untouched: the tidy layer is display only
+    assert one["pictures"] == []
+
+
+def test_a_locked_item_is_tidied_from_its_own_store(client: TestClient) -> None:
+    got = client.post(
+        "/v1/captures", data={"text": "# Made-up _locked_ title\nsecret words", "locked": "true"}
+    ).json()
+    row = _listed(client)["items"][0]
+    assert (row["id"], row["title"], row["preview"]) == (
+        got["id"],
+        "Made-up locked title",
+        "secret words",
+    )
+
+
+def test_a_note_names_the_pictures_clear_holds(
+    client: TestClient, cfg: Config, tmp_path: Path
+) -> None:
+    src = tmp_path / "source"
+    make(src / "made-up note.md", b"# Trip\n![[made-up view.jpg]] and ![[absent.png]]\n")
+    make(src / "pics" / "made-up view.jpg", b"\xff\xd8\xff made-up jpeg bytes")
+    make(src / "other.md", b"no pictures")
+    mounts = fake_mounts(tmp_path / "proc", src)
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    opts = ImportOptions(name="made-up batch", layer="external", source=src, only=ALL)
+    assert run_import(cfg, opts, reports_dir=reports, mounts_file=mounts).status == "complete"
+    items = {i["title"]: i for i in _listed(client)["items"]}
+    note = client.get(f"/v1/items/{items['Trip']['id']}").json()
+    photo = next(i for i in items.values() if i["form"] == "image")
+    assert note["pictures"] == [{"name": "made-up view.jpg", "item_id": photo["id"]}]
 
 
 def test_locked_items_listed_with_their_layer(client: TestClient) -> None:

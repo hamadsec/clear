@@ -509,11 +509,16 @@ export interface components {
             media_type: string;
             /** Origin */
             origin: string;
+            /**
+             * Preview
+             * @description up to 140 characters of the cleaned text after the title, or null; plain text, never HTML
+             */
+            preview?: string | null;
             /** Recorded At */
             recorded_at: string;
             /**
              * Title
-             * @description the first non-empty line of the text (at most 80 characters); for an imported file, its file name; else the first line of its first current reading; null when there is none (name the kind instead, e.g. "Photo")
+             * @description the tidy title, computed and never stored (at most 80 characters, cut at a word with an ellipsis, markdown symbols taken away): a note's front-matter title, else its first heading, else its first meaningful line; external data held as text (CSV, HTML, a script) and other imported files are named by their file name; a photo by the first line read from it; else the kind in words, e.g. "Photo"
              */
             title?: string | null;
         };
@@ -868,11 +873,16 @@ export interface components {
             media_type: string;
             /** Origin */
             origin: string;
+            /**
+             * Preview
+             * @description up to 140 characters of the cleaned text after the title, or null; plain text, never HTML
+             */
+            preview?: string | null;
             /** Recorded At */
             recorded_at: string;
             /**
              * Title
-             * @description the first non-empty line of the text (at most 80 characters); for an imported file, its file name; else the first line of its first current reading; null when there is none (name the kind instead, e.g. "Photo")
+             * @description the tidy title, computed and never stored (at most 80 characters, cut at a word with an ellipsis, markdown symbols taken away): a note's front-matter title, else its first heading, else its first meaningful line; external data held as text (CSV, HTML, a script) and other imported files are named by their file name; a photo by the first line read from it; else the kind in words, e.g. "Photo"
              */
             title?: string | null;
         };
@@ -918,13 +928,23 @@ export interface components {
             media_type: string;
             /** Origin */
             origin: string;
+            /**
+             * Pictures
+             * @description the pictures this note links to that Clear holds, by file name; a picture the note names that is not here is not in Clear
+             */
+            pictures?: components["schemas"]["PictureOut"][];
+            /**
+             * Preview
+             * @description up to 140 characters of the cleaned text after the title, or null; plain text, never HTML
+             */
+            preview?: string | null;
             /** Recorded At */
             recorded_at: string;
             /** Text */
             text: string | null;
             /**
              * Title
-             * @description the first non-empty line of the text (at most 80 characters); for an imported file, its file name; else the first line of its first current reading; null when there is none (name the kind instead, e.g. "Photo")
+             * @description the tidy title, computed and never stored (at most 80 characters, cut at a word with an ellipsis, markdown symbols taken away): a note's front-matter title, else its first heading, else its first meaningful line; external data held as text (CSV, HTML, a script) and other imported files are named by their file name; a photo by the first line read from it; else the kind in words, e.g. "Photo"
              */
             title?: string | null;
         };
@@ -958,6 +978,16 @@ export interface components {
             mechanism: "code" | "judgement";
             /** Op */
             op: string;
+        };
+        /** PictureOut */
+        PictureOut: {
+            /** Item Id */
+            item_id: string;
+            /**
+             * Name
+             * @description the picture's file name, as it was imported
+             */
+            name: string;
         };
         /** PointOut */
         PointOut: {

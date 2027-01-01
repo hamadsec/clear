@@ -60,7 +60,6 @@ KINDS: dict[Kind, str] = {
     "document": "i.form IN ('document', 'file')",
     "imported": "i.import_batch_id IS NOT NULL",
 }
-TITLE_CHARS = 80
 
 # Stray files older than this are swept: a capture or import still writing is never so old.
 SWEEP_AGE = timedelta(hours=1)

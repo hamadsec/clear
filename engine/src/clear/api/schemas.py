@@ -1,6 +1,7 @@
 """The shapes contract v1 sends and receives."""
 
 import sqlite3
+from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Literal
 
@@ -17,6 +18,7 @@ from clear.interpret.settings import (
     ProviderPolicy,
 )
 from clear.items import Item
+from clear.tidy import Display
 
 RunResult = Literal["ok", "failed", "skipped", "nothing", "unfinished"]
 
@@ -63,13 +65,20 @@ class ItemOut(BaseModel):
     client_capture_id: str | None
     title: str | None = Field(
         default=None,
-        description="the first non-empty line of the text (at most 80 characters); for an "
-        "imported file, its file name; else the first line of its first current reading; null "
-        'when there is none (name the kind instead, e.g. "Photo")',
+        description="the tidy title, computed and never stored (at most 80 characters, cut "
+        "at a word with an ellipsis, markdown symbols taken away): a note's front-matter "
+        "title, else its first heading, else its first meaningful line; external data held "
+        "as text (CSV, HTML, a script) and other imported files are named by their file name; "
+        'a photo by the first line read from it; else the kind in words, e.g. "Photo"',
+    )
+    preview: str | None = Field(
+        default=None,
+        description="up to 140 characters of the cleaned text after the title, or null; "
+        "plain text, never HTML",
     )
 
     @classmethod
-    def of(cls, item: Item, title: str | None = None) -> ItemOut:
+    def of(cls, item: Item, shown: Display | None = None) -> ItemOut:
         return cls(
             id=item.id,
             form=item.form,
@@ -83,7 +92,8 @@ class ItemOut(BaseModel):
             media_type=item.media_type,
             byte_size=item.byte_size,
             client_capture_id=item.client_capture_id,
-            title=title,
+            title=None if shown is None else shown.title,
+            preview=None if shown is None else shown.preview,
         )
 
 
@@ -125,12 +135,28 @@ class HelpRouteState(BaseModel):
     route: HelpRouteOut | None = Field(description="null when no contacts are set")
 
 
+class PictureOut(BaseModel):
+    name: str = Field(description="the picture's file name, as it was imported")
+    item_id: str
+
+
 class ItemWithText(ItemOut):
     text: str | None
+    pictures: list[PictureOut] = Field(
+        default_factory=list,
+        description="the pictures this note links to that Clear holds, by file name; a "
+        "picture the note names that is not here is not in Clear",
+    )
 
     @classmethod
-    def with_text(cls, item: Item, title: str | None = None) -> ItemWithText:
-        return cls(**ItemOut.of(item, title).model_dump(), text=item.text)
+    def with_text(
+        cls, item: Item, shown: Display | None = None, pictures: Sequence[tuple[str, str]] = ()
+    ) -> ItemWithText:
+        return cls(
+            **ItemOut.of(item, shown).model_dump(),
+            text=item.text,
+            pictures=[PictureOut(name=n, item_id=i) for n, i in pictures],
+        )
 
 
 class ItemPage(BaseModel):
