@@ -86,6 +86,37 @@ function inlines(parts: Inline[], ctx: Ctx): ReactNode[] {
   });
 }
 
+/** A list's direction, from its first letter: its bullets then sit on the side the words
+ * start from. (dir="auto" cannot do it: it skips children that carry their own dir.) */
+function listDir(b: Block): "rtl" | "ltr" {
+  const first = /\p{L}/u.exec(plainText(b));
+  return first && /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/.test(first[0]) ? "rtl" : "ltr";
+}
+
+function plainText(b: Block | Inline): string {
+  switch (b.t) {
+    case "text":
+    case "wiki":
+      return b.text;
+    case "code":
+      return "text" in b ? b.text : "";
+    case "heading":
+    case "para":
+    case "strong":
+    case "em":
+    case "del":
+    case "hl":
+    case "link":
+      return b.kids.map(plainText).join("");
+    case "list":
+      return b.items.map((i) => i.blocks.map(plainText).join(" ")).join(" ");
+    case "quote":
+      return b.blocks.map(plainText).join(" ");
+    default:
+      return "";
+  }
+}
+
 function block(b: Block, key: number, ctx: Ctx): ReactNode {
   switch (b.t) {
     case "heading": {
@@ -104,21 +135,25 @@ function block(b: Block, key: number, ctx: Ctx): ReactNode {
       );
     case "list": {
       const items = b.items.map((it, n) => (
-        <li key={n} dir="auto" className={it.check === null ? undefined : "task"}>
+        <li key={n} className={it.check === null ? undefined : "task"}>
           {it.check !== null && (
             <input type="checkbox" checked={it.check} disabled readOnly aria-label={it.check ? "Done" : "Not done"} />
           )}
-          {it.blocks.length === 1 && it.blocks[0].t === "para"
-            ? inlines(it.blocks[0].kids, ctx)
-            : it.blocks.map((c, m) => block(c, m, ctx))}
+          <div className="li-body" dir="auto">
+            {it.blocks.length === 1 && it.blocks[0].t === "para"
+              ? inlines(it.blocks[0].kids, ctx)
+              : it.blocks.map((c, m) => block(c, m, ctx))}
+          </div>
         </li>
       ));
       return b.ordered ? (
-        <ol key={key} start={b.start === 1 ? undefined : b.start}>
+        <ol key={key} dir={listDir(b)} start={b.start === 1 ? undefined : b.start}>
           {items}
         </ol>
       ) : (
-        <ul key={key}>{items}</ul>
+        <ul key={key} dir={listDir(b)}>
+          {items}
+        </ul>
       );
     }
     case "quote":

@@ -141,5 +141,6 @@ test("RTL Urdu paragraphs get dir=auto", () => {
   const out = html("# عنوان\n\nیہ **خیالی** متن ہے\n\n- ایک");
   expect(out).toMatch(/<h1 dir="auto"/);
   expect(out).toMatch(/<p dir="auto"/);
-  expect(out).toMatch(/<li dir="auto"/);
+  expect(out).toMatch(/<ul dir="rtl"/);
+  expect(out).toMatch(/<div class="li-body" dir="auto"/);
 });
