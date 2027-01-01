@@ -17,6 +17,8 @@ dependencies = [
     "httpx==0.29.0",
     "pypdf==7.4.2",
     "sqlite-vec==0.1.9",
+    "cryptography==51.0.1",
+    "http-ece==1.2.3",
 ]
 
 [dependency-groups]

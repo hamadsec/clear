@@ -72,6 +72,7 @@ def secrets(cfg: dict, service: str) -> set[str]:
 
 
 KEYS = {"openrouter_key", "openrouter_key_2"}
+PUSH_KEY = "push_key"  # the VAPID key that signs the daily reminder (Phase 5 Task 5)
 
 
 def test_only_backup_restore_and_worker_hold_a_secret(cfg: dict) -> None:
@@ -82,11 +83,19 @@ def test_only_backup_restore_and_worker_hold_a_secret(cfg: dict) -> None:
 def test_worker_alone_holds_the_keys(cfg: dict) -> None:
     holders = {s for s in cfg["services"] if secrets(cfg, s) & KEYS}
     assert holders == {"worker"}
-    assert secrets(cfg, "worker") == KEYS  # and not the backup key
-    assert set(cfg["secrets"]) == {"backup_identity", *KEYS}
+    assert secrets(cfg, "worker") == {*KEYS, PUSH_KEY}  # and not the backup key
+    assert set(cfg["secrets"]) == {"backup_identity", PUSH_KEY, *KEYS}
     for key in KEYS:
         assert cfg["secrets"][key].get("file"), key  # a file on the host, never an inline value
         assert "environment" not in cfg["secrets"][key], key
+
+
+def test_push_key_only_in_the_worker(cfg: dict) -> None:
+    """The api learns the public key from ops.db; only the worker, which sends, holds the key."""
+    assert {s for s in cfg["services"] if PUSH_KEY in secrets(cfg, s)} == {"worker"}
+    push = cfg["secrets"][PUSH_KEY]
+    assert push.get("file", "").endswith("push_key.pem")  # a file on the host, never inline
+    assert "environment" not in push
 
 
 def test_api_index_mount_is_rw_and_worker_alone_holds_keys(cfg: dict) -> None:

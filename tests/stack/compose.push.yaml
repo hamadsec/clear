@@ -1,0 +1,44 @@
+# Test only (Phase 5 Task 5): a made-up Web Push service for the worker, one made-up phone.
+# Used with compose.yaml and compose.stub.yaml by tests/stack/test_remind_stack.py, never by the
+# install package:
+#   docker compose -f compose.yaml -f tests/stack/compose.stub.yaml -f tests/stack/compose.push.yaml
+# compose.stub.yaml makes the worker's `egress` network internal; the push stub joins it, so the
+# worker reaches nothing but the two stubs. The test sets `[push] allow_test_host = true` (plain
+# http is sent only to this host name, and only then).
+services:
+  push-stub:
+    image: ghcr.io/hamadsec/clear-engine:${CLEAR_VERSION:?set by the test}
+    entrypoint: ["python", "/stub/push_stub.py"]
+    command: []
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    user: "10001:10001"
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+      STUB_DIR: /push-data
+    volumes:
+      - type: bind
+        source: ${CLEAR_TEST_PUSH_SCRIPT:?set by the test}
+        target: /stub/push_stub.py
+        read_only: true
+      # The subscription it plays, and what it received: a throwaway folder of the test's.
+      - type: bind
+        source: ${CLEAR_TEST_PUSH_DIR:?set by the test}
+        target: /push-data
+    networks: [egress]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=3).status==200 else 1)"
+      interval: 2s
+      retries: 15
+    mem_limit: 96m
+
+  worker:
+    depends_on:
+      push-stub:
+        condition: service_healthy

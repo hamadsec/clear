@@ -191,7 +191,8 @@ def throwaway_identity(folder: Path) -> Path:
 
 
 def no_keys(folder: Path) -> dict[str, str]:
-    """Two empty OpenRouter key files: the worker's secrets must exist, and empty means no key.
+    """Two empty OpenRouter key files and an empty push key: the worker's secrets must exist,
+    and empty means no key (for the push key: reminders off).
 
     No stack test ever holds a real key.
     """
@@ -199,6 +200,7 @@ def no_keys(folder: Path) -> dict[str, str]:
     for var, name in (
         ("CLEAR_OPENROUTER_KEY_FILE", "openrouter_key.txt"),
         ("CLEAR_OPENROUTER_KEY_2_FILE", "openrouter_key_2.txt"),
+        ("CLEAR_PUSH_KEY_FILE", "push_key.pem"),
     ):
         path = folder / name
         path.write_text("", encoding="ascii")

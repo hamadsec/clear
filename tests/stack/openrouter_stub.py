@@ -13,7 +13,8 @@ below it adds one fixed propose_action quoting that line (Phase 5 Task 2), with 
 YYYY-MM-DD day on the line as due_on; a line without a marker, such as a reflection, gets
 none:
 
-  MUST-DO-MARKER     owed by me, a date set by someone else (a bill)
+  MUST-DO-MARKER     owed by me, a date set by someone else (a bill); its day also comes as
+                     a date fact, so the gate lets it in on its own (Phase 5 Task 5)
   WAITING-MARKER     owed by someone else (Anna), gated: the owner waits on her
   CHOICE-MARKER      a choice between two made-up options
   NOTHING-MARKER     nothing for the owner to do (action null)
@@ -144,7 +145,25 @@ def actions(content: str) -> list[dict]:
                 "language": "en",
             }
             out.append(base | fields)
+            if marker == "MUST-DO-MARKER" and day:
+                out.append(date_fact(day.group()))
     return out[:20]
+
+
+def date_fact(day: str) -> dict:
+    """The due day as a date fact quoting it: the date fact a real bill's date would give."""
+    return {
+        "op": "add_fact",
+        "type": "date",
+        "value": day,
+        "quote": day,
+        "occurrence": None,
+        "iso_date": day,
+        "amount": None,
+        "currency": None,
+        "confidence": 0.9,
+        "language": "en",
+    }
 
 
 def chat(body: dict, sc: dict) -> dict:
