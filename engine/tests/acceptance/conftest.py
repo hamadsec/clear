@@ -2,22 +2,29 @@
 
 import sqlite3
 from collections.abc import Callable, Iterator
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime
+from datetime import time as dtime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+from clear.api import routes
 from clear.api.app import create_app
+from clear.artifacts import ArtifactStore
 from clear.auth import set_passphrase
 from clear.config import Config
 from clear.db import open_db
 from clear.interpret.settings import load_settings, save_settings
+from clear.items import ItemStore
 from clear.migrate import migrate
-from clear.stores import Store, db_path
+from clear.stores import Store, artifact_root, db_path
 from tests.acceptance.ask_bench import WorkerStub
+from tests.unit.actions_helpers import NOW, TODAY, G
 from tests.unit.interpret_helpers import MADE_UP_KEY, MADE_UP_KEY_2, seed_catalog
+from tests.unit.test_interpret_apply import Db
 
 PASSPHRASE = "made-up passphrase for tests"  # noqa: S105 - test material
 
@@ -111,3 +118,35 @@ def worker_stub(client: TestClient, tmp_path: Path) -> Iterator[WorkerStub]:
         yield stub
     finally:
         stub.stop()
+
+
+@dataclass
+class Seed:
+    """Actions in the app's own stores, written as the worker writes them (derive/2, then the
+    gate), and the api's clock set to a fixed local day (Phase 5 Task 4)."""
+
+    g: G
+    monkeypatch: pytest.MonkeyPatch
+
+    def at(self, day: date, hour: int = 9) -> None:
+        moment = datetime.combine(day, dtime(hour), tzinfo=UTC)
+        self.monkeypatch.setattr(routes, "_now", lambda: moment)
+
+    def cycle(self, day: date | None = None) -> None:
+        now = NOW if day is None else datetime.combine(day, dtime(9), tzinfo=UTC)
+        self.g.cycle(now=now)
+
+
+@pytest.fixture
+def seed(client: TestClient, cfg: Config, monkeypatch: pytest.MonkeyPatch) -> Iterator[Seed]:
+    conn = open_db(db_path(cfg, Store.HOLDINGS))
+    audit_conn = open_db(db_path(cfg, Store.AUDIT))
+    ops = open_db(db_path(cfg, Store.OPS))
+    store = ItemStore(conn, ArtifactStore(artifact_root(cfg, Store.HOLDINGS)), recover=False)
+    s = Seed(G(Db(conn, audit_conn, store), ops), monkeypatch)
+    s.at(TODAY)
+    try:
+        yield s
+    finally:
+        for c in (conn, audit_conn, ops):
+            c.close()

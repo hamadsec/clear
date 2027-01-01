@@ -232,3 +232,18 @@ def test_by_kind_lists_one_kind_newest_first(g: G) -> None:
 
 def store_actor() -> store.Actor:
     return store.Actor("owner", "owner")
+
+
+def test_waiting_on_since_is_the_local_day_of_the_capture(g: G) -> None:
+    """Task 4: the store has the zone, so "since" is a local day (FR-20.16)."""
+    item = g.note(
+        "Anna will send the contract.",
+        act("Anna will send the contract", action=None, owed_by="other", other_party="Anna"),
+        captured_at="2026-12-01T23:30:00Z",
+    )
+    g.cycle()
+    a = g.one(item)["id"]
+    utc = store.get(g.conn, a, TODAY)
+    helsinki = store.get(g.conn, a, TODAY, tz="Europe/Helsinki")
+    assert utc is not None and helsinki is not None
+    assert (utc.since, helsinki.since) == ("2026-12-01", "2026-12-02")

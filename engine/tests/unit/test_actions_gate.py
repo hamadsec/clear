@@ -205,7 +205,7 @@ def test_fr_18_13_waiting_on_records_who_and_since(g: G) -> None:
     assert (view.kind, view.other_party, view.since) == (
         "waiting_on",
         "Anna",
-        "2026-12-01T10:00:00Z",
+        "2026-12-01",
     )
 
 

@@ -25,7 +25,13 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_shipped_ops_migration_applies(tmp_path: Path) -> None:
     c = open_db(tmp_path / "ops.db")
-    assert migrate(c, Store.OPS) == ["0001_init", "0002_models", "0003_reasoning", "0004_ask"]
+    assert migrate(c, Store.OPS) == [
+        "0001_init",
+        "0002_models",
+        "0003_reasoning",
+        "0004_ask",
+        "0005_remind",
+    ]
 
 
 def test_migrate_is_idempotent(tmp_path: Path) -> None:
