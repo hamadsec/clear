@@ -731,6 +731,10 @@ def _interpret_estimate(
             "  Each is derived again from its text or its readings: no photo, recording or "
             "scan is sent again."
         )
+        print(
+            "  Not counted: new meaning entries in the search index for the facts that change, "
+            "a fraction of a cent at the embedding model's price."
+        )
     print(f"Model calls: about {e.calls:,}")
     print(f"Cost: between {_usd(e.usd_low)} and {_usd(e.usd_high)} (deliberately high)")
     for note in e.unpriced:
