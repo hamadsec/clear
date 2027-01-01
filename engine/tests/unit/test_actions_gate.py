@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -668,3 +669,121 @@ def test_review_m4_an_accepted_external_action_returns_open(g: G) -> None:
     g.derive(item, BILL, *bill_ops(), again=True)
     g.cycle()
     assert (g.one(item)["state"], g.one(item)["next_state"]) == ("open", "accepted")
+
+
+# --- re-review I4: matching across all pairs, tier by tier -----------------------------------
+
+PAIR = "Lomake ja lasku, molemmat 20.1.2027. Maksa lasku. Palauta lomake."
+
+
+def _pair_ops(pay: str, form: str, *, form_first: bool = False) -> list[dict[str, Any]]:
+    pay_op = act(pay, action="pay the invoice", due_on="2027-01-20", set_by_other=True)
+    form_op = act(form, action="return the signed form", due_on="2027-01-20", set_by_other=True)
+    fact = date_fact("20.1.2027", "2027-01-20")
+    return [fact, form_op, pay_op] if form_first else [fact, pay_op, form_op]
+
+
+# Both orders: whichever order the old rows come in, one of them would pair the first new
+# action with the wrong old row under a first-come match.
+@pytest.mark.parametrize("form_first", [True, False])
+def test_review_i4_two_actions_on_one_day_reworded_in_reverse_keep_their_own_decisions(
+    g: G, form_first: bool
+) -> None:
+    item = g.note(PAIR, *_pair_ops("Maksa lasku", "Palauta lomake"))
+    g.cycle()
+    by_step = {g.one_view(r["id"]).title: r for r in g.actions(item)}
+    pay, form = by_step["pay the invoice"], by_step["return the signed form"]
+    g.decide(pay["id"], "done")
+    g.decide(form["id"], "replace", next_action="post the form on Monday")
+    # Reworded, and the form now comes first in the text.
+    g.derive(item, PAIR, *_pair_ops("ja lasku", "Lomake", form_first=form_first), again=True)
+    g.cycle()
+    rows = {r["id"]: r for r in g.actions(item)}
+    assert set(rows) == {pay["id"], form["id"]}
+    # Each row rests on its own obligation's new proposal, with its own decision.
+    assert _step(g, rows[pay["id"]]) == "pay the invoice"
+    assert _step(g, rows[form["id"]]) == "return the signed form"
+    assert (rows[pay["id"]]["outcome"], rows[pay["id"]]["next_action"]) == ("done", None)
+    assert rows[form["id"]]["outcome"] is None
+    assert rows[form["id"]]["next_action"] == "post the form on Monday"
+
+
+def test_review_i4_a_new_action_on_the_same_day_gets_its_own_row_and_done_stays_done(
+    g: G,
+) -> None:
+    text = "Tuo kuitti. Lasku 20.1.2027. Maksa lasku."
+    fact = date_fact("20.1.2027", "2027-01-20")
+    item = g.note(text, fact, act("Maksa lasku", action="pay the invoice", due_on="2027-01-20"))
+    g.cycle()
+    done = g.one(item)
+    g.decide(done["id"], "done")
+    g.derive(
+        item,
+        text,
+        fact,
+        act("Tuo kuitti", action="bring the receipt", due_on="2027-01-20"),
+        act("Lasku 20.1.2027", action="pay the invoice", due_on="2027-01-20"),
+        again=True,
+    )
+    g.cycle()
+    rows = g.actions(item)
+    assert len(rows) == 2
+    kept = next(r for r in rows if r["id"] == done["id"])
+    new = next(r for r in rows if r["id"] != done["id"])
+    assert (kept["state"], kept["outcome"]) == ("closed", "done")
+    assert g.one_view(new["id"]).title == "bring the receipt"
+    assert new["state"] == "proposed" and new["outcome"] is None
+
+
+@pytest.mark.parametrize("form_first", [True, False])
+def test_review_i4_a_photo_read_again_matches_by_its_words(g: G, form_first: bool) -> None:
+    """A reinterpreted photo gets a new reading: the reading ids differ and the steps are
+    worded anew, so only the quotes' words can tell the two actions apart."""
+    first = "Lasku 84,20 €. Eräpäivä 20.1.2027. Maksa lasku. Palauta allekirjoitettu lomake."
+    pay_line, form_line = "Maksa lasku netissä.", "Palauta allekirjoitettu lomake postissa."
+    # The new reading in either order: the form may come first this time.
+    lines = [form_line, pay_line] if form_first else [pay_line, form_line]
+    again = "LASKU 84,20 €\nEräpäivä 20.1.2027\n" + "\n".join(lines)
+    item = g.db.image()
+    rid = _reading(g, item, first)
+    fact = date_fact("20.1.2027", "2027-01-20")
+    g.derive(item, first, fact,
+             act("Maksa lasku", action="maksa lasku", due_on="2027-01-20"),
+             act("Palauta allekirjoitettu lomake", action="palauta lomake", due_on="2027-01-20"),
+             reading_id=rid)  # fmt: skip
+    g.cycle()
+    by_step = {g.one_view(r["id"]).title: r for r in g.actions(item)}
+    pay, form = by_step["maksa lasku"], by_step["palauta lomake"]
+    g.decide(pay["id"], "done")
+    g.decide(form["id"], "replace", next_action="vie lomake postiin")
+    rid2 = _reading(g, item, again)
+    assert rid2 != rid
+    new_form = act("Palauta allekirjoitettu lomake postissa", action="lähetä lomake",
+                   due_on="2027-01-20")  # fmt: skip
+    new_pay = act("Maksa lasku netissä", action="maksa", due_on="2027-01-20")
+    g.derive(item, again, fact, new_form, new_pay, reading_id=rid2, again=True)
+    g.cycle()
+    rows = {r["id"]: r for r in g.actions(item)}
+    assert set(rows) == {pay["id"], form["id"]}
+    assert _step(g, rows[pay["id"]]) == "maksa"
+    assert _step(g, rows[form["id"]]) == "lähetä lomake"
+    assert rows[pay["id"]]["outcome"] == "done"
+    assert rows[form["id"]]["next_action"] == "vie lomake postiin"
+    assert rows[form["id"]]["outcome"] is None
+
+
+def _reading(g: G, item: str, text: str) -> str:
+    rid = apply_mod.record_reading(
+        g.conn, g.db.audit, item_id=item, kind="image-text", mechanism="judgement", text=text,
+        model="made-up", provider="made-up", confidence=0.9, language="fi", pages=1,
+    )  # fmt: skip
+    assert rid is not None
+    return rid
+
+
+def _step(g: G, row: sqlite3.Row) -> str | None:
+    """The proposed step of the current proposal the row rests on."""
+    for pa in apply_mod.current_action_proposals(g.conn, row["item_id"]):
+        if pa["id"] == row["proposed_action_id"]:
+            return str(pa["action"])
+    return None

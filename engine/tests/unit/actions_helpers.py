@@ -99,9 +99,19 @@ class G:
             self.derive(item_id, text, *ops)
         return item_id
 
-    def derive(self, item_id: str, text: str, *ops: dict[str, Any], again: bool = False) -> str:
-        """Apply a derive/2 proposal; `again` supersedes the item's earlier one (a reinterpret)."""
-        got, pid = self.db.apply(item_id, p2(*ops), source=text, supersede_before=again)
+    def derive(
+        self,
+        item_id: str,
+        text: str,
+        *ops: dict[str, Any],
+        again: bool = False,
+        reading_id: str | None = None,
+    ) -> str:
+        """Apply a derive/2 proposal over `text` (the note, or reading `reading_id`); `again`
+        supersedes the item's earlier one (a reinterpret)."""
+        got, pid = self.db.apply(
+            item_id, p2(*ops), source=text, supersede_before=again, reading_id=reading_id
+        )
         assert got == "applied", got
         # As the worker's loop leaves it: the item's interpretation is done.
         with write_tx(self.conn):
@@ -135,6 +145,11 @@ class G:
         row = self.conn.execute("SELECT version FROM action WHERE id = ?", (action_id,)).fetchone()
         d = store.Decision(op=op, version=int(row[0]), **kw)  # type: ignore[arg-type]
         return store.decide(self.conn, self.db.audit, action_id, d, OWNER, today)
+
+    def one_view(self, action_id: str) -> store.ActionView:
+        view = store.get(self.conn, action_id, TODAY)
+        assert view is not None
+        return view
 
     def changes(self, item_id: str) -> list[str]:
         return [
