@@ -1411,15 +1411,16 @@ def _actions_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 def _push_new_key() -> int:
     """A new push key in PEM on standard output, for redirecting into the secret file:
-    docker compose run --rm --no-deps -T worker python -m clear push new-key > secrets/push_key.pem
-    Refused when standard output is a terminal, so the key is never shown."""
+    docker compose run --rm --no-deps -T worker push new-key > secrets/push_key.pem
+    (the worker's entrypoint is already `python -m clear`). Refused when standard output is a terminal, so the key is never shown."""
     from clear.remind import vapid
 
     if sys.stdout.isatty():
         print(
             "This prints a new push key, which must never be shown. Send it into the key file "
-            "with a redirect: docker compose run --rm --no-deps -T worker python -m clear push "
-            "new-key > secrets/push_key.pem",
+            "with a redirect: docker compose run --rm --no-deps -T worker push new-key > "
+            "secrets/push_key.pem (in Windows PowerShell, pipe it to Set-Content -Encoding ascii "
+            "instead; see docs/install.md)",
             file=sys.stderr,
         )
         return 2
